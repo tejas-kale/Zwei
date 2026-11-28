@@ -125,7 +125,9 @@ Compiler rules:
 - The APNs call is the one outbound request from the server that is not a model or tool call.
 - Needs an Apple Developer account and an APNs key on the server.
 
-## Personal Project Manager: first three workflows
+## Personal Project Manager: first three workflows, built by the builder
+
+None of these is hand-written. The slice ships only the tools; I ask the bot for each workflow in chat and the builder proposes it. The table is the acceptance target.
 
 | # | Workflow | Tools | Tier | Approval |
 |---|---|---|---|---|
@@ -147,7 +149,7 @@ None of these needs to *read* Gmail, so P2 data stays out of the first slice.
 3. Privacy gate on the server (label check with missing → P2, rules, taint, masking, audit log): about 2 hours.
 4. Router with ZDR-only, tier-locked fallback: about 1 hour.
 5. Workflow schema, compiler, builder prompt, propose-then-approve flow: about 3 hours.
-6. PPM tools (`github.events`, `reminders.*`, `gmail.send`) and workflows 1–3: about 3 hours, plus my time creating the GitHub token and Gmail OAuth client.
+6. PPM tools (`github.events`, `reminders.*`, `gmail.send`): about 2 hours, plus my time creating the GitHub token and Gmail OAuth client. Then the acceptance run: I ask the bot for workflows 1–3 and approve what the builder proposes (about 30 minutes).
 7. App: Tailscale + WebSocket client, on-device classifier with a visible, correctable label, APNs approvals; separate design note: about 30 minutes for the note.
 
 ## Mine to do (needs my card, password or account)
