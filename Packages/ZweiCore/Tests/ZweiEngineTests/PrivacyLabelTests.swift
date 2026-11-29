@@ -73,7 +73,7 @@ final class CallRecorder: Sendable {
         let harness = try await harness(FakeClassifier(.label(.p1, confidence: 0.95)))
         let chat = try await harness.engine.newChat()
 
-        try await harness.engine.labelDraft("What shall I cook tonight?", in: chat.id)
+        await harness.engine.labelDraft("What shall I cook tonight?", in: chat.id)
 
         let draft = try await announcedDraft(harness, in: chat.id)
         #expect(draft.text == "What shall I cook tonight?")
@@ -92,7 +92,7 @@ final class CallRecorder: Sendable {
         let chat = try await harness.engine.newChat()
 
         let started = ContinuousClock.now
-        try await harness.engine.labelDraft("Lunch plans", in: chat.id)
+        await harness.engine.labelDraft("Lunch plans", in: chat.id)
 
         #expect(ContinuousClock.now - started < .seconds(2))
         let draft = try await announcedDraft(harness, in: chat.id)
@@ -104,7 +104,7 @@ final class CallRecorder: Sendable {
         let harness = try await harness(FakeClassifier(.failure))
         let chat = try await harness.engine.newChat()
 
-        try await harness.engine.labelDraft("Lunch plans", in: chat.id)
+        await harness.engine.labelDraft("Lunch plans", in: chat.id)
 
         let draft = try await announcedDraft(harness, in: chat.id)
         #expect(draft.label == .p2)
@@ -118,7 +118,7 @@ final class CallRecorder: Sendable {
         let harness = try await harness(nil)
         let chat = try await harness.engine.newChat()
 
-        try await harness.engine.labelDraft("Lunch plans", in: chat.id)
+        await harness.engine.labelDraft("Lunch plans", in: chat.id)
 
         #expect(try await announcedDraft(harness, in: chat.id) == DraftLabel(
             text: "Lunch plans", suggested: .p2, reason: .failedClosed(.unavailable), label: .p2))
@@ -138,7 +138,7 @@ final class CallRecorder: Sendable {
         let harness = try await harness(classifier)
         let chat = try await harness.engine.newChat()
 
-        try await harness.engine.labelDraft(text, in: chat.id)
+        await harness.engine.labelDraft(text, in: chat.id)
 
         let draft = try await announcedDraft(harness, in: chat.id)
         #expect(draft.label == .p2)
@@ -155,8 +155,140 @@ final class CallRecorder: Sendable {
         let harness = try await harness(FakeClassifier(.label(.p1, confidence: 0.9)))
         let chat = try await harness.engine.newChat()
 
-        try await harness.engine.labelDraft(text, in: chat.id)
+        await harness.engine.labelDraft(text, in: chat.id)
 
         #expect(try await announcedDraft(harness, in: chat.id).reason == .classifier(confidence: 0.9))
+    }
+
+    // MARK: Flips and training examples
+
+    @Test func raisingIsFreeAndTheSentMessageKeepsTheFlipAsATrainingExample() async throws {
+        let harness = try await harness(FakeClassifier(.label(.p1, confidence: 0.9)))
+        let engine = harness.engine
+        let chat = try await engine.newChat()
+        await engine.labelDraft("My landlord wants more rent", in: chat.id)
+
+        try await engine.relabel(to: .p2, in: chat.id)
+        #expect(try await announcedDraft(harness, in: chat.id, number: 2).label == .p2)
+        let sent = try await engine.send("My landlord wants more rent", label: .p2, in: chat.id)
+
+        #expect(sent.label == .p2)
+        let examples = await examples.all()
+        #expect(examples.count == 1)
+        let example = try #require(examples.first)
+        #expect(example.messageID == sent.id)
+        #expect(example.chatID == chat.id)
+        #expect(example.text == "My landlord wants more rent")
+        #expect(example.suggested == .p1)
+        #expect(example.reason == .classifier(confidence: 0.9))
+        #expect(example.label == .p2)
+        #expect(example.flips.map { [$0.from, $0.to] } == [[.p1, .p2]])
+    }
+
+    @Test func loweringAsksForConfirmation() async throws {
+        let harness = try await harness(FakeClassifier(.label(.p2, confidence: 0.8)))
+        let engine = harness.engine
+        let chat = try await engine.newChat()
+        await engine.labelDraft("Notes from my GP visit", in: chat.id)
+
+        await #expect(throws: ChatEngineError.lowerLabelNeedsConfirmation(chat.id)) {
+            try await engine.relabel(to: .p1, in: chat.id)
+        }
+        try await engine.relabel(to: .p1, confirmed: true, in: chat.id)
+        #expect(try await announcedDraft(harness, in: chat.id, number: 2).label == .p1)
+        try await engine.send("Notes from my GP visit", label: .p1, in: chat.id)
+
+        let example = try #require(await examples.all().first)
+        #expect(example.suggested == .p2)
+        #expect(example.label == .p1)
+        #expect(example.flips.map { [$0.from, $0.to] } == [[.p2, .p1]])
+    }
+
+    @Test func aRuleForcedLabelCannotBeLoweredEvenOnSend() async throws {
+        let harness = try await harness(FakeClassifier())
+        let engine = harness.engine
+        let chat = try await engine.newChat()
+        let text = "Ping me at sam@example.org"
+        await engine.labelDraft(text, in: chat.id)
+
+        await #expect(throws: ChatEngineError.labelForcedByRules(chat.id)) {
+            try await engine.relabel(to: .p1, confirmed: true, in: chat.id)
+        }
+        let sent = try await engine.send(text, label: .p1, in: chat.id)
+
+        #expect(sent.label == .p2)
+        #expect(try await engine.messages(in: chat.id).first?.label == .p2)
+        #expect(await examples.all().first?.reason == .rules([.emailAddress]))
+    }
+
+    @Test func aMessageSentWithoutADraftIsStillClassifiedAndKept() async throws {
+        let classifier = FakeClassifier(.label(.p1, confidence: 0.85))
+        let harness = try await harness(classifier)
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.send("Quick question", label: .p1, in: chat.id)
+
+        #expect(classifier.received == ["Quick question"])
+        let example = try #require(await examples.all().first)
+        #expect(example.suggested == .p1)
+        #expect(example.label == .p1)
+        #expect(example.flips.isEmpty)
+    }
+
+    @Test func aFlipHoldsWhileTypingUnlessTheSuggestionRises() async throws {
+        let classifier = FakeClassifier(
+            .label(.p2, confidence: 0.8), .label(.p2, confidence: 0.8))
+        let harness = try await harness(classifier)
+        let engine = harness.engine
+        let chat = try await engine.newChat()
+        await engine.labelDraft("About my", in: chat.id)
+        try await engine.relabel(to: .p1, confirmed: true, in: chat.id)
+
+        // Still P2 by the classifier, as when the user lowered it: the user's P1 holds.
+        let held = try #require(await engine.labelDraft("About my trip", in: chat.id))
+        #expect(held.label == .p1)
+
+        // A rule now matches, which is stricter: back to P2.
+        let raised = try #require(await engine.labelDraft("About my trip, call +44 20 7946 0958", in: chat.id))
+        #expect(raised.label == .p2)
+    }
+
+    @Test func aStaleAnswerNeverReplacesAFresherOne() async throws {
+        let classifier = FakeClassifier(.stall(.milliseconds(200)), .label(.p2, confidence: 0.9))
+        let harness = try await harness(classifier, timeout: .seconds(1))
+        let engine = harness.engine
+        let chat = try await engine.newChat()
+
+        async let slow = engine.labelDraft("Hel", in: chat.id)
+        try await Task.sleep(for: .milliseconds(50))
+        let fresh = await engine.labelDraft("Hello doctor", in: chat.id)
+
+        #expect(await slow == nil)
+        #expect(fresh?.text == "Hello doctor")
+        try await Task.sleep(for: .milliseconds(100))
+        let drafts = harness.events.compactMap { event -> String? in
+            if case .draftLabelChanged(chat.id, let draft) = event { draft.text } else { nil }
+        }
+        #expect(drafts == ["Hello doctor"])
+    }
+
+    // MARK: The audit log's feed
+
+    @Test func everyClassifierCallIsReportedWithoutText() async throws {
+        let classifier = FakeClassifier(.label(.p1, confidence: 0.9), .stall(.seconds(5)))
+        let harness = try await harness(classifier)
+        let chat = try await harness.engine.newChat()
+
+        await harness.engine.labelDraft("Weekend plans", in: chat.id)
+        await harness.engine.labelDraft("Weekend plans?", in: chat.id)
+        // Rules decide this one; the classifier is not called.
+        await harness.engine.labelDraft("Weekend plans, mail jo@example.com", in: chat.id)
+
+        let reported = calls.recorded
+        #expect(reported.map(\.model) == [classifier.model, classifier.model])
+        #expect(reported.map(\.outcome) == [
+            .labelled(Classification(tier: .p1, confidence: 0.9)), .failed(.timedOut),
+        ])
+        #expect(reported.allSatisfy { $0.duration < .seconds(1) })
     }
 }
