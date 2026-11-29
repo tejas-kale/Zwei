@@ -82,6 +82,7 @@ public actor ChatEngine {
     private let models: Models
     private let credentials: any CredentialStore
     private let gate: ZeroRetentionGate
+    private let recorder: AuditRecorder
     private let lockedPath: String?
     private var chatsByID: [ChatID: StoredChat]
     private var replies: [ChatID: Reply] = [:]
@@ -139,8 +140,12 @@ public actor ChatEngine {
             // The engine owns retrying and falling back, so the kit must surface a failed call at once.
             // Partial replies commit (and so stream to views) every 50 ms.
             let settings = Settings(
-                stream: Settings.Stream(maxRetries: 0), retry: Settings.Retry(enabled: false), progress: Settings.Progress(partialInterval: .milliseconds(50)))
-            let harness = try await Harness.open(storage, models: models, settings: settings)
+                stream: Settings.Stream(maxRetries: 0), retry: Settings.Retry(enabled: false),
+                progress: Settings.Progress(partialInterval: .milliseconds(50)))
+            let gate = ZeroRetentionGate(registered: openRouter)
+            let recorder = AuditRecorder(log: configuration.auditLog, gate: gate)
+            let harness = try await Harness.open(
+                storage, models: models, extensions: [recorder.extension], settings: settings)
 
             var chats: [ChatID: StoredChat] = [:]
             for var chat in try await configuration.store.loadChats() {
@@ -159,7 +164,7 @@ public actor ChatEngine {
             }
             return ChatEngine(
                 configuration: configuration, harness: harness, models: models, credentials: credentials,
-                gate: ZeroRetentionGate(registered: openRouter), chats: chats, lockedPath: lockedPath)
+                gate: gate, recorder: recorder, chats: chats, lockedPath: lockedPath)
         } catch {
             WorkingStateLock.release(lockedPath)
             throw error
@@ -167,7 +172,8 @@ public actor ChatEngine {
     }
 
     private init(
-        configuration: Configuration, harness: Harness, models: Models, credentials: any CredentialStore, gate: ZeroRetentionGate,
+        configuration: Configuration, harness: Harness, models: Models, credentials: any CredentialStore,
+        gate: ZeroRetentionGate, recorder: AuditRecorder,
         chats: [ChatID: StoredChat], lockedPath: String?
     ) {
         self.configuration = configuration
@@ -175,6 +181,7 @@ public actor ChatEngine {
         self.models = models
         self.credentials = credentials
         self.gate = gate
+        self.recorder = recorder
         chatsByID = chats
         self.lockedPath = lockedPath
     }
@@ -279,7 +286,7 @@ public actor ChatEngine {
         try await save(stored)
         emit(.messageAdded(message))
         emit(.chatListChanged(chats()))
-        try await startReply(in: chat, prompt: text, retrying: nil)
+        try await startReply(in: chat, prompt: message, retrying: nil)
         return message
     }
 
@@ -306,12 +313,12 @@ public actor ChatEngine {
         guard let last = stored.messages.last, last.role == .assistant, last.status.isRetryable,
             let prompt = stored.messages.last(where: { $0.role == .user })
         else { throw ChatEngineError.nothingToRetry(chat) }
-        try await startReply(in: chat, prompt: prompt.text, retrying: last)
+        try await startReply(in: chat, prompt: prompt, retrying: last)
     }
 
     // MARK: Replies
 
-    private func startReply(in chat: ChatID, prompt: String, retrying failed: ChatMessage?) async throws {
+    private func startReply(in chat: ChatID, prompt: ChatMessage, retrying failed: ChatMessage?) async throws {
         var stored = try stored(chat)
         var message: ChatMessage
         if var failed {
@@ -346,14 +353,16 @@ public actor ChatEngine {
     /// Submits the reply's prompt to `model`, in the chat's working conversation or, with `freshConversation`, in a
     /// fork without the last prompt (so it is never in the transcript twice).
     private func call(
-        _ model: ModelID, with prompt: String, in chat: ChatID, freshConversation: Bool, for reply: Reply
+        _ model: ModelID, with prompt: ChatMessage, in chat: ChatID, freshConversation: Bool, for reply: Reply
     ) async -> Call {
         guard gate.permits(model) else { return .settled(.refused(.zeroRetentionRequired)) }
         do {
             let conversation = try await workingConversation(for: chat, model: model, retrying: freshConversation)
             reply.conversation.withLock { $0 = conversation }
+            // An unlabelled prompt counts as the most private.
+            recorder.expect(conversation.id, tier: prompt.label ?? .p2, kind: .chat)
             let events = try await harness.watchEvents(conversation.id)
-            return .submitted(try await conversation.submit(prompt, whenBusy: .reject), events)
+            return .submitted(try await conversation.submit(prompt.text, whenBusy: .reject), events)
         } catch {
             return .settled(.failed(String(describing: error)))
         }
@@ -363,7 +372,7 @@ public actor ChatEngine {
     ///
     /// On OpenRouter, a rate-limited model hands the prompt to the next model on the list (``OpenRouter/models``),
     /// and a spending-limit refusal ends the reply at once.
-    private func finish(_ chat: ChatID, reply: Reply, prompt: String, model first: ModelID, first call: Call) async {
+    private func finish(_ chat: ChatID, reply: Reply, prompt: ChatMessage, model first: ModelID, first call: Call) async {
         var model = first
         var call = call
         while true {
