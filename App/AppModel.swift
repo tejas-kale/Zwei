@@ -1,0 +1,127 @@
+import Foundation
+import Observation
+import ZweiDomain
+import ZweiEngine
+
+/// The views' state: a fold of the engine's events. Views read it and call its intents; it never decides anything
+/// itself.
+@MainActor @Observable
+final class AppModel {
+    private(set) var chats: [ChatSummary] = []
+    private(set) var messages: [ChatID: [ChatMessage]] = [:]
+    /// The last intent that failed, for an alert.
+    var lastError: String?
+    private(set) var isReady = false
+
+    private var engine: ChatEngine?
+    private var listener: Task<Void, Never>?
+
+    /// Opens the engine and starts following its events.
+    func start(_ configuration: () throws -> ChatEngine.Configuration) async {
+        guard engine == nil else { return }
+        do {
+            let engine = try await ChatEngine.open(configuration())
+            self.engine = engine
+            let events = await engine.events()
+            for chat in await engine.chats() {
+                messages[chat.id] = try await engine.messages(in: chat.id)
+            }
+            listener = Task { [weak self] in
+                for await event in events { self?.apply(event) }
+            }
+            isReady = true
+        } catch {
+            lastError = "Zwei could not start: \(error)"
+        }
+    }
+
+    func apply(_ event: ChatEvent) {
+        switch event {
+        case .chatListChanged(let list):
+            chats = list
+        case .chatDeleted(let chat):
+            messages[chat] = nil
+        case .messageAdded(let message):
+            messages[message.chatID, default: []].append(message)
+        case .replyDelta(let chat, let id, let delta):
+            guard let index = messages[chat]?.lastIndex(where: { $0.id == id }) else { return }
+            messages[chat]?[index].text += delta
+        case .messageUpdated(let message):
+            guard let index = messages[message.chatID]?.lastIndex(where: { $0.id == message.id }) else { return }
+            messages[message.chatID]?[index] = message
+        }
+    }
+
+    func messages(in chat: ChatID) -> [ChatMessage] { messages[chat] ?? [] }
+
+    /// Whether the chat's last reply is still being written.
+    func isReplying(in chat: ChatID) -> Bool { messages(in: chat).last?.status == .streaming }
+
+    // MARK: Intents
+
+    func newChat() async -> ChatID? {
+        await perform { try await $0.newChat().id }
+    }
+
+    func rename(_ chat: ChatID, to title: String) {
+        Task { await perform { try await $0.rename(chat, to: title) } }
+    }
+
+    func delete(_ chat: ChatID) {
+        Task { await perform { try await $0.delete(chat) } }
+    }
+
+    func send(_ text: String, label: Tier, in chat: ChatID) {
+        Task { await perform { try await $0.send(text, label: label, in: chat) } }
+    }
+
+    func stop(in chat: ChatID) {
+        Task { await perform { try await $0.stop(in: chat) } }
+    }
+
+    func retry(in chat: ChatID) {
+        Task { await perform { try await $0.retry(in: chat) } }
+    }
+
+    @discardableResult
+    private func perform<T>(_ intent: (ChatEngine) async throws -> T) async -> T? {
+        guard let engine else { return nil }
+        do {
+            return try await intent(engine)
+        } catch {
+            lastError = String(describing: error)
+            return nil
+        }
+    }
+}
+
+extension AppModel {
+    /// The app's engine: Apple's models, chats as JSON files and the kit's working state in Application Support.
+    static func liveConfiguration() throws -> ChatEngine.Configuration {
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent("Zwei", isDirectory: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        return ChatEngine.Configuration(
+            store: JSONFileChatStore(directory: support.appendingPathComponent("Chats", isDirectory: true)),
+            workingState: .sqlite(support.appendingPathComponent("working-state.sqlite")),
+            providers: .apple,
+            model: .appleOnDevice)
+    }
+
+    /// A model on a scripted fake, for previews.
+    static func preview() -> AppModel {
+        let model = AppModel()
+        let apple = ScriptedProvider(id: "apple", models: ["on-device"], tokensPerSecond: 30)
+        apple.script(.text("Here is a streamed answer from the fake on-device model."))
+        Task {
+            await model.start {
+                ChatEngine.Configuration(
+                    store: InMemoryChatStore(), workingState: .inMemory, providers: .scripted([apple]),
+                    model: .appleOnDevice)
+            }
+            if let chat = await model.newChat() { model.send("Hello, Zwei", label: .p1, in: chat) }
+        }
+        return model
+    }
+}

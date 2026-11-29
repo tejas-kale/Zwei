@@ -1,0 +1,14 @@
+{
+  "originHash" : "7dbf47eeea1010e343ef3e2aaff8dbbcb905a8e760a6d2558602290e1747cc8a",
+  "pins" : [
+    {
+      "identity" : "pidurablekit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/tejas-kale/PiDurableKit",
+      "state" : {
+        "revision" : "4e1120bbdc7c5329a2f3c05a22bec4b9c9a076bb"
+      }
+    }
+  ],
+  "version" : 3
+}

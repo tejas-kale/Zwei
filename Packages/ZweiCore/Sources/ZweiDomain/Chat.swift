@@ -1,0 +1,132 @@
+import Foundation
+
+/// A chat's identity. Stable across devices once chats sync.
+public struct ChatID: Hashable, Codable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+    public init(_ rawValue: String = UUID().uuidString) { self.rawValue = rawValue }
+    public var description: String { rawValue }
+}
+
+/// A message's identity.
+public struct MessageID: Hashable, Codable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+    public init(_ rawValue: String = UUID().uuidString) { self.rawValue = rawValue }
+    public var description: String { rawValue }
+}
+
+/// How private a piece of text is. Higher is more private; tiers only ever compare upwards.
+public enum Tier: Int, Codable, Sendable, Comparable, CaseIterable {
+    /// Public.
+    case p0 = 0
+    /// Personal.
+    case p1 = 1
+    /// Sensitive.
+    case p2 = 2
+
+    public static func < (lhs: Tier, rhs: Tier) -> Bool { lhs.rawValue < rhs.rawValue }
+
+    public var name: String { "P\(rawValue)" }
+}
+
+/// Which model wrote a reply: the provider (for example `apple`, `lmstudio`, `openrouter-zdr`) and its model id
+/// (for example `on-device`, `private-cloud-compute`).
+public struct ModelID: Hashable, Codable, Sendable, CustomStringConvertible {
+    public var provider: String
+    public var model: String
+
+    public init(provider: String, model: String) {
+        self.provider = provider
+        self.model = model
+    }
+
+    public var description: String { "\(provider)/\(model)" }
+
+    /// Apple's on-device model, through the kit's Foundation Models provider.
+    public static let appleOnDevice = ModelID(provider: "apple", model: "on-device")
+    /// Apple's Private Cloud Compute, through the kit's Foundation Models provider.
+    public static let applePrivateCloudCompute = ModelID(provider: "apple", model: "private-cloud-compute")
+
+    /// A short label for the UI, such as "On-device · Apple".
+    public var displayName: String {
+        switch (provider, model) {
+        case ("apple", "on-device"): "On-device · Apple"
+        case ("apple", "private-cloud-compute"): "Private Cloud Compute · Apple"
+        default: "\(model) · \(provider)"
+        }
+    }
+}
+
+/// One chat in the chat list.
+public struct ChatSummary: Hashable, Codable, Sendable, Identifiable {
+    public let id: ChatID
+    public var title: String
+    public let createdAt: Date
+    /// When the chat last changed (a message was added or it was renamed). The list sorts by this, newest first.
+    public var updatedAt: Date
+
+    public init(id: ChatID = ChatID(), title: String, createdAt: Date, updatedAt: Date? = nil) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt ?? createdAt
+    }
+}
+
+public enum Role: String, Codable, Sendable {
+    case user, assistant
+}
+
+/// Why a reply has no (complete) answer.
+public enum ReplyFailure: Hashable, Codable, Sendable {
+    /// The provider call ran past the engine's watchdog (``CallTimeout``).
+    case timedOut
+    /// The provider reported an error; the text is its message.
+    case providerError(String)
+    /// The app stopped while the reply was being written.
+    case interrupted
+}
+
+public enum MessageStatus: Hashable, Codable, Sendable {
+    /// A reply still being written. User messages are never streaming.
+    case streaming
+    case complete
+    /// The user stopped the reply; any text so far is kept.
+    case stopped
+    case failed(ReplyFailure)
+
+    /// Whether ``ChatEngine/retry(in:)`` can answer this reply again.
+    public var isRetryable: Bool {
+        switch self {
+        case .stopped, .failed: true
+        case .streaming, .complete: false
+        }
+    }
+}
+
+/// One message in a chat, as views render it.
+public struct ChatMessage: Hashable, Codable, Sendable, Identifiable {
+    public let id: MessageID
+    public let chatID: ChatID
+    public let role: Role
+    public var text: String
+    /// The privacy label the user sent the message with. User messages only.
+    public var label: Tier?
+    /// The model that wrote the reply. Assistant messages only; `nil` until the model is known.
+    public var author: ModelID?
+    public var status: MessageStatus
+    public let createdAt: Date
+
+    public init(
+        id: MessageID = MessageID(), chatID: ChatID, role: Role, text: String, label: Tier? = nil, author: ModelID? = nil,
+        status: MessageStatus, createdAt: Date
+    ) {
+        self.id = id
+        self.chatID = chatID
+        self.role = role
+        self.text = text
+        self.label = label
+        self.author = author
+        self.status = status
+        self.createdAt = createdAt
+    }
+}

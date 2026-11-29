@@ -1,0 +1,51 @@
+import Foundation
+import ZweiDomain
+
+/// What the engine tells views. Views keep no state of their own beyond folding these events; every change to a
+/// chat or message reaches them through this stream.
+///
+/// Later tickets add cases (the chat's tier, tool calls, approval requests). Views should `default:` over cases
+/// they do not render.
+public enum ChatEvent: Sendable, Hashable {
+    /// The whole chat list, newest first. Sent on subscribe and after every create, rename, delete or new message.
+    case chatListChanged([ChatSummary])
+    /// A chat was deleted; drop its messages.
+    case chatDeleted(ChatID)
+    /// A new message: the user's message on send, or the assistant's reply as soon as it starts (status
+    /// `.streaming`, empty text, author set to the model the engine called).
+    case messageAdded(ChatMessage)
+    /// More reply text. Append it to the message's text. Deltas are a preview: the last chunk may arrive only with
+    /// the settling ``messageUpdated(_:)``, whose text is the whole reply.
+    case replyDelta(ChatID, MessageID, String)
+    /// A message changed as a whole: a reply settled (complete, stopped or failed, with its final text and the model
+    /// that actually answered), or a retry put a reply back to `.streaming` with empty text. Replace the message.
+    case messageUpdated(ChatMessage)
+}
+
+/// The engine's watchdog on every provider call (kit issue 4: the kit's own HTTP timeout is an hour, and Apple's
+/// models ignore it). A call that streams nothing for `idle`, or runs longer than `total`, is aborted and its
+/// reply fails with ``ReplyFailure/timedOut``.
+public struct CallTimeout: Sendable, Hashable {
+    public var idle: Duration
+    public var total: Duration
+
+    public init(idle: Duration, total: Duration) {
+        self.idle = idle
+        self.total = total
+    }
+
+    /// 30 s without progress, 3 minutes in all.
+    public static let standard = CallTimeout(idle: .seconds(30), total: .seconds(180))
+}
+
+public enum ChatEngineError: Error, Hashable, Sendable {
+    case chatNotFound(ChatID)
+    /// The chat already has a reply being written; stop it first.
+    case replyInProgress(ChatID)
+    /// Retry needs the chat's last message to be a stopped or failed reply.
+    case nothingToRetry(ChatID)
+    /// Another engine in this process already has this working-state file open (kit issue 5).
+    case workingStateInUse(URL)
+    /// The configured model needs Apple's Foundation Models, which this platform lacks.
+    case providerUnavailable(String)
+}
