@@ -1,0 +1,573 @@
+import AuthenticationServices
+import Foundation
+import Observation
+import ZweiApple
+import ZweiCloud
+import ZweiDomain
+import ZweiEngine
+
+/// The views' state: a fold of the engine's events. Views read it and call its intents; it never decides anything
+/// itself.
+@MainActor @Observable
+final class AppModel {
+    private(set) var chats: [ChatSummary] = []
+    private(set) var messages: [ChatID: [ChatMessage]] = [:]
+    /// The label of the message being typed in each chat, as the chip shows it.
+    private(set) var draftLabels: [ChatID: DraftLabel] = [:]
+    /// The approval card waiting in each chat, if any.
+    private(set) var approvals: [ChatID: ApprovalRequest] = [:]
+    /// The last intent that failed, for an alert.
+    var lastError: String?
+    private(set) var isReady = false
+    /// What is not set up, and what routing falls back to without it.
+    private(set) var missingSetup: [SetupGap] = []
+    /// Whether the Mac's LM Studio model is reachable right now.
+    private(set) var macReachability: MacReachability = .notConfigured
+    /// Whether X OAuth tokens are currently stored in the Keychain.
+    private(set) var isXConnected = false
+
+    /// Settings state owned by `AppModel` and persisted to `UserDefaults`.
+    private(set) var openRouterModelsText: String
+    private(set) var lmStudioAddress: String
+    private(set) var lmStudioModel: String
+    private(set) var gmailClientIDText: String
+    private(set) var xClientIDText: String
+    private(set) var xPostsReadCap: Int
+
+    private var engine: ChatEngine?
+    private var listener: Task<Void, Never>?
+    private let webAuthSession = WebAuthSession()
+    /// The audit log the engine writes to, for the audit log screen.
+    private(set) var auditLog: (any AuditLog)?
+    /// Local-only store for email summary comparison ratings (no email content).
+    private(set) var summaryRatingStore: any SummaryRatingStore
+    /// Gmail OAuth client (tokens kept only in the Keychain, synced through iCloud Keychain).
+    private let gmailOAuth: GmailOAuthClient
+    /// Read-only Gmail client shared by the engine's Gmail tools and the summary test screen.
+    private let gmailClient: any GmailClient
+    private(set) var isGmailConnected = false
+    private(set) var isConnectingGmail = false
+
+    init(summaryRatingStore: any SummaryRatingStore = InMemorySummaryRatingStore()) {
+        let defaults = UserDefaults.standard
+        self.openRouterModelsText = defaults.string(forKey: Self.openRouterModelsKey) ?? ""
+        self.lmStudioAddress = defaults.string(forKey: Self.lmStudioAddressKey) ?? Self.defaultLMStudioAddress
+        self.lmStudioModel = defaults.string(forKey: Self.lmStudioModelKey) ?? ""
+        self.gmailClientIDText = defaults.string(forKey: Self.gmailClientIDKey) ?? ""
+        self.xClientIDText = defaults.string(forKey: Self.xClientIDKey) ?? ""
+        let savedCap = defaults.integer(forKey: Self.xPostsReadCapKey)
+        self.xPostsReadCap = savedCap > 0 ? savedCap : XTools.defaultPostsReadCap
+
+        let oauth = GmailOAuthClient(
+            configuration: GmailOAuthConfiguration(clientID: Self.gmailClientID),
+            tokenStore: KeychainGmailTokenStore(service: "com.tejaskale.zwei.gmail", synchronizable: true))
+        self.gmailOAuth = oauth
+        self.gmailClient = HTTPGmailClient(oauth: oauth)
+        self.summaryRatingStore = summaryRatingStore
+    }
+
+    /// Opens the engine and starts following its events.
+    func start(_ configuration: () throws -> ChatEngine.Configuration) async {
+        guard engine == nil else { return }
+        do {
+            let configuration = try configuration()
+            auditLog = configuration.auditLog
+            let engine = try await ChatEngine.open(configuration)
+            self.engine = engine
+            isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
+            isXConnected = (try? await KeychainXTokenStore().load()) != nil
+            await engine.updateConnections(
+                ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
+            missingSetup = engine.missingSetup
+            let events = await engine.events()
+            for chat in await engine.chats() {
+                messages[chat.id] = try await engine.messages(in: chat.id)
+            }
+            for approval in await engine.pendingApprovals() { approvals[approval.chatID] = approval }
+            listener = Task { [weak self] in
+                for await event in events { self?.apply(event) }
+            }
+            isReady = true
+            Task { _ = await engine.checkMacReachability() }
+        } catch {
+            lastError = "Zwei could not start: \(error)"
+        }
+    }
+
+    func apply(_ event: ChatEvent) {
+        switch event {
+        case .chatListChanged(let list):
+            chats = list
+        case .chatDeleted(let chat):
+            messages[chat] = nil
+        case .messageAdded(let message):
+            messages[message.chatID, default: []].append(message)
+        case .replyDelta(let chat, let id, let delta):
+            guard let index = messages[chat]?.lastIndex(where: { $0.id == id }) else { return }
+            messages[chat]?[index].text += delta
+        case .messageUpdated(let message):
+            guard let index = messages[message.chatID]?.lastIndex(where: { $0.id == message.id }) else { return }
+            messages[message.chatID]?[index] = message
+        case .draftLabelChanged(let chat, let draft):
+            draftLabels[chat] = draft
+        case .chatTierRaised:
+            // The chat list's summaries carry the tier, and a list change follows.
+            break
+        case .toolCalled:
+            break
+        case .approvalRequested(let approval):
+            approvals[approval.chatID] = approval
+        case .approvalEnded(let id):
+            approvals = approvals.filter { $0.value.id != id }
+        case .macReachabilityChanged(let status):
+            macReachability = status
+        case .setupStatusChanged(let gaps):
+            missingSetup = gaps
+        }
+    }
+
+    /// The chip's label for `text`: the engine's label once it has classified this text, else P2 (fail closed).
+    func draftLabel(for text: String, in chat: ChatID) -> DraftLabel? {
+        guard let draft = draftLabels[chat], draft.text == text else { return nil }
+        return draft
+    }
+
+    func messages(in chat: ChatID) -> [ChatMessage] { messages[chat] ?? [] }
+
+    /// Whether the chat's last reply is still being written.
+    func isReplying(in chat: ChatID) -> Bool { messages(in: chat).last?.status == .streaming }
+
+    // MARK: Intents
+
+    func newChat() async -> ChatID? {
+        await perform { try await $0.newChat().id }
+    }
+
+    func rename(_ chat: ChatID, to title: String) {
+        Task { await perform { try await $0.rename(chat, to: title) } }
+    }
+
+    func delete(_ chat: ChatID) {
+        Task { await perform { try await $0.delete(chat) } }
+    }
+
+    func send(_ text: String, label: Tier, in chat: ChatID) {
+        draftLabels[chat] = nil
+        Task { await perform { try await $0.send(text, label: label, in: chat) } }
+    }
+
+    /// Labels the draft as it is typed. Call it debounced.
+    func labelDraft(_ text: String, in chat: ChatID) async {
+        guard let engine else { return }
+        await engine.labelDraft(text, in: chat)
+    }
+
+    /// Flips the chip. Lowering needs `confirmed`, which the view asks for.
+    func relabel(to tier: Tier, confirmed: Bool = false, in chat: ChatID) {
+        Task { await perform { try await $0.relabel(to: tier, confirmed: confirmed, in: chat) } }
+    }
+
+    func stop(in chat: ChatID) {
+        Task { await perform { try await $0.stop(in: chat) } }
+    }
+
+    func retry(in chat: ChatID) {
+        Task { await perform { try await $0.retry(in: chat) } }
+    }
+
+    /// The chat's tier: P2 once anything sensitive has been in it. It never falls.
+    func tier(of chat: ChatID) -> Tier { chats.first { $0.id == chat }?.tier ?? .p1 }
+
+    /// Approves the one OpenRouter call the chat's approval card shows.
+    func approve(_ approval: ApprovalRequest) {
+        Task { await perform { try await $0.approve(approval.id) } }
+    }
+
+    /// Denies the OpenRouter call the chat's approval card shows; the reply ends without an answer.
+    func deny(_ approval: ApprovalRequest) {
+        Task { await perform { try await $0.deny(approval.id) } }
+    }
+
+    /// Re-asks the chat's last question of a stronger model (OpenRouter), replacing the answer.
+    func askStronger(in chat: ChatID) {
+        Task { await perform { try await $0.askStronger(in: chat) } }
+    }
+
+    /// Whether the chat's last answer can be re-asked of a stronger model: a settled answer in a P0 or P1
+    /// chat that OpenRouter did not already write. The engine has the final say.
+    func canAskStronger(in chat: ChatID) -> Bool {
+        let messages = messages(in: chat)
+        guard let last = messages.last, last.role == .assistant, last.status != .streaming,
+            last.author?.provider != ModelID.openRouterProvider,
+            messages.contains(where: { $0.role == .user })
+        else { return false }
+        return tier(of: chat) < .p2
+    }
+
+    /// Whether an OpenRouter API key is currently stored in the Keychain.
+    var isOpenRouterKeyConfigured: Bool { !missingSetup.contains(.openRouterKeyMissing) }
+
+    /// Picks up chats and audit records other devices changed, refreshes connection status and Mac reachability.
+    func refresh() async {
+        guard let engine else { return }
+        // A failed refresh (offline, no iCloud account) is retried next time; it is not worth an alert.
+        try? await engine.refresh()
+        if let syncedAudit = auditLog as? SyncedAuditLog {
+            await syncedAudit.refresh()
+        }
+        isGmailConnected = (try? await gmailOAuth.isConnected()) ?? isGmailConnected
+        isXConnected = (try? await KeychainXTokenStore().load()) != nil
+        await syncConnectionStatusToEngine()
+        _ = await engine.checkMacReachability()
+    }
+
+    /// Probes the configured Mac LM Studio server now.
+    func checkMacReachability() async {
+        guard let engine else { return }
+        _ = await engine.checkMacReachability()
+    }
+
+    /// Saves the Mac LM Studio address and model and updates the running engine live.
+    func updateLMStudio(address: String, model: String) async {
+        let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        lmStudioAddress = trimmedAddress
+        lmStudioModel = trimmedModel
+        UserDefaults.standard.set(trimmedAddress, forKey: Self.lmStudioAddressKey)
+        UserDefaults.standard.set(trimmedModel, forKey: Self.lmStudioModelKey)
+        let config = Self.lmStudioConfiguration(address: trimmedAddress, model: trimmedModel)
+        await perform { try await $0.configureLMStudio(config) }
+        if let engine { missingSetup = engine.missingSetup }
+    }
+
+    /// Saves the ordered OpenRouter model list (one per line). Applies after relaunch.
+    func updateOpenRouterModels(_ text: String) {
+        openRouterModelsText = text
+        UserDefaults.standard.set(text, forKey: Self.openRouterModelsKey)
+    }
+
+    /// Saves the maximum number of X posts read per user request. Takes effect immediately.
+    func updateXPostsReadCap(_ cap: Int) {
+        let clamped = max(1, cap)
+        xPostsReadCap = clamped
+        UserDefaults.standard.set(clamped, forKey: Self.xPostsReadCapKey)
+    }
+
+    /// Saves the Google OAuth Client ID (public native-app identifier; not a secret).
+    func updateGmailClientID(_ id: String) {
+        gmailClientIDText = id
+        UserDefaults.standard.set(id, forKey: Self.gmailClientIDKey)
+    }
+
+    /// Saves the X OAuth 2.0 Client ID (public native-app identifier; not a secret).
+    func updateXClientID(_ id: String) {
+        xClientIDText = id
+        UserDefaults.standard.set(id, forKey: Self.xClientIDKey)
+    }
+
+    /// Saves the OpenRouter key to the Keychain (synced through iCloud Keychain), or removes it when empty.
+    func setOpenRouterKey(_ key: String) async {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        await perform { try await $0.setOpenRouterKey(trimmed.isEmpty ? nil : trimmed) }
+        if let engine { missingSetup = engine.missingSetup }
+    }
+
+    /// Checks whether X tokens are currently stored in the Keychain.
+    func refreshXConnectionStatus() async {
+        isXConnected = (try? await KeychainXTokenStore().load()) != nil
+        await syncConnectionStatusToEngine()
+    }
+
+    private func syncConnectionStatusToEngine() async {
+        guard let engine else { return }
+        await engine.updateConnections(
+            ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
+        missingSetup = engine.missingSetup
+    }
+
+    /// Connects X using OAuth 2.0 with PKCE and read-only scopes; stores tokens only in the Keychain.
+    func connectX(clientID: String) async {
+        let trimmed = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            lastError = "Enter your X OAuth 2.0 client ID before connecting."
+            return
+        }
+        xClientIDText = trimmed
+        UserDefaults.standard.set(trimmed, forKey: Self.xClientIDKey)
+        let oauth = XOAuth(
+            configuration: XOAuthConfiguration(clientID: trimmed, redirectURI: Self.xRedirectURI),
+            tokenStore: KeychainXTokenStore()
+        )
+        let request = oauth.beginAuthorization()
+        do {
+            let callbackURL = try await webAuthSession.authenticate(
+                url: request.authorizationURL,
+                callbackScheme: Self.xRedirectURI.scheme ?? "zwei"
+            )
+            try await oauth.completeAuthorization(callbackURL: callbackURL, request: request)
+            isXConnected = true
+            await syncConnectionStatusToEngine()
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            // User dismissed the browser sheet; not an error.
+        } catch is CancellationError {
+            // Cancelled.
+        } catch {
+            lastError = "Could not connect X: \(error)"
+        }
+    }
+
+    /// Disconnects X and removes its tokens from the Keychain.
+    func disconnectX() async {
+        do {
+            if let oauth = Self.xOAuth {
+                try await oauth.disconnect()
+            } else {
+                try await KeychainXTokenStore().delete()
+            }
+            isXConnected = false
+            await syncConnectionStatusToEngine()
+        } catch {
+            lastError = "Could not disconnect X: \(error)"
+        }
+    }
+
+    /// Connects Gmail via Google Sign-In / OAuth 2.0 with PKCE (`gmail.readonly` only).
+    func connectGmail(clientID: String) async {
+        let trimmed = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            lastError = GmailError.missingClientID.localizedDescription
+            return
+        }
+        isConnectingGmail = true
+        defer { isConnectingGmail = false }
+        do {
+            gmailClientIDText = trimmed
+            UserDefaults.standard.set(trimmed, forKey: Self.gmailClientIDKey)
+            let config = GmailOAuthConfiguration(clientID: trimmed)
+            await gmailOAuth.updateConfiguration(config)
+            let authRequest = GmailOAuth.makeAuthorizationRequest(configuration: config)
+            let callbackURL = try await webAuthSession.authenticate(
+                url: authRequest.url, callbackScheme: config.callbackScheme)
+            _ = try await gmailOAuth.handleCallback(url: callbackURL, matching: authRequest)
+            isGmailConnected = true
+            await syncConnectionStatusToEngine()
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            // User dismissed the sign-in sheet; no alert needed.
+        } catch is CancellationError {
+            // Cancelled.
+        } catch GmailError.authorizationCancelled {
+            // User dismissed the sign-in sheet; no alert needed.
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Disconnects Gmail and removes its tokens from the Keychain.
+    func disconnectGmail() async {
+        do {
+            try await gmailOAuth.disconnect()
+            isGmailConnected = false
+            await syncConnectionStatusToEngine()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Every audit record, newest first.
+    func auditRecords() async -> [AuditRecord] {
+        do {
+            return try await auditLog?.records().reversed() ?? []
+        } catch {
+            lastError = "The audit log could not be read: \(error)"
+            return []
+        }
+    }
+
+    /// Lists recent Gmail messages for the email summary comparison screen (read-only).
+    func listRecentEmails(maxResults: Int = 30) async throws -> [GmailMessageSummary] {
+        try await gmailClient.listRecentMessages(maxResults: maxResults)
+    }
+
+    /// Reads a single Gmail message by ID (read-only), recording any failure on `lastError`.
+    func readEmail(id: String) async -> GmailMessage? {
+        do {
+            return try await gmailClient.readMessage(id: id)
+        } catch {
+            lastError = error.localizedDescription
+            return nil
+        }
+    }
+
+    /// Summarises a single email on the requested Apple model (on-device or PCC only; never OpenRouter).
+    func summariseEmail(_ email: GmailMessage, on target: SummaryTarget) async -> EmailSummaryResult? {
+        guard let engine else { return nil }
+        return await engine.summariseEmail(email, on: target)
+    }
+
+    /// Appends one content-free rating record to the local rating store.
+    func saveSummaryRating(_ record: SummaryRatingRecord) async {
+        do {
+            try await summaryRatingStore.append(record)
+        } catch {
+            lastError = "Could not save rating: \(error)"
+        }
+    }
+
+    /// Every saved email summary rating, oldest first.
+    func summaryRatings() async -> [SummaryRatingRecord] {
+        do {
+            return try await summaryRatingStore.records()
+        } catch {
+            lastError = "Could not load summary ratings: \(error)"
+            return []
+        }
+    }
+
+    private func perform<T>(_ intent: (ChatEngine) async throws -> T) async -> T? {
+        guard let engine else { return nil }
+        do {
+            return try await intent(engine)
+        } catch {
+            lastError = String(describing: error)
+            return nil
+        }
+    }
+}
+
+extension AppModel {
+    /// The iCloud container chats sync through.
+    static let cloudKitContainer = "iCloud.com.tejaskale.zwei"
+
+    /// The app's engine: Apple's models, chats as JSON files and the kit's working state in Application Support.
+    ///
+    /// Signed builds sync chats through the iCloud private database. Unsigned builds (`CODE_SIGNING_ALLOWED=NO`) lack
+    /// the iCloud entitlement, without which CloudKit crashes the app, so `project.yml` compiles them without
+    /// `ZWEI_CLOUDKIT` and they keep chats on the device only.
+    func liveConfiguration() throws -> ChatEngine.Configuration {
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent("Zwei", isDirectory: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        summaryRatingStore = JSONLinesSummaryRatingStore(
+            file: support.appendingPathComponent("summary-ratings.jsonl"))
+        let local = JSONFileChatStore(directory: support.appendingPathComponent("Chats", isDirectory: true))
+        let localAudit = JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl"))
+        #if ZWEI_CLOUDKIT
+            let cloud = CloudKitDatabase(containerIdentifier: Self.cloudKitContainer)
+            let store: any ChatStore = SyncedChatStore(local: local, cloud: cloud)
+            let auditLog: any AuditLog = SyncedAuditLog(local: localAudit, cloud: cloud)
+        #else
+            let store: any ChatStore = local
+            let auditLog: any AuditLog = localAudit
+        #endif
+        return ChatEngine.Configuration(
+            store: store,
+            workingState: .sqlite(support.appendingPathComponent("working-state.sqlite")),
+            providers: .apple,
+            routing: .byTier(privateCloudCompute: Self.privateCloudCompute),
+            labelling: Labelling(
+                classifier: OnDeviceClassifier(),
+                // Training examples hold message text: device-local, never synced.
+                examples: JSONLinesTrainingExampleStore(url: support.appendingPathComponent("training-examples.jsonl"))),
+            openRouter: OpenRouter(models: Self.openRouterModels),
+            lmStudio: Self.lmStudioConfiguration,
+            // The OpenRouter key: Keychain only, synced through iCloud Keychain.
+            credentials: .keychain(service: "com.tejaskale.zwei.models"),
+            auditLog: auditLog,
+            tools: GmailTools.tools(client: gmailClient)
+                + XTools.make(
+                    client: LiveXClient(oauthProvider: { AppModel.xOAuth }),
+                    postsReadCap: { AppModel.xPostsReadCap }
+                ),
+            connections: ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
+    }
+
+    /// Whether this build holds Apple's Private Cloud Compute entitlement. Its key is not known until Apple grants it,
+    /// so builds declare it with the `ZWEI_PCC` compilation condition (see docs/dev.md); without it P0 and P1 go to
+    /// OpenRouter and Settings says so.
+    static var privateCloudCompute: ChatEngine.Configuration.PrivateCloudComputeAccess {
+        #if ZWEI_PCC
+            .entitled
+        #else
+            .missingEntitlement
+        #endif
+    }
+
+    /// The OpenRouter models, most preferred first, as set in Settings. Read when the engine opens.
+    static var openRouterModels: [String] {
+        let saved = UserDefaults.standard.string(forKey: openRouterModelsKey) ?? ""
+        let models = saved.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return models.isEmpty ? ["anthropic/claude-sonnet-4.5"] : models
+    }
+
+    static let openRouterModelsKey = "openRouterModels"
+    static let lmStudioAddressKey = "lmStudioAddress"
+    static let lmStudioModelKey = "lmStudioModel"
+
+    /// Default LM Studio address: local LM Studio on macOS, empty on iOS until a Tailscale address is entered.
+    static var defaultLMStudioAddress: String {
+        #if os(macOS)
+            LMStudio.localDefaultAddress
+        #else
+            ""
+        #endif
+    }
+
+    /// The configured Mac LM Studio provider, or `nil` when either address or model is not set.
+    static var lmStudioConfiguration: LMStudio? {
+        let address = UserDefaults.standard.string(forKey: lmStudioAddressKey) ?? defaultLMStudioAddress
+        let model = UserDefaults.standard.string(forKey: lmStudioModelKey) ?? ""
+        return lmStudioConfiguration(address: address, model: model)
+    }
+
+    static func lmStudioConfiguration(address: String, model: String) -> LMStudio? {
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty, let url = LMStudio.normalizedBaseURL(from: address) else { return nil }
+        return LMStudio(baseURL: url, model: trimmedModel)
+    }
+
+    nonisolated static let xClientIDKey = "xClientID"
+    nonisolated static let xPostsReadCapKey = "xPostsReadCap"
+    nonisolated static let xRedirectURI = URL(string: "zwei://oauth/x")!
+
+    /// Maximum X posts read per user request, as set in Settings. Takes effect immediately.
+    nonisolated static var xPostsReadCap: Int {
+        let saved = UserDefaults.standard.integer(forKey: xPostsReadCapKey)
+        return saved > 0 ? saved : XTools.defaultPostsReadCap
+    }
+
+    /// Live X OAuth client when a client ID is configured in Settings. Tokens live only in the Keychain.
+    nonisolated static var xOAuth: XOAuth? {
+        let clientID = (UserDefaults.standard.string(forKey: xClientIDKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clientID.isEmpty else { return nil }
+        return XOAuth(
+            configuration: XOAuthConfiguration(clientID: clientID, redirectURI: xRedirectURI),
+            tokenStore: KeychainXTokenStore()
+        )
+    }
+
+    static let gmailClientIDKey = "gmailOAuthClientID"
+
+    /// The Google OAuth Client ID (public native-app identifier; not a secret), as set in Settings.
+    static var gmailClientID: String {
+        (UserDefaults.standard.string(forKey: gmailClientIDKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A model on a scripted fake, for previews.
+    static func preview() -> AppModel {
+        let model = AppModel()
+        let apple = ScriptedProvider(id: "apple", models: ["on-device", "private-cloud-compute"], tokensPerSecond: 30)
+        apple.script(.text("Here is a streamed answer from the fake Private Cloud Compute model."))
+        Task {
+            await model.start {
+                ChatEngine.Configuration(
+                    store: InMemoryChatStore(), workingState: .inMemory, providers: .scripted([apple]),
+                    routing: .byTier(privateCloudCompute: .entitled))
+            }
+            if let chat = await model.newChat() { model.send("Hello, Zwei", label: .p1, in: chat) }
+        }
+        return model
+    }
+}
