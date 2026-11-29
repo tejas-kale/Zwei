@@ -150,6 +150,40 @@ import ZweiEngine
         #expect(try await early.engine.messages(in: chat.id).last == reply)
     }
 
+    @Test func thePhoneSeesTurnsTheMacAddedWhenItContinues() async throws {
+        let phoneModel = ScriptedProvider(id: "apple", models: ["on-device"])
+        let phone = try await device(phoneModel, replies: [.text("Noted: blue."), .text("Red now.")])
+        let chat = try await phone.engine.newChat()
+        try await phone.engine.send("My bike is blue", label: .p1, in: chat.id)
+        _ = try await phone.settledReply(in: chat.id)
+
+        let mac = try await device(replies: .text("Noted: red."))
+        try await mac.engine.send("I painted it red", label: .p1, in: chat.id)
+        _ = try await mac.settledReply(in: chat.id)
+
+        try await phone.engine.refresh()
+        try await phone.engine.send("What colour is it now?", label: .p1, in: chat.id)
+        _ = try await phone.settledReply(number: 2, in: chat.id)
+        #expect(
+            phoneModel.requests.last?.transcript.map(\.text) == [
+                "My bike is blue", "Noted: blue.", "I painted it red", "Noted: red.", "What colour is it now?",
+            ])
+    }
+
+    @Test func changesMadeOfflineSyncOnceTheCloudIsBack() async throws {
+        let phone = try await device(replies: .text("Noted."))
+        await cloud.setOffline(true)
+        let chat = try await phone.engine.newChat()
+        try await phone.engine.send("Written on a plane", label: .p1, in: chat.id)
+        let reply = try await phone.settledReply(in: chat.id)
+        #expect(await cloud.writes.isEmpty)
+
+        await cloud.setOffline(false)
+        try await phone.engine.refresh()
+        let mac = try await device()
+        #expect(try await mac.engine.messages(in: chat.id).map(\.text) == ["Written on a plane", reply.text])
+    }
+
     // MARK: Helpers
 
     /// A device: its own engine, local store and in-memory working state, syncing through the shared cloud.
