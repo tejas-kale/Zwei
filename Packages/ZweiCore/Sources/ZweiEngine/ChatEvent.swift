@@ -31,6 +31,8 @@ public enum ChatEvent: Sendable, Hashable {
     case approvalRequested(ApprovalRequest)
     /// The approval request was answered, or its reply stopped: remove the card.
     case approvalEnded(ApprovalID)
+    /// The Mac's LM Studio reachability changed. Sent on subscribe and after each reachability check.
+    case macReachabilityChanged(MacReachability)
 }
 
 /// The engine's watchdog on every provider call (kit issue 4: the kit's own HTTP timeout is an hour, and Apple's
@@ -77,11 +79,14 @@ public enum ChatEngineError: Error, Hashable, Sendable {
 public enum SetupGap: Sendable, Hashable {
     /// The app lacks Apple's Private Cloud Compute entitlement.
     case privateCloudComputeEntitlement
+    /// No LM Studio address or model is configured for the Mac step in P2 routing.
+    case macModelNotConfigured
 
     /// What is missing.
     public var title: String {
         switch self {
         case .privateCloudComputeEntitlement: "No Private Cloud Compute entitlement"
+        case .macModelNotConfigured: "No Mac model configured"
         }
     }
 
@@ -89,8 +94,11 @@ public enum SetupGap: Sendable, Hashable {
     public var fallback: String {
         switch self {
         case .privateCloudComputeEntitlement:
-            "P0 and P1 chats go straight to OpenRouter, with zero data retention. P2 chats stay on-device, "
-                + "and reach OpenRouter only when you approve each call."
+            "P0 and P1 chats go straight to OpenRouter, with zero data retention. P2 chats stay on-device "
+                + "(or on your Mac when reachable), and reach OpenRouter only when you approve each call."
+        case .macModelNotConfigured:
+            "P2 chats that exceed on-device limits skip the Mac and go to Private Cloud Compute, or to OpenRouter "
+                + "only when you approve each call."
         }
     }
 }

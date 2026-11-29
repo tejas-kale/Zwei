@@ -97,7 +97,7 @@ struct ZeroRetentionGate: Sendable {
 
     /// Whether calls to `model` run under a zero-retention guarantee, for the audit log.
     func zeroRetention(_ model: ModelID) -> Bool {
-        if model.provider == "apple" { return true }
+        if model.provider == "apple" || model.provider == ModelID.lmStudioProvider { return true }
         return Self.isOpenRouter(model.provider) && permits(model)
     }
 

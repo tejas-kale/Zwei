@@ -46,6 +46,8 @@ public actor ChatEngine {
         public var labelling: Labelling
         /// OpenRouter, registered alongside ``providers`` when set. Its every request requires zero data retention.
         public var openRouter: OpenRouter?
+        /// LM Studio on the owner's Mac, used for P2 chats after on-device when reachable.
+        public var lmStudio: LMStudio?
         /// Where API keys live.
         public var credentials: Credentials
         /// Where every model call the engine makes is recorded.
@@ -80,8 +82,8 @@ public actor ChatEngine {
         public init(
             store: any ChatStore, workingState: WorkingState, providers: Providers, routing: Routing,
             callTimeout: CallTimeout = .standard, labelling: Labelling = .none, openRouter: OpenRouter? = nil,
-            credentials: Credentials = .inMemory, auditLog: any AuditLog = InMemoryAuditLog(),
-            tools: [ChatTool] = []
+            lmStudio: LMStudio? = nil, credentials: Credentials = .inMemory,
+            auditLog: any AuditLog = InMemoryAuditLog(), tools: [ChatTool] = []
         ) {
             self.store = store
             self.workingState = workingState
@@ -90,6 +92,7 @@ public actor ChatEngine {
             self.callTimeout = callTimeout
             self.labelling = labelling
             self.openRouter = openRouter
+            self.lmStudio = lmStudio
             self.credentials = credentials
             self.auditLog = auditLog
             self.tools = tools
@@ -110,6 +113,9 @@ public actor ChatEngine {
     private let recorder: AuditRecorder
     private let callGuard: CallGuard
     private let lockedPath: String?
+    private var lmStudio: LMStudio?
+    private let hasLMStudio: Mutex<Bool>
+    private var macReachability: MacReachability
     let labeller: Labeller
     private var chatsByID: [ChatID: StoredChat]
     private var replies: [ChatID: Reply] = [:]
@@ -147,11 +153,8 @@ public actor ChatEngine {
                 case .inMemory: InMemoryCredentialStore()
                 case .keychain(let service): .keychain(service: service, synchronizable: true)
                 }
-            // A scripted OpenRouter is reached through its own network session, so it needs a runtime of its own.
-            let runtime =
-                configuration.openRouter?.fake.map {
-                    Runtime(configuration: .init(urlSessionConfiguration: $0.sessionConfiguration))
-                } ?? .shared
+            // Scripted HTTP providers (OpenRouter, LM Studio) are reached through URLProtocols on a dedicated session.
+            let runtime = Self.makeRuntime(openRouter: configuration.openRouter, lmStudio: configuration.lmStudio)
             // No built-in providers: the kit's own OpenRouter provider cannot carry the zero-retention routing.
             let models = Models(credentials: credentials, builtinProviders: false, catalog: nil, runtime: runtime)
             var openRouter: CustomProvider?
@@ -159,6 +162,9 @@ public actor ChatEngine {
                 let key = try await credentials.credential(for: OpenRouter.providerID)?.apiKey
                 openRouter = settings.provider(apiKey: key)
                 try await models.register(openRouter!)
+            }
+            if let lmStudio = configuration.lmStudio {
+                try await models.register(lmStudio.provider())
             }
             switch configuration.providers {
             case .apple:
@@ -175,16 +181,7 @@ public actor ChatEngine {
                 case .inMemory: .memory
                 case .sqlite(let url): .sqlite(at: url)
                 }
-            // The engine owns retrying and falling back, so the kit must surface a failed call at once.
-            // Partial replies commit (and so stream to views) every 50 ms. An on-device (8K) or PCC (32K) context
-            // overflow must fail the call, so the router escalates to a bigger model, rather than have the kit compact
-            // the history away.
-            let noCompaction = Settings.Compaction(enabled: false)
-            let settings = Settings(
-                stream: Settings.Stream(maxRetries: 0), retry: Settings.Retry(enabled: false),
-                compaction: Settings.Compaction(
-                    modelOverrides: [.appleOnDevice: noCompaction, .applePrivateCloudCompute: noCompaction]),
-                progress: Settings.Progress(partialInterval: .milliseconds(50)))
+            let settings = Self.kitSettings(lmStudio: configuration.lmStudio)
             let gate = ZeroRetentionGate(registered: openRouter)
             let recorder = AuditRecorder(log: configuration.auditLog, gate: gate)
             let callGuard = CallGuard()
@@ -231,6 +228,9 @@ public actor ChatEngine {
         self.gate = gate
         self.recorder = recorder
         self.callGuard = callGuard
+        lmStudio = configuration.lmStudio
+        hasLMStudio = Mutex(configuration.lmStudio != nil)
+        macReachability = configuration.lmStudio == nil ? .notConfigured : .checking
         for chat in chats.values { callGuard.raise(chat.summary.id, to: chat.summary.tier) }
         chatsByID = chats
         self.lockedPath = lockedPath
@@ -254,6 +254,78 @@ public actor ChatEngine {
         try await models.register(settings.provider(apiKey: key))
     }
 
+    /// Probes the configured Mac LM Studio server and updates the reachability state.
+    @discardableResult
+    public func checkMacReachability() async -> MacReachability {
+        guard let lmStudio else {
+            updateMacReachability(.notConfigured)
+            return .notConfigured
+        }
+        updateMacReachability(.checking)
+        let status = await lmStudio.probe()
+        updateMacReachability(status)
+        return status
+    }
+
+    /// Updates or clears the Mac LM Studio configuration live, re-registering the provider and probing reachability.
+    public func configureLMStudio(_ settings: LMStudio?) async throws {
+        if lmStudio != nil {
+            try? await models.unregister(LMStudio.providerID)
+        }
+        lmStudio = settings
+        hasLMStudio.withLock { $0 = settings != nil }
+        if let settings {
+            try await models.register(settings.provider())
+        }
+        try? await harness.updateSettings(Self.kitSettings(lmStudio: settings))
+        _ = await checkMacReachability()
+    }
+
+    private func updateMacReachability(_ status: MacReachability) {
+        guard macReachability != status else { return }
+        macReachability = status
+        emit(.macReachabilityChanged(status))
+    }
+
+    private static func makeRuntime(openRouter: OpenRouter?, lmStudio: LMStudio?) -> Runtime {
+        guard openRouter?.fake != nil || lmStudio?.fake != nil else { return .shared }
+        let sessionConfiguration = URLSessionConfiguration.ephemeral
+        var protocols: [AnyClass] = []
+        var headers = sessionConfiguration.httpAdditionalHeaders ?? [:]
+        if let fake = openRouter?.fake {
+            protocols.append(ScriptedOpenRouterProtocol.self)
+            ScriptedOpenRouterProtocol.register(fake)
+            headers[ScriptedOpenRouterProtocol.header] = fake.id
+        }
+        if let fake = lmStudio?.fake {
+            protocols.append(ScriptedLMStudioProtocol.self)
+            ScriptedLMStudioProtocol.register(fake)
+            headers[ScriptedLMStudioProtocol.header] = fake.id
+        }
+        sessionConfiguration.protocolClasses = protocols
+        sessionConfiguration.httpAdditionalHeaders = headers
+        return Runtime(configuration: .init(urlSessionConfiguration: sessionConfiguration))
+    }
+
+    private static func kitSettings(lmStudio: LMStudio?) -> Settings {
+        // The engine owns retrying and falling back, so the kit must surface a failed call at once.
+        // Partial replies commit (and so stream to views) every 50 ms. An on-device (8K), Mac or PCC (32K) context
+        // overflow must fail the call, so the router escalates to a bigger model, rather than have the kit compact
+        // the history away.
+        let noCompaction = Settings.Compaction(enabled: false)
+        var overrides: [ModelRef: Settings.Compaction] = [
+            .appleOnDevice: noCompaction,
+            .applePrivateCloudCompute: noCompaction,
+        ]
+        if let lmStudio {
+            overrides[ModelRef(provider: LMStudio.providerID, modelId: lmStudio.model)] = noCompaction
+        }
+        return Settings(
+            stream: Settings.Stream(maxRetries: 0), retry: Settings.Retry(enabled: false),
+            compaction: Settings.Compaction(modelOverrides: overrides),
+            progress: Settings.Progress(partialInterval: .milliseconds(50)))
+    }
+
     /// Stops every reply, closes the kit's working state and ends every event stream.
     public func close() async throws {
         for chat in Array(replies.keys) { try await stop(in: chat) }
@@ -274,6 +346,7 @@ public actor ChatEngine {
             Task { await self?.unsubscribe(id) }
         }
         continuation.yield(.chatListChanged(chats()))
+        continuation.yield(.macReachabilityChanged(macReachability))
         return stream
     }
 
@@ -478,8 +551,14 @@ public actor ChatEngine {
 
     /// What is not set up, and so how routing falls back. Empty when everything routing can use is there.
     public nonisolated var missingSetup: [SetupGap] {
-        if case .byTier(.missingEntitlement) = configuration.routing { return [.privateCloudComputeEntitlement] }
-        return []
+        var gaps: [SetupGap] = []
+        if case .byTier(.missingEntitlement) = configuration.routing {
+            gaps.append(.privateCloudComputeEntitlement)
+        }
+        if case .byTier = configuration.routing, !hasLMStudio.withLock({ $0 }) {
+            gaps.append(.macModelNotConfigured)
+        }
+        return gaps
     }
 
     // MARK: Replies
@@ -487,7 +566,8 @@ public actor ChatEngine {
     /// The next model for a reply in `chat`, given the calls that already failed and the model the user approved,
     /// if any. Routing goes by the chat's tier, which already holds the prompt's label.
     private func route(
-        in chat: ChatID, after failures: [Router.Failure], action: Router.Action, approved: ModelID? = nil
+        in chat: ChatID, after failures: [Router.Failure], action: Router.Action, approved: ModelID? = nil,
+        macModel: String? = nil
     ) -> Router.Route {
         switch configuration.routing {
         case .pinned(let model):
@@ -498,9 +578,21 @@ public actor ChatEngine {
                     tier: tier(of: chat), failures: failures, action: action,
                     availability: Router.Availability(
                         privateCloudCompute: access == .entitled,
+                        macModel: macModel,
                         openRouterModels: configuration.openRouter?.models ?? []),
                     approved: approved))
         }
+    }
+
+    /// Probes the Mac's LM Studio server when a P2 reply has failed on-device and has not tried the Mac yet.
+    private func macModelForRoute(in chat: ChatID, after failures: [Router.Failure]) async -> String? {
+        guard tier(of: chat) == .p2,
+            let lmStudio,
+            failures.contains(where: { $0.model == .appleOnDevice }),
+            !failures.contains(where: { $0.model.provider == ModelID.lmStudioProvider })
+        else { return nil }
+        let status = await checkMacReachability()
+        return status == .reachable ? lmStudio.model : nil
     }
 
     /// The chat's tier; a chat the engine does not know counts as the most private.
@@ -594,8 +686,12 @@ public actor ChatEngine {
                 outcome = settled
             case .submitted(let submission, let events):
                 let messageID = reply.messageID
+                let timeout =
+                    model.provider == ModelID.lmStudioProvider
+                    ? (lmStudio?.callTimeout ?? configuration.callTimeout)
+                    : configuration.callTimeout
                 outcome = await Self.drive(
-                    submission, events: events, harness: harness, timeout: configuration.callTimeout
+                    submission, events: events, harness: harness, timeout: timeout
                 ) { text in await self.showProgress(text, of: messageID, in: chat) }
             }
             if let conversation = reply.conversation.withLock({ $0 }), callGuard.takeCutOff(conversation.id) {
@@ -606,9 +702,13 @@ public actor ChatEngine {
                 if reason == .spendingLimit, case .failed(let detail) = outcome {
                     outcome = .refused(.spendingLimit(detail))
                 }
+                if model.provider == ModelID.lmStudioProvider, reason == .timedOut {
+                    updateMacReachability(.unreachable)
+                }
                 failures.append(Router.Failure(model: model, reason: reason))
                 approved = nil
-                var route = route(in: chat, after: failures, action: action)
+                let macModel = await macModelForRoute(in: chat, after: failures)
+                var route = route(in: chat, after: failures, action: action, macModel: macModel)
                 if case .requestApproval(let candidate) = route {
                     switch await askApproval(of: candidate, for: prompt, in: chat, reply: reply) {
                     case .approved:

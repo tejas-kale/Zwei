@@ -1,11 +1,15 @@
 import SwiftUI
+import ZweiEngine
 
-/// OpenRouter's key and model list, and the audit log.
+/// OpenRouter's key and model list, Mac LM Studio configuration, and the audit log.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AppModel.openRouterModelsKey) private var openRouterModels = ""
+    @AppStorage(AppModel.lmStudioAddressKey) private var lmStudioAddress = AppModel.defaultLMStudioAddress
+    @AppStorage(AppModel.lmStudioModelKey) private var lmStudioModel = ""
     @State private var key = ""
     @State private var savedKey = false
+    @State private var savedMac = false
 
     var body: some View {
         Form {
@@ -19,6 +23,8 @@ struct SettingsView: View {
                     }
                 }
             }
+            MacLMStudioSettingsSection(
+                address: $lmStudioAddress, modelName: $lmStudioModel, saved: $savedMac)
             Section {
                 SecureField("API key", text: $key)
                 Button("Save key") {
@@ -52,5 +58,65 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")
+    }
+}
+
+/// Composable Settings section for the Mac's LM Studio address, model and live reachability.
+struct MacLMStudioSettingsSection: View {
+    @Environment(AppModel.self) private var model
+    @Binding var address: String
+    @Binding var modelName: String
+    @Binding var saved: Bool
+
+    var body: some View {
+        Section {
+            HStack {
+                MacReachabilityBadge(status: model.macReachability)
+                Spacer()
+                Button("Check now") {
+                    Task { await model.checkMacReachability() }
+                }
+                .disabled(!model.isReady || model.macReachability == .notConfigured)
+            }
+            TextField(addressPlaceholder, text: $address)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                #endif
+            TextField("Model name (e.g. qwen2.5-14b-instruct)", text: $modelName)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                #endif
+            Button("Save Mac model") {
+                Task {
+                    await model.updateLMStudio(address: address, model: modelName)
+                    saved = true
+                }
+            }
+            .disabled(!model.isReady)
+            if saved { Text("Saved and checked.").foregroundStyle(.secondary) }
+        } header: {
+            Text("Mac (LM Studio)")
+        } footer: {
+            #if os(macOS)
+                Text(
+                    "Used for sensitive (P2) chats after on-device, before Private Cloud Compute. Connects locally to LM Studio (\(LMStudio.localDefaultAddress)) by default."
+                )
+            #else
+                Text(
+                    "Used for sensitive (P2) chats after on-device, before Private Cloud Compute. Enter your Mac's Tailscale address so the model is never exposed publicly."
+                )
+            #endif
+        }
+    }
+
+    private var addressPlaceholder: String {
+        #if os(macOS)
+            LMStudio.localDefaultAddress
+        #else
+            "http://mac.ts.net:1234"
+        #endif
     }
 }

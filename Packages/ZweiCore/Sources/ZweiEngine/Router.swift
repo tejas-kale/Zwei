@@ -49,17 +49,17 @@ public enum Router {
     }
 
     /// The models the router may choose from.
-    ///
-    /// Ticket #8 adds the Mac's LM Studio here (whether it answered its reachability check), and to P2's order
-    /// between on-device and PCC in ``Router/nextForP2(_:)``.
     public struct Availability: Sendable, Hashable {
         /// Whether the app holds Apple's Private Cloud Compute entitlement.
         public var privateCloudCompute: Bool
+        /// The Mac's LM Studio model id, when LM Studio is configured and reachable; `nil` otherwise.
+        public var macModel: String?
         /// OpenRouter's models, most preferred first (empty without OpenRouter). All run under zero retention.
         public var openRouterModels: [String]
 
-        public init(privateCloudCompute: Bool, openRouterModels: [String]) {
+        public init(privateCloudCompute: Bool, macModel: String? = nil, openRouterModels: [String]) {
             self.privateCloudCompute = privateCloudCompute
+            self.macModel = macModel
             self.openRouterModels = openRouterModels
         }
     }
@@ -112,9 +112,10 @@ public enum Router {
     private static func nextForP2(_ request: Request) -> Route {
         guard request.action == .send else { return .stop }
         let availability = request.availability
-        // Ticket #8: the Mac's LM Studio goes between on-device and PCC, when it is reachable.
         let order =
-            [ModelID.appleOnDevice] + (availability.privateCloudCompute ? [.applePrivateCloudCompute] : [])
+            [ModelID.appleOnDevice]
+            + (availability.macModel.map { [ModelID.lmStudio($0)] } ?? [])
+            + (availability.privateCloudCompute ? [.applePrivateCloudCompute] : [])
             + availability.openRouterModels.map(ModelID.openRouter)
         if let last = request.failures.last {
             // Every failure off OpenRouter moves on; on OpenRouter only a rate limit, or a call cut off when the chat

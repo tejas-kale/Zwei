@@ -34,6 +34,7 @@ final class EngineHarness: Sendable {
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
         labelling: Labelling = .none,
         openRouter: OpenRouter? = nil,
+        lmStudio: LMStudio? = nil,
         auditLog: any AuditLog = InMemoryAuditLog(),
         tools: [ChatTool] = []
     ) async throws -> EngineHarness {
@@ -46,6 +47,7 @@ final class EngineHarness: Sendable {
                 callTimeout: callTimeout,
                 labelling: labelling,
                 openRouter: openRouter,
+                lmStudio: lmStudio,
                 auditLog: auditLog,
                 tools: tools))
         return EngineHarness(engine: engine, stream: await engine.events())
