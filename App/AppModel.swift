@@ -31,6 +31,8 @@ final class AppModel {
     private let xAuthSession = XAuthSession()
     /// The audit log the engine writes to, for the audit log screen.
     private(set) var auditLog: (any AuditLog)?
+    /// Local-only store for email summary comparison ratings (no email content).
+    private(set) var summaryRatingStore: any SummaryRatingStore
     /// Gmail OAuth client (tokens kept only in the Keychain, synced through iCloud Keychain).
     let gmailOAuth: GmailOAuthClient
     /// Read-only Gmail client shared by the engine's Gmail tools and the summary test screen.
@@ -38,12 +40,13 @@ final class AppModel {
     private(set) var isGmailConnected = false
     private(set) var isConnectingGmail = false
 
-    init() {
+    init(summaryRatingStore: any SummaryRatingStore = InMemorySummaryRatingStore()) {
         let oauth = GmailOAuthClient(
             configuration: GmailOAuthConfiguration(clientID: Self.gmailClientID),
             tokenStore: KeychainGmailTokenStore(service: "com.tejaskale.zwei.gmail", synchronizable: true))
         self.gmailOAuth = oauth
         self.gmailClient = HTTPGmailClient(oauth: oauth)
+        self.summaryRatingStore = summaryRatingStore
     }
 
     /// Opens the engine and starts following its events.
@@ -303,6 +306,31 @@ final class AppModel {
         }
     }
 
+    /// Summarises a single email on the requested Apple model (on-device or PCC only; never OpenRouter).
+    func summariseEmail(_ email: GmailMessage, on target: SummaryTarget) async -> EmailSummaryResult? {
+        guard let engine else { return nil }
+        return await engine.summariseEmail(email, on: target)
+    }
+
+    /// Appends one content-free rating record to the local rating store.
+    func saveSummaryRating(_ record: SummaryRatingRecord) async {
+        do {
+            try await summaryRatingStore.append(record)
+        } catch {
+            lastError = "Could not save rating: \(error)"
+        }
+    }
+
+    /// Every saved email summary rating, oldest first.
+    func summaryRatings() async -> [SummaryRatingRecord] {
+        do {
+            return try await summaryRatingStore.records()
+        } catch {
+            lastError = "Could not load summary ratings: \(error)"
+            return []
+        }
+    }
+
     private func perform<T>(_ intent: (ChatEngine) async throws -> T) async -> T? {
         guard let engine else { return nil }
         do {
@@ -328,6 +356,8 @@ extension AppModel {
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         ).appendingPathComponent("Zwei", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        summaryRatingStore = JSONLinesSummaryRatingStore(
+            file: support.appendingPathComponent("summary-ratings.jsonl"))
         let local = JSONFileChatStore(directory: support.appendingPathComponent("Chats", isDirectory: true))
         #if ZWEI_CLOUDKIT
             let store: any ChatStore = SyncedChatStore(

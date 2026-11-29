@@ -126,6 +126,11 @@ struct SettingsView: View {
             Section {
                 NavigationLink("Audit log") { AuditLogView() }
             }
+            #if DEBUG
+                Section("Debug") {
+                    NavigationLink("Email summary compare") { SummaryCompareView() }
+                }
+            #endif
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")
