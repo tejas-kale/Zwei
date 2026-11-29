@@ -2,33 +2,41 @@ import Foundation
 import ZweiDomain
 
 /// Picks the model for each call of a reply. A pure function of the chat's tier, the calls that failed so far, what
-/// the user asked for and what is available; it touches nothing.
+/// the user asked for and approved, and what is available; it touches nothing.
 ///
 /// The engine asks it before a reply's first call and again after each failed call, until it answers
-/// ``Route/stop``.
+/// ``Route/stop``. When it answers ``Route/requestApproval(_:)``, the engine asks the user and, once they approve,
+/// asks again with that model in ``Request/approved``.
 ///
 /// - P0 and P1: Private Cloud Compute, then OpenRouter's models in order. PCC is skipped without its entitlement and
 ///   when the user asks for a stronger model. On OpenRouter only a rate limit moves on to the next model; a spending
 ///   limit or any other error ends the reply.
-/// - P2: Apple's on-device model only, for now; no stronger model.
-///
-/// Later routing (P2's Mac and PCC steps, approval before OpenRouter) adds cases to ``Route``, ``Availability`` and
-/// the P2 branch; the shape of the function stays.
+/// - P2: Apple's on-device model, then PCC (with its entitlement), then OpenRouter's models in order, each only
+///   behind the user's approval of that one call. Any failure on-device or on PCC moves on; on OpenRouter only a
+///   rate limit does. No stronger model.
 public enum Router {
     /// What the router decides from.
     public struct Request: Sendable, Hashable {
-        /// The chat's tier: the prompt's label for now, the chat's taint once taint exists.
+        /// The chat's tier: the highest of its messages' labels and the tiers of tool results it has seen. It only
+        /// rises.
         public var tier: Tier
         /// The calls this reply already made, oldest first, each of which failed.
         public var failures: [Failure]
         public var action: Action
         public var availability: Availability
+        /// The model the user approved for the next call, if any. An approval covers that one call: once it is
+        /// made, the model is among ``failures`` or the reply has settled.
+        public var approved: ModelID?
 
-        public init(tier: Tier, failures: [Failure] = [], action: Action = .send, availability: Availability) {
+        public init(
+            tier: Tier, failures: [Failure] = [], action: Action = .send, availability: Availability,
+            approved: ModelID? = nil
+        ) {
             self.tier = tier
             self.failures = failures
             self.action = action
             self.availability = availability
+            self.approved = approved
         }
     }
 
@@ -41,6 +49,9 @@ public enum Router {
     }
 
     /// The models the router may choose from.
+    ///
+    /// Ticket #8 adds the Mac's LM Studio here (whether it answered its reachability check), and to P2's order
+    /// between on-device and PCC in ``Router/nextForP2(_:)``.
     public struct Availability: Sendable, Hashable {
         /// Whether the app holds Apple's Private Cloud Compute entitlement.
         public var privateCloudCompute: Bool
@@ -66,7 +77,7 @@ public enum Router {
         public enum Reason: Sendable, Hashable {
             /// PCC's daily quota is used up.
             case quotaReached
-            /// The prompt and history are bigger than the model's context (PCC: 32K tokens).
+            /// The prompt and history are bigger than the model's context (on-device: 8K tokens; PCC: 32K).
             case contextOverflow
             /// OpenRouter's 429.
             case rateLimited
@@ -82,6 +93,8 @@ public enum Router {
     public enum Route: Sendable, Hashable {
         /// Call this model next.
         case call(ModelID)
+        /// The next call would send P2 text to this OpenRouter model: the user must approve that one call first.
+        case requestApproval(ModelID)
         /// No further call: the reply settles with the last failure, or as having no model when nothing was called.
         case stop
     }
@@ -94,9 +107,21 @@ public enum Router {
     }
 
     private static func nextForP2(_ request: Request) -> Route {
-        // A stronger model for P2 needs the user's approval of that one call, which does not exist yet.
-        guard request.action == .send, request.failures.isEmpty else { return .stop }
-        return .call(.appleOnDevice)
+        guard request.action == .send else { return .stop }
+        let availability = request.availability
+        // Ticket #8: the Mac's LM Studio goes between on-device and PCC, when it is reachable.
+        let order =
+            [ModelID.appleOnDevice] + (availability.privateCloudCompute ? [.applePrivateCloudCompute] : [])
+            + availability.openRouterModels.map(ModelID.openRouter)
+        if let last = request.failures.last {
+            // Every failure off OpenRouter moves on; on OpenRouter only a rate limit does.
+            let movesOn = last.model.provider != ModelID.openRouterProvider || last.reason == .rateLimited
+            guard movesOn else { return .stop }
+        }
+        let tried = Set(request.failures.map(\.model))
+        guard let next = order.first(where: { !tried.contains($0) }) else { return .stop }
+        guard next.provider == ModelID.openRouterProvider else { return .call(next) }
+        return request.approved == next ? .call(next) : .requestApproval(next)
     }
 
     private static func nextForP0OrP1(_ request: Request) -> Route {
