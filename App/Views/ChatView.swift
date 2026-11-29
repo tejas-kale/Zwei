@@ -10,7 +10,7 @@ struct ChatView: View {
     var body: some View {
         let messages = model.messages(in: chat)
         VStack(spacing: 0) {
-            if model.tier(of: chat) == .p2 { P2Banner() }
+            if model.tier(of: chat) == .p2 { P2Banner(macReachability: model.macReachability) }
             ForEach(model.missingSetup, id: \.self) { gap in
                 Text("\(gap.title): \(gap.fallback)")
                     .font(.caption)

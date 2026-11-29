@@ -20,6 +20,8 @@ final class AppModel {
     private(set) var isReady = false
     /// What is not set up, and what routing falls back to without it.
     private(set) var missingSetup: [SetupGap] = []
+    /// Whether the Mac's LM Studio model is reachable right now.
+    private(set) var macReachability: MacReachability = .notConfigured
 
     private var engine: ChatEngine?
     private var listener: Task<Void, Never>?
@@ -44,6 +46,7 @@ final class AppModel {
                 for await event in events { self?.apply(event) }
             }
             isReady = true
+            Task { _ = await engine.checkMacReachability() }
         } catch {
             lastError = "Zwei could not start: \(error)"
         }
@@ -72,6 +75,8 @@ final class AppModel {
             approvals[approval.chatID] = approval
         case .approvalEnded(let id):
             approvals = approvals.filter { $0.value.id != id }
+        case .macReachabilityChanged(let status):
+            macReachability = status
         }
     }
 
@@ -153,11 +158,29 @@ final class AppModel {
         return tier(of: chat) < .p2
     }
 
-    /// Picks up chats other devices changed.
+    /// Picks up chats other devices changed and refreshes Mac reachability.
     func refresh() async {
         guard let engine else { return }
         // A failed refresh (offline, no iCloud account) is retried next time; it is not worth an alert.
         try? await engine.refresh()
+        _ = await engine.checkMacReachability()
+    }
+
+    /// Probes the configured Mac LM Studio server now.
+    func checkMacReachability() async {
+        guard let engine else { return }
+        _ = await engine.checkMacReachability()
+    }
+
+    /// Saves the Mac LM Studio address and model and updates the running engine live.
+    func updateLMStudio(address: String, model: String) async {
+        let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(trimmedAddress, forKey: Self.lmStudioAddressKey)
+        UserDefaults.standard.set(trimmedModel, forKey: Self.lmStudioModelKey)
+        let config = Self.lmStudioConfiguration(address: trimmedAddress, model: trimmedModel)
+        await perform { try await $0.configureLMStudio(config) }
+        if let engine { missingSetup = engine.missingSetup }
     }
 
     @discardableResult
@@ -219,6 +242,7 @@ extension AppModel {
                 // Training examples hold message text: device-local, never synced.
                 examples: JSONLinesTrainingExampleStore(url: support.appendingPathComponent("training-examples.jsonl"))),
             openRouter: OpenRouter(models: openRouterModels),
+            lmStudio: lmStudioConfiguration,
             // The OpenRouter key: Keychain only, synced through iCloud Keychain.
             credentials: .keychain(service: "com.tejaskale.zwei.models"),
             auditLog: JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl")))
@@ -244,6 +268,30 @@ extension AppModel {
     }
 
     static let openRouterModelsKey = "openRouterModels"
+    static let lmStudioAddressKey = "lmStudioAddress"
+    static let lmStudioModelKey = "lmStudioModel"
+
+    /// Default LM Studio address: local LM Studio on macOS, empty on iOS until a Tailscale address is entered.
+    static var defaultLMStudioAddress: String {
+        #if os(macOS)
+            LMStudio.localDefaultAddress
+        #else
+            ""
+        #endif
+    }
+
+    /// The configured Mac LM Studio provider, or `nil` when either address or model is not set.
+    static var lmStudioConfiguration: LMStudio? {
+        let address = UserDefaults.standard.string(forKey: lmStudioAddressKey) ?? defaultLMStudioAddress
+        let model = UserDefaults.standard.string(forKey: lmStudioModelKey) ?? ""
+        return lmStudioConfiguration(address: address, model: model)
+    }
+
+    static func lmStudioConfiguration(address: String, model: String) -> LMStudio? {
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty, let url = LMStudio.normalizedBaseURL(from: address) else { return nil }
+        return LMStudio(baseURL: url, model: trimmedModel)
+    }
 
     /// A model on a scripted fake, for previews.
     static func preview() -> AppModel {

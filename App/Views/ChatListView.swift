@@ -38,6 +38,23 @@ struct ChatListView: View {
             }
         }
         .navigationTitle("Zwei")
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                MacReachabilityBadge(status: model.macReachability)
+                Spacer()
+                Button("Check", systemImage: "arrow.clockwise") {
+                    Task { await model.checkMacReachability() }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .disabled(!model.isReady || model.macReachability == .notConfigured)
+                .accessibilityLabel("Check Mac reachability")
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(.bar)
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("New chat", systemImage: "square.and.pencil") {
