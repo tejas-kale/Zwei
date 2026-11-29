@@ -16,7 +16,7 @@ public struct Labelling: Sendable {
 
     public init(
         classifier: (any PrivacyClassifier)? = nil, examples: (any TrainingExampleStore)? = nil,
-        timeout: Duration = .milliseconds(800), minimumConfidence: Double = 0.7,
+        timeout: Duration = .seconds(1), minimumConfidence: Double = 0.7,
         report: @escaping @Sendable (ClassifierCall) async -> Void = { _ in }
     ) {
         self.classifier = classifier
