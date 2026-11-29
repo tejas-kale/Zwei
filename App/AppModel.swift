@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import ZweiApple
 import ZweiDomain
 import ZweiEngine
 
@@ -9,6 +10,8 @@ import ZweiEngine
 final class AppModel {
     private(set) var chats: [ChatSummary] = []
     private(set) var messages: [ChatID: [ChatMessage]] = [:]
+    /// The label of the message being typed in each chat, as the chip shows it.
+    private(set) var draftLabels: [ChatID: DraftLabel] = [:]
     /// The last intent that failed, for an alert.
     var lastError: String?
     private(set) var isReady = false
@@ -49,7 +52,15 @@ final class AppModel {
         case .messageUpdated(let message):
             guard let index = messages[message.chatID]?.lastIndex(where: { $0.id == message.id }) else { return }
             messages[message.chatID]?[index] = message
+        case .draftLabelChanged(let chat, let draft):
+            draftLabels[chat] = draft
         }
+    }
+
+    /// The chip's label for `text`: the engine's label once it has classified this text, else P2 (fail closed).
+    func draftLabel(for text: String, in chat: ChatID) -> DraftLabel? {
+        guard let draft = draftLabels[chat], draft.text == text else { return nil }
+        return draft
     }
 
     func messages(in chat: ChatID) -> [ChatMessage] { messages[chat] ?? [] }
@@ -72,7 +83,19 @@ final class AppModel {
     }
 
     func send(_ text: String, label: Tier, in chat: ChatID) {
+        draftLabels[chat] = nil
         Task { await perform { try await $0.send(text, label: label, in: chat) } }
+    }
+
+    /// Labels the draft as it is typed. Call it debounced.
+    func labelDraft(_ text: String, in chat: ChatID) async {
+        guard let engine else { return }
+        await engine.labelDraft(text, in: chat)
+    }
+
+    /// Flips the chip. Lowering needs `confirmed`, which the view asks for.
+    func relabel(to tier: Tier, confirmed: Bool = false, in chat: ChatID) {
+        Task { await perform { try await $0.relabel(to: tier, confirmed: confirmed, in: chat) } }
     }
 
     func stop(in chat: ChatID) {
@@ -106,7 +129,11 @@ extension AppModel {
             store: JSONFileChatStore(directory: support.appendingPathComponent("Chats", isDirectory: true)),
             workingState: .sqlite(support.appendingPathComponent("working-state.sqlite")),
             providers: .apple,
-            model: .appleOnDevice)
+            model: .appleOnDevice,
+            labelling: Labelling(
+                classifier: OnDeviceClassifier(),
+                // Training examples hold message text: device-local, never synced.
+                examples: JSONLinesTrainingExampleStore(url: support.appendingPathComponent("training-examples.jsonl"))))
     }
 
     /// A model on a scripted fake, for previews.

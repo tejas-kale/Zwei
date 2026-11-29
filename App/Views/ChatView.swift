@@ -6,7 +6,6 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     let chat: ChatID
     @State private var draft = ""
-    @State private var label: Tier = .p1
 
     var body: some View {
         let messages = model.messages(in: chat)
@@ -35,27 +34,20 @@ struct ChatView: View {
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            Menu {
-                Picker("Privacy label", selection: $label) {
-                    Text("P1 · personal").tag(Tier.p1)
-                    Text("P2 · sensitive").tag(Tier.p2)
-                }
-            } label: {
-                Text(label.name)
-                    .font(.caption.bold())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(label == .p2 ? Color.orange.opacity(0.25) : Color.secondary.opacity(0.15), in: .capsule)
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .fixedSize()
-            .accessibilityLabel("Privacy label \(label.name)")
+            LabelChip(chat: chat, draft: model.draftLabel(for: trimmedDraft, in: chat), isEmpty: trimmedDraft.isEmpty)
 
             TextField("Message", text: $draft, axis: .vertical)
                 .lineLimit(1...6)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit(send)
+                .task(id: trimmedDraft) {
+                    // Label the draft once typing pauses.
+                    let text = trimmedDraft
+                    guard !text.isEmpty else { return }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled else { return }
+                    await model.labelDraft(text, in: chat)
+                }
 
             if model.isReplying(in: chat) {
                 Button("Stop", systemImage: "stop.circle.fill") { model.stop(in: chat) }
@@ -72,11 +64,80 @@ struct ChatView: View {
         .padding()
     }
 
+    private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = trimmedDraft
         guard !text.isEmpty, !model.isReplying(in: chat) else { return }
-        model.send(text, label: label, in: chat)
+        // Not yet labelled: send as P2 (fail closed).
+        model.send(text, label: model.draftLabel(for: text, in: chat)?.label ?? .p2, in: chat)
         draft = ""
+    }
+}
+
+/// The privacy label chip by the send button. Tap to raise P1 to P2 at once; lowering P2 to P1 asks first, and a
+/// rule-forced P2 explains why it cannot be lowered.
+struct LabelChip: View {
+    @Environment(AppModel.self) private var model
+    let chat: ChatID
+    /// The engine's label for the current text; `nil` until it has been classified.
+    let draft: DraftLabel?
+    let isEmpty: Bool
+    @State private var confirmingLower = false
+    @State private var explainingRules = false
+
+    private var label: Tier { draft?.label ?? .p2 }
+
+    var body: some View {
+        Button(action: tap) {
+            HStack(spacing: 4) {
+                if draft == nil, !isEmpty { ProgressView().controlSize(.mini) }
+                Text(label.name)
+            }
+            .font(.caption.bold())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(label == .p2 ? Color.orange.opacity(0.25) : Color.secondary.opacity(0.15), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(draft == nil)
+        .accessibilityLabel("Privacy label \(label.name)")
+        .accessibilityHint(label == .p1 ? "Raises the label to P2" : "Asks before lowering the label to P1")
+        .confirmationDialog("Lower to P1?", isPresented: $confirmingLower) {
+            Button("Lower to P1", role: .destructive) { model.relabel(to: .p1, confirmed: true, in: chat) }
+            Button("Keep P2", role: .cancel) {}
+        } message: {
+            Text("Are you sure? P1 messages can be answered by cloud models.")
+        }
+        .alert("This message stays P2", isPresented: $explainingRules) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("It contains \(ruleDescription), so Zwei treats it as sensitive.")
+        }
+    }
+
+    private func tap() {
+        guard let draft else { return }
+        if draft.label == .p1 {
+            model.relabel(to: .p2, in: chat)
+        } else if draft.isForcedByRules {
+            explainingRules = true
+        } else {
+            confirmingLower = true
+        }
+    }
+
+    private var ruleDescription: String {
+        guard case .rules(let rules) = draft?.reason else { return "sensitive details" }
+        return rules.map { rule in
+            switch rule {
+            case .emailAddress: "an email address"
+            case .iban: "an IBAN"
+            case .phoneNumber: "a phone number"
+            case .keyLikeString: "something like a key or password"
+            }
+        }.formatted(.list(type: .and))
     }
 }
 
