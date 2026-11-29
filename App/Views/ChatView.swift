@@ -5,6 +5,7 @@ import ZweiDomain
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     let chat: ChatID
+    var onSelectChat: (ChatID) -> Void = { _ in }
     @State private var draft = ""
     @FocusState private var isComposerFocused: Bool
 
@@ -38,8 +39,16 @@ struct ChatView: View {
                                     chatTier: chatTier,
                                     isLast: isLast,
                                     canAskStronger: isLast && model.canAskStronger(in: chat),
+                                    canForkToMac: isLast && model.canForkToMac(in: chat),
                                     retry: { model.retry(in: chat) },
-                                    askStronger: { model.askStronger(in: chat) }
+                                    askStronger: { model.askStronger(in: chat) },
+                                    forkToMac: {
+                                        Task {
+                                            if let forked = await model.forkToMac(in: chat) {
+                                                onSelectChat(forked)
+                                            }
+                                        }
+                                    }
                                 )
                                 .id(message.id)
                             }
@@ -284,7 +293,7 @@ struct LabelChip: View {
                 } else if label == .p2 {
                     Image(systemName: "lock.fill").font(.system(size: 9))
                 }
-                Text(label.name)
+                Text("\(label.displayName) · \(label.name)")
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(label == .p2 ? ZweiTheme.p2 : .secondary)
@@ -342,8 +351,10 @@ struct MessageRow: View {
     let chatTier: Tier
     let isLast: Bool
     let canAskStronger: Bool
+    let canForkToMac: Bool
     let retry: () -> Void
     let askStronger: () -> Void
+    let forkToMac: () -> Void
 
     @State private var isHoveringUserPrompt = false
     @State private var showingPromptInfo = false
@@ -433,6 +444,24 @@ struct MessageRow: View {
                             .foregroundStyle(ZweiTheme.accent)
                             .buttonStyle(.plain)
                     }
+                }
+
+                if canForkToMac {
+                    Button(action: forkToMac) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("Ask Mac model")
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(ZweiTheme.surface, in: .capsule)
+                        .overlay(Capsule().stroke(ZweiTheme.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
                 }
             }
         }

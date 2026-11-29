@@ -52,6 +52,8 @@ public actor ChatEngine {
         public var localRunner: (any LocalModelRunner)?
         /// The currently downloaded and ready on-device Gemma 4 model, if any.
         public var localGemmaModel: ModelID?
+        /// User-configured order of model tiers to try for Private (P2) chats.
+        public var p2ModelOrder: [P2RouteStep]
         /// Where API keys live.
         public var credentials: Credentials
         /// Where every model call the engine makes is recorded.
@@ -89,6 +91,7 @@ public actor ChatEngine {
             store: any ChatStore, workingState: WorkingState, providers: Providers, routing: Routing,
             callTimeout: CallTimeout = .standard, labelling: Labelling = .none, openRouter: OpenRouter? = nil,
             lmStudio: LMStudio? = nil, localRunner: (any LocalModelRunner)? = nil, localGemmaModel: ModelID? = nil,
+            p2ModelOrder: [P2RouteStep] = P2RouteStep.defaultOrder,
             credentials: Credentials = .inMemory,
             auditLog: any AuditLog = InMemoryAuditLog(), tools: [ChatTool] = [],
             connections: ConnectionStatus = ConnectionStatus()
@@ -103,6 +106,7 @@ public actor ChatEngine {
             self.lmStudio = lmStudio
             self.localRunner = localRunner
             self.localGemmaModel = localGemmaModel
+            self.p2ModelOrder = p2ModelOrder
             self.credentials = credentials
             self.auditLog = auditLog
             self.tools = tools
@@ -138,6 +142,7 @@ public actor ChatEngine {
     private var openRouter: OpenRouter?
     private var lmStudio: LMStudio?
     private var localGemmaModel: ModelID?
+    private var p2ModelOrder: [P2RouteStep]
     private let hasLMStudio: Mutex<Bool>
     private let hasOpenRouterKey: Mutex<Bool>
     private let connectionStatus: Mutex<ConnectionStatus>
@@ -273,6 +278,7 @@ public actor ChatEngine {
         openRouter = configuration.openRouter
         lmStudio = configuration.lmStudio
         localGemmaModel = configuration.localGemmaModel
+        p2ModelOrder = configuration.p2ModelOrder
         hasLMStudio = Mutex(configuration.lmStudio != nil)
         self.hasOpenRouterKey = Mutex(hasOpenRouterKey)
         connectionStatus = Mutex(configuration.connections)
@@ -297,6 +303,11 @@ public actor ChatEngine {
     /// Updates which on-device Gemma 4 model is downloaded and ready for routing.
     public func updateLocalGemmaModel(_ model: ModelID?) {
         localGemmaModel = model
+    }
+
+    /// Updates the user's preferred Private (P2) model routing order live.
+    public func updateP2ModelOrder(_ order: [P2RouteStep]) {
+        p2ModelOrder = order.isEmpty ? P2RouteStep.defaultOrder : order
     }
 
     /// Stores the OpenRouter API key in the engine's credential store (the synced Keychain in the app), or removes
@@ -462,9 +473,67 @@ public actor ChatEngine {
 
     /// Every chat, newest first.
     public func chats() -> [ChatSummary] {
-        chatsByID.values.map(\.summary).sorted {
+        chatsByID.values.map(\.summary).filter { !$0.isArchived }.sorted {
             ($0.updatedAt, $0.createdAt, $0.id.rawValue) > ($1.updatedAt, $1.createdAt, $1.id.rawValue)
         }
+    }
+
+    /// Forks a conversation after an inbuilt on-device reply, archiving the original chat on record in storage and
+    /// re-sending the last user prompt to the Mac LM Studio model in the new forked chat.
+    public func forkToMac(in chat: ChatID) async throws -> ChatSummary {
+        var original = try stored(chat)
+        guard replies[chat] == nil else { throw ChatEngineError.replyInProgress(chat) }
+        guard let lmStudio else {
+            throw NSError(
+                domain: "Zwei.ChatEngine", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Mac · LM Studio is not configured in Settings."])
+        }
+        guard let lastUserIndex = original.messages.lastIndex(where: { $0.role == .user }) else {
+            throw ChatEngineError.nothingToRetry(chat)
+        }
+
+        // Keep the original conversation (including the inbuilt model's answer) intact in backend storage,
+        // marked archived so only the forked conversation shows in the UI.
+        original.summary.isArchived = true
+        try await save(original)
+
+        let now = Date()
+        let forkedID = ChatID()
+        let copiedMessages: [ChatMessage] = original.messages[...lastUserIndex].map { msg in
+            ChatMessage(
+                id: MessageID(),
+                chatID: forkedID,
+                role: msg.role,
+                text: msg.text,
+                label: msg.label,
+                author: msg.author,
+                status: msg.status,
+                createdAt: msg.createdAt,
+                toolResults: msg.toolResults,
+                citations: msg.citations
+            )
+        }
+        let forkedSummary = ChatSummary(
+            id: forkedID,
+            title: original.summary.title,
+            createdAt: original.summary.createdAt,
+            updatedAt: now,
+            tier: original.summary.tier
+        )
+        let forked = StoredChat(summary: forkedSummary, messages: copiedMessages)
+        try await save(forked)
+        emit(.chatListChanged(chats()))
+
+        if let lastPrompt = copiedMessages.last {
+            try await startReply(
+                in: forkedID,
+                prompt: lastPrompt,
+                replacing: nil,
+                action: .send,
+                preferredModel: .lmStudio(lmStudio.model)
+            )
+        }
+        return forkedSummary
     }
 
     /// A chat's messages, oldest first.
@@ -697,7 +766,8 @@ public actor ChatEngine {
                         privateCloudCompute: access == .entitled,
                         localGemmaModel: configuration.localRunner != nil ? localGemmaModel : nil,
                         macModel: macModel,
-                        openRouterModels: openRouterModels),
+                        openRouterModels: openRouterModels,
+                        p2Order: p2ModelOrder),
                     approved: approved,
                     preferredModel: preferredModel))
         }
@@ -712,8 +782,11 @@ public actor ChatEngine {
             !failures.contains(where: { $0.model.provider == ModelID.lmStudioProvider })
         else { return nil }
         let explicitMac = preferredModel?.provider == ModelID.lmStudioProvider
-        let p2Fallback = tier(of: chat) == .p2 && failures.contains(where: { $0.model == .appleOnDevice })
-        guard explicitMac || p2Fallback else { return nil }
+        let p2MacEligible =
+            tier(of: chat) == .p2
+            && (failures.contains(where: { $0.model == .appleOnDevice || $0.model.provider == ModelID.localProvider })
+                || p2ModelOrder.first == .macLMStudio)
+        guard explicitMac || p2MacEligible else { return nil }
         let status = await checkMacReachability()
         return status == .reachable ? lmStudio.model : nil
     }
@@ -732,7 +805,8 @@ public actor ChatEngine {
     ) async throws {
         var stored = try stored(chat)
         let initialMacModel =
-            preferredModel?.provider == ModelID.lmStudioProvider
+            (preferredModel?.provider == ModelID.lmStudioProvider
+                || (tier(of: chat) == .p2 && p2ModelOrder.first == .macLMStudio))
             ? await macModelForRoute(in: chat, after: [], preferredModel: preferredModel)
             : nil
         let first = route(
@@ -793,12 +867,12 @@ public actor ChatEngine {
     /// One model call for a reply: submitted, or refused or failed before anything was sent.
     private enum Call {
         case submitted(Submission, AgentEventStream)
-        case local(AsyncThrowingStream<LocalStreamEvent, any Error>)
+        case local([LocalChatTurn])
         case settled(Outcome)
     }
 
     private static let localSystemPrompt =
-        "You are Zwei, a helpful, concise private assistant running directly on the user's device."
+        "You are Zwei, a helpful, concise private assistant running directly on the user's device. When tools are provided (such as X, Gmail, or GitHub), call them whenever the user asks about live posts, emails, repositories, issues, or notifications."
 
     /// Submits the reply's prompt to `model`, in the chat's working conversation or, with `freshConversation`, in a
     /// fork without the last prompt (so it is never in the transcript twice). `approved` says the user approved
@@ -813,20 +887,20 @@ public actor ChatEngine {
             return .settled(.refused(.approvalDenied))
         }
         if model.provider == ModelID.localProvider {
-            guard let runner = configuration.localRunner else {
+            guard configuration.localRunner != nil else {
                 return .settled(.failed("Local Gemma model runner is not configured."))
             }
             let storedMessages = chatsByID[chat]?.messages ?? []
             var turns: [LocalChatTurn] = []
             for message in storedMessages where message.id != reply.messageID && message.status != .streaming {
                 if !message.text.isEmpty {
-                    turns.append(LocalChatTurn(role: message.role, text: message.text))
+                    turns.append(LocalChatTurn(chatRole: message.role, text: message.text))
                 }
             }
             if turns.last?.role != .user || turns.last?.text != prompt.text {
                 turns.append(LocalChatTurn(role: .user, text: prompt.text))
             }
-            return .local(runner.stream(model: model, systemPrompt: Self.localSystemPrompt, messages: turns))
+            return .local(turns)
         }
         do {
             let conversation = try await workingConversation(for: chat, model: model, retrying: freshConversation)
@@ -868,9 +942,9 @@ public actor ChatEngine {
                 outcome = await Self.drive(
                     submission, events: events, harness: harness, timeout: timeout
                 ) { text in await self.showProgress(text, of: messageID, in: chat) }
-            case .local(let stream):
+            case .local(let turns):
                 let messageID = reply.messageID
-                outcome = await driveLocal(stream, model: model, messageID: messageID, in: chat, reply: reply)
+                outcome = await driveLocal(turns, model: model, messageID: messageID, in: chat, reply: reply)
             }
             if let conversation = reply.conversation.withLock({ $0 }), callGuard.takeCutOff(conversation.id) {
                 // A tool result made the chat too private for this model: route again at the new tier.
@@ -921,44 +995,94 @@ public actor ChatEngine {
     }
 
     private func driveLocal(
-        _ stream: AsyncThrowingStream<LocalStreamEvent, any Error>,
+        _ initialTurns: [LocalChatTurn],
         model: ModelID,
         messageID: MessageID,
         in chat: ChatID,
         reply: Reply
     ) async -> Outcome {
-        var accumulated = ""
-        var tokensIn = 0
-        var tokensOut = 0
-        let callTier = tier(of: chat)
+        guard let runner = configuration.localRunner else {
+            return .failed("Local Gemma model runner is not configured.")
+        }
+        let toolSpecs = configuration.tools.map {
+            LocalToolSpec(name: $0.name, description: $0.description, parameters: $0.parameters)
+        }
+        var turns = initialTurns
+        var totalTokensIn = 0
+        var totalTokensOut = 0
+        let maxToolRounds = 5
+
         do {
-            for try await event in stream {
-                if reply.stopRequested.withLock({ $0 }) {
+            for round in 0...maxToolRounds {
+                var accumulated = ""
+                var pendingToolCalls: [(name: String, arguments: [String: String])] = []
+                let stream = runner.stream(
+                    model: model,
+                    systemPrompt: Self.localSystemPrompt,
+                    messages: turns,
+                    tools: round < maxToolRounds ? toolSpecs : []
+                )
+                for try await event in stream {
+                    if reply.stopRequested.withLock({ $0 }) {
+                        try? await configuration.auditLog.append(
+                            AuditRecord(
+                                time: Date(), tier: tier(of: chat), kind: .chat, model: model, zeroRetention: true,
+                                tokensIn: totalTokensIn, tokensOut: totalTokensOut, succeeded: false))
+                        return .failed("Stopped")
+                    }
+                    switch event {
+                    case .delta(let chunk):
+                        accumulated += chunk
+                        showProgress(accumulated, of: messageID, in: chat)
+                    case .toolCall(let name, let arguments):
+                        pendingToolCalls.append((name, arguments))
+                    case .completed(let input, let output):
+                        totalTokensIn += input
+                        totalTokensOut += output
+                    }
+                }
+
+                if pendingToolCalls.isEmpty {
                     try? await configuration.auditLog.append(
                         AuditRecord(
-                            time: Date(), tier: callTier, kind: .chat, model: model, zeroRetention: true,
-                            tokensIn: tokensIn, tokensOut: tokensOut, succeeded: false))
-                    return .failed("Stopped")
+                            time: Date(), tier: tier(of: chat), kind: .chat, model: model, zeroRetention: true,
+                            tokensIn: totalTokensIn, tokensOut: totalTokensOut, succeeded: true))
+                    return .answered(text: accumulated, author: model)
                 }
-                switch event {
-                case .delta(let chunk):
-                    accumulated += chunk
-                    showProgress(accumulated, of: messageID, in: chat)
-                case .completed(let input, let output):
-                    tokensIn = input
-                    tokensOut = output
+
+                if !accumulated.isEmpty {
+                    turns.append(LocalChatTurn(role: .assistant, text: accumulated))
+                }
+                for call in pendingToolCalls {
+                    if reply.stopRequested.withLock({ $0 }) { return .failed("Stopped") }
+                    if let tool = configuration.tools.first(where: { $0.name == call.name }) {
+                        await taint(chat, to: tool.outputTier)
+                        emitToolCalled(chat: chat, name: tool.name, tier: tool.outputTier)
+                        let context = ToolContext(requestID: messageID, chatID: chat)
+                        let resultText: String
+                        do {
+                            resultText = try await tool.execute(call.arguments, context).text
+                        } catch {
+                            resultText = "Tool error: \(error.localizedDescription)"
+                        }
+                        turns.append(LocalChatTurn(role: .tool(name: tool.name), text: resultText))
+                    } else {
+                        turns.append(
+                            LocalChatTurn(role: .tool(name: call.name), text: "Unknown tool '\(call.name)'."))
+                    }
                 }
             }
+
             try? await configuration.auditLog.append(
                 AuditRecord(
-                    time: Date(), tier: callTier, kind: .chat, model: model, zeroRetention: true,
-                    tokensIn: tokensIn, tokensOut: tokensOut, succeeded: true))
-            return .answered(text: accumulated, author: model)
+                    time: Date(), tier: tier(of: chat), kind: .chat, model: model, zeroRetention: true,
+                    tokensIn: totalTokensIn, tokensOut: totalTokensOut, succeeded: true))
+            return .answered(text: "", author: model)
         } catch {
             try? await configuration.auditLog.append(
                 AuditRecord(
-                    time: Date(), tier: callTier, kind: .chat, model: model, zeroRetention: true,
-                    tokensIn: tokensIn, tokensOut: tokensOut, succeeded: false))
+                    time: Date(), tier: tier(of: chat), kind: .chat, model: model, zeroRetention: true,
+                    tokensIn: totalTokensIn, tokensOut: totalTokensOut, succeeded: false))
             return .failed(error.localizedDescription)
         }
     }

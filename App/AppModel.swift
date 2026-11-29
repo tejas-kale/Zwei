@@ -5,6 +5,9 @@ import ZweiApple
 import ZweiCloud
 import ZweiDomain
 import ZweiEngine
+#if os(iOS)
+    import UIKit
+#endif
 
 /// The views' state: a fold of the engine's events. Views read it and call its intents; it never decides anything
 /// itself.
@@ -63,6 +66,8 @@ final class AppModel {
     let localGemmaSpec = LocalGemmaSpec.current
     /// On-device MLX Gemma 4 model store & runner.
     private let mlxModelStore = MLXModelStore()
+    /// User-configured order of models to try for Private (P2) chats.
+    private(set) var p2ModelOrder: [P2RouteStep]
     /// Download/ready state of the on-device Gemma 4 model.
     private(set) var localGemmaState: LocalGemmaState = .notDownloaded
     private var localGemmaTask: Task<Void, Never>?
@@ -90,6 +95,7 @@ final class AppModel {
         self.xClientIDText = defaults.string(forKey: Self.xClientIDKey) ?? ""
         let savedCap = defaults.integer(forKey: Self.xPostsReadCapKey)
         self.xPostsReadCap = savedCap > 0 ? savedCap : XTools.defaultPostsReadCap
+        self.p2ModelOrder = Self.loadP2ModelOrder(from: defaults)
 
         let oauth = GmailOAuthClient(
             configuration: GmailOAuthConfiguration(clientID: Self.gmailClientID),
@@ -254,9 +260,17 @@ final class AppModel {
     func downloadLocalGemma() {
         guard localGemmaTask == nil else { return }
         localGemmaState = .downloading(progress: 0)
+        #if os(iOS)
+            UIApplication.shared.isIdleTimerDisabled = true
+        #endif
         localGemmaTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.localGemmaTask = nil }
+            defer {
+                self.localGemmaTask = nil
+                #if os(iOS)
+                    UIApplication.shared.isIdleTimerDisabled = false
+                #endif
+            }
             do {
                 try await self.mlxModelStore.load { [weak self] progress in
                     Task { @MainActor [weak self] in
@@ -312,6 +326,41 @@ final class AppModel {
 
     func retry(in chat: ChatID) {
         Task { await perform { try await $0.retry(in: chat) } }
+    }
+
+    /// Whether the chat's last answer was written by an inbuilt on-device model and can be forked to the Mac model.
+    func canForkToMac(in chat: ChatID) -> Bool {
+        guard !isReplying(in: chat) else { return false }
+        let trimmedMac = lmStudioModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedMac.isEmpty, LMStudio.normalizedBaseURL(from: lmStudioAddress) != nil else { return false }
+        guard let last = messages(in: chat).last, last.role == .assistant, last.status == .complete,
+            let author = last.author
+        else { return false }
+        return author == .appleOnDevice || author.provider == ModelID.localProvider
+    }
+
+    /// Forks the conversation to the Mac model, archiving the older conversation on record in the backend.
+    func forkToMac(in chat: ChatID) async -> ChatID? {
+        guard let engine else { return nil }
+        guard let forked = await perform({ try await $0.forkToMac(in: chat) }) else { return nil }
+        if let loaded = try? await engine.messages(in: forked.id) {
+            messages[forked.id] = loaded
+        }
+        return forked.id
+    }
+
+    func moveP2StepUp(_ step: P2RouteStep) async {
+        guard let idx = p2ModelOrder.firstIndex(of: step), idx > 0 else { return }
+        p2ModelOrder.swapAt(idx, idx - 1)
+        Self.saveP2ModelOrder(p2ModelOrder)
+        await engine?.updateP2ModelOrder(p2ModelOrder)
+    }
+
+    func moveP2StepDown(_ step: P2RouteStep) async {
+        guard let idx = p2ModelOrder.firstIndex(of: step), idx + 1 < p2ModelOrder.count else { return }
+        p2ModelOrder.swapAt(idx, idx + 1)
+        Self.saveP2ModelOrder(p2ModelOrder)
+        await engine?.updateP2ModelOrder(p2ModelOrder)
     }
 
     /// The chat's tier: P2 once anything sensitive has been in it. It never falls.
@@ -758,6 +807,7 @@ extension AppModel {
             openRouter: OpenRouter(models: Self.openRouterModels),
             lmStudio: Self.lmStudioConfiguration,
             localRunner: mlxModelStore,
+            p2ModelOrder: p2ModelOrder,
             // The OpenRouter key: Keychain only, synced through iCloud Keychain.
             credentials: .keychain(service: "com.tejaskale.zwei.models"),
             auditLog: auditLog,
@@ -821,6 +871,20 @@ extension AppModel {
 
     nonisolated static let xClientIDKey = "xClientID"
     nonisolated static let xPostsReadCapKey = "xPostsReadCap"
+    nonisolated static let p2ModelOrderKey = "zwei.p2ModelOrder"
+
+    nonisolated static func loadP2ModelOrder(from defaults: UserDefaults = .standard) -> [P2RouteStep] {
+        guard let raw = defaults.stringArray(forKey: p2ModelOrderKey) else { return P2RouteStep.defaultOrder }
+        var steps = raw.compactMap(P2RouteStep.init(rawValue:))
+        for fallback in P2RouteStep.defaultOrder where !steps.contains(fallback) {
+            steps.append(fallback)
+        }
+        return steps
+    }
+
+    nonisolated static func saveP2ModelOrder(_ order: [P2RouteStep], to defaults: UserDefaults = .standard) {
+        defaults.set(order.map(\.rawValue), forKey: p2ModelOrderKey)
+    }
     nonisolated static let xRedirectURI = URL(string: "zwei://oauth/x")!
 
     /// Maximum X posts read per user request, as set in Settings. Takes effect immediately.

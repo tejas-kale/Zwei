@@ -26,6 +26,36 @@ public enum Tier: Int, Codable, Sendable, Comparable, CaseIterable {
     public static func < (lhs: Tier, rhs: Tier) -> Bool { lhs.rawValue < rhs.rawValue }
 
     public var name: String { "P\(rawValue)" }
+
+    /// User-facing privacy label: Open (P1) or Private (P2).
+    public var displayName: String {
+        self == .p2 ? "Private" : "Open"
+    }
+}
+
+/// Ordered routing steps a Private (P2) chat tries, configurable by the user in Settings.
+public enum P2RouteStep: String, Codable, Sendable, Hashable, CaseIterable, Identifiable {
+    case localGemma
+    case appleOnDevice
+    case macLMStudio
+    case applePCC
+    case openRouter
+
+    public var id: String { rawValue }
+
+    public static let defaultOrder: [P2RouteStep] = [
+        .localGemma, .appleOnDevice, .macLMStudio, .applePCC, .openRouter,
+    ]
+
+    public var displayName: String {
+        switch self {
+        case .localGemma: "On-device · Gemma 4"
+        case .appleOnDevice: "On-device · Apple"
+        case .macLMStudio: "Mac · LM Studio"
+        case .applePCC: "Apple Private Cloud Compute"
+        case .openRouter: "OpenRouter (with approval)"
+        }
+    }
 }
 
 /// Which model wrote a reply: the provider (for example `apple`, `lmstudio`, `openrouter-zdr`) and its model id
@@ -101,13 +131,19 @@ public struct ChatSummary: Hashable, Codable, Sendable, Identifiable {
     /// The chat's taint: the highest tier of any message or tool result it has held. It only rises (through
     /// ``raiseTier(to:)``); a new chat starts at P1.
     public private(set) var tier: Tier
+    /// Hidden from the sidebar once superseded by a forked conversation, while remaining on record in storage.
+    public var isArchived: Bool
 
-    public init(id: ChatID = ChatID(), title: String, createdAt: Date, updatedAt: Date? = nil, tier: Tier = .p1) {
+    public init(
+        id: ChatID = ChatID(), title: String, createdAt: Date, updatedAt: Date? = nil, tier: Tier = .p1,
+        isArchived: Bool = false
+    ) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
         self.updatedAt = updatedAt ?? createdAt
         self.tier = tier
+        self.isArchived = isArchived
     }
 
     /// Raises the chat's tier to `tier` if that is higher; never lowers it. Returns whether it rose.
@@ -119,7 +155,7 @@ public struct ChatSummary: Hashable, Codable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, createdAt, updatedAt, tier
+        case id, title, createdAt, updatedAt, tier, isArchived
     }
 
     public init(from decoder: any Decoder) throws {
@@ -130,6 +166,7 @@ public struct ChatSummary: Hashable, Codable, Sendable, Identifiable {
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         // Chats saved before taint existed start at P1; the engine raises them to their messages' labels on load.
         tier = try container.decodeIfPresent(Tier.self, forKey: .tier) ?? .p1
+        isArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
     }
 }
 

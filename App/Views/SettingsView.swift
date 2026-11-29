@@ -43,6 +43,7 @@ struct SettingsView: View {
             TabView {
                 Tab("Models", systemImage: "cpu") {
                     Form {
+                        p2OrderSection
                         localGemmaSection
                         lmStudioSection
                         openRouterSection
@@ -95,6 +96,20 @@ struct SettingsView: View {
         #else
             Form {
                 Section("Models") {
+                    NavigationLink {
+                        Form { p2OrderSection }
+                            .navigationTitle("Private (P2) Order")
+                            .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        LabeledContent {
+                            Text(model.p2ModelOrder.first?.displayName ?? "")
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } label: {
+                            Label("Private (P2) Order", systemImage: "arrow.up.arrow.down")
+                        }
+                    }
+
                     NavigationLink {
                         Form { localGemmaSection }
                             .navigationTitle(model.localGemmaSpec.displayName)
@@ -238,6 +253,43 @@ struct SettingsView: View {
                 .foregroundStyle(connected ? ZweiTheme.green : .secondary)
         }
     #endif
+
+    // MARK: Private (P2) Model Order
+
+    private var p2OrderSection: some View {
+        Section {
+            ForEach(Array(model.p2ModelOrder.enumerated()), id: \.element) { index, step in
+                HStack(spacing: 8) {
+                    Text("#\(index + 1)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, alignment: .leading)
+                    Text(step.displayName)
+                        .font(.callout)
+                        .lineLimit(1)
+                    Spacer()
+                    if index > 0 {
+                        Button("Move up", systemImage: "arrow.up") {
+                            Task { await model.moveP2StepUp(step) }
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                    }
+                    if index + 1 < model.p2ModelOrder.count {
+                        Button("Move down", systemImage: "arrow.down") {
+                            Task { await model.moveP2StepDown(step) }
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+        } header: {
+            Text("Private (P2) Model Order")
+        } footer: {
+            Text("Open (P1) chats use OpenRouter. Private (P2) chats try available models in this order.")
+        }
+    }
 
     // MARK: On-Device · Gemma 4
 

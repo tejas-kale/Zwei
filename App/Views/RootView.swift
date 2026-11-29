@@ -14,7 +14,7 @@ struct RootView: View {
         } detail: {
             Group {
                 if let selection, model.chats.contains(where: { $0.id == selection }) {
-                    ChatView(chat: selection)
+                    ChatView(chat: selection, onSelectChat: { self.selection = $0 })
                         .id(selection)
                 } else {
                     welcomeView

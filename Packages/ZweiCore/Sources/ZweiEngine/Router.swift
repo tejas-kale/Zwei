@@ -62,15 +62,18 @@ public enum Router {
         public var macModel: String?
         /// OpenRouter's models, most preferred first (empty without OpenRouter). All run under zero retention.
         public var openRouterModels: [String]
+        /// User-configured order of model tiers to try for Private (P2) chats.
+        public var p2Order: [P2RouteStep]
 
         public init(
             privateCloudCompute: Bool, localGemmaModel: ModelID? = nil, macModel: String? = nil,
-            openRouterModels: [String]
+            openRouterModels: [String], p2Order: [P2RouteStep] = P2RouteStep.defaultOrder
         ) {
             self.privateCloudCompute = privateCloudCompute
             self.localGemmaModel = localGemmaModel
             self.macModel = macModel
             self.openRouterModels = openRouterModels
+            self.p2Order = p2Order
         }
     }
 
@@ -122,12 +125,22 @@ public enum Router {
     private static func nextForP2(_ request: Request) -> Route {
         guard request.action == .send else { return .stop }
         let availability = request.availability
-        var order =
-            (availability.localGemmaModel.map { [$0] } ?? [])
-            + [ModelID.appleOnDevice]
-            + (availability.macModel.map { [ModelID.lmStudio($0)] } ?? [])
-            + (availability.privateCloudCompute ? [.applePrivateCloudCompute] : [])
-            + availability.openRouterModels.map(ModelID.openRouter)
+        var order: [ModelID] = []
+        let steps = availability.p2Order.isEmpty ? P2RouteStep.defaultOrder : availability.p2Order
+        for step in steps {
+            switch step {
+            case .localGemma:
+                if let gemma = availability.localGemmaModel { order.append(gemma) }
+            case .appleOnDevice:
+                order.append(.appleOnDevice)
+            case .macLMStudio:
+                if let mac = availability.macModel { order.append(.lmStudio(mac)) }
+            case .applePCC:
+                if availability.privateCloudCompute { order.append(.applePrivateCloudCompute) }
+            case .openRouter:
+                order.append(contentsOf: availability.openRouterModels.map(ModelID.openRouter))
+            }
+        }
         if let preferred = request.preferredModel, let index = order.firstIndex(of: preferred) {
             order.remove(at: index)
             order.insert(preferred, at: 0)
