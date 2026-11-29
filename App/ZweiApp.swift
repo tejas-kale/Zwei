@@ -9,7 +9,7 @@ struct ZweiApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .task { await model.start { try AppModel.liveConfiguration() } }
+                .task { await model.start { try model.liveConfiguration() } }
                 // Pick up other devices' changes while the app is in front.
                 .task(id: scenePhase) {
                     guard scenePhase == .active else { return }

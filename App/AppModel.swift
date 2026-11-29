@@ -25,6 +25,20 @@ final class AppModel {
     private var listener: Task<Void, Never>?
     /// The audit log the engine writes to, for the audit log screen.
     private(set) var auditLog: (any AuditLog)?
+    /// Gmail OAuth client (tokens kept only in the Keychain, synced through iCloud Keychain).
+    let gmailOAuth: GmailOAuthClient
+    /// Read-only Gmail client shared by the engine's Gmail tools and the summary test screen.
+    let gmailClient: any GmailClient
+    private(set) var isGmailConnected = false
+    private(set) var isConnectingGmail = false
+
+    init() {
+        let oauth = GmailOAuthClient(
+            configuration: GmailOAuthConfiguration(clientID: Self.gmailClientID),
+            tokenStore: KeychainGmailTokenStore(service: "com.tejaskale.zwei.gmail", synchronizable: true))
+        self.gmailOAuth = oauth
+        self.gmailClient = HTTPGmailClient(oauth: oauth)
+    }
 
     /// Opens the engine and starts following its events.
     func start(_ configuration: () throws -> ChatEngine.Configuration) async {
@@ -35,6 +49,7 @@ final class AppModel {
             let engine = try await ChatEngine.open(configuration)
             self.engine = engine
             missingSetup = engine.missingSetup
+            isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
             let events = await engine.events()
             for chat in await engine.chats() {
                 messages[chat.id] = try await engine.messages(in: chat.id)
@@ -167,6 +182,41 @@ final class AppModel {
         await perform { try await $0.setOpenRouterKey(trimmed.isEmpty ? nil : trimmed) }
     }
 
+    /// Connects Gmail via Google Sign-In / OAuth 2.0 with PKCE (`gmail.readonly` only).
+    func connectGmail(clientID: String) async {
+        let trimmed = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            lastError = GmailError.missingClientID.localizedDescription
+            return
+        }
+        isConnectingGmail = true
+        defer { isConnectingGmail = false }
+        do {
+            UserDefaults.standard.set(trimmed, forKey: Self.gmailClientIDKey)
+            let config = GmailOAuthConfiguration(clientID: trimmed)
+            await gmailOAuth.updateConfiguration(config)
+            let authRequest = GmailOAuth.makeAuthorizationRequest(configuration: config)
+            let callbackURL = try await GmailAuthSession().authenticate(
+                url: authRequest.url, callbackScheme: config.callbackScheme)
+            _ = try await gmailOAuth.handleCallback(url: callbackURL, matching: authRequest)
+            isGmailConnected = true
+        } catch GmailError.authorizationCancelled {
+            // User dismissed the sign-in sheet; no alert needed.
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Disconnects Gmail and removes its tokens from the Keychain.
+    func disconnectGmail() async {
+        do {
+            try await gmailOAuth.disconnect()
+            isGmailConnected = false
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     /// Every audit record, newest first.
     func auditRecords() async -> [AuditRecord] {
         do {
@@ -197,7 +247,7 @@ extension AppModel {
     /// Signed builds sync chats through the iCloud private database. Unsigned builds (`CODE_SIGNING_ALLOWED=NO`) lack
     /// the iCloud entitlement, without which CloudKit crashes the app, so `project.yml` compiles them without
     /// `ZWEI_CLOUDKIT` and they keep chats on the device only.
-    static func liveConfiguration() throws -> ChatEngine.Configuration {
+    func liveConfiguration() throws -> ChatEngine.Configuration {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         ).appendingPathComponent("Zwei", isDirectory: true)
@@ -213,15 +263,16 @@ extension AppModel {
             store: store,
             workingState: .sqlite(support.appendingPathComponent("working-state.sqlite")),
             providers: .apple,
-            routing: .byTier(privateCloudCompute: privateCloudCompute),
+            routing: .byTier(privateCloudCompute: Self.privateCloudCompute),
             labelling: Labelling(
                 classifier: OnDeviceClassifier(),
                 // Training examples hold message text: device-local, never synced.
                 examples: JSONLinesTrainingExampleStore(url: support.appendingPathComponent("training-examples.jsonl"))),
-            openRouter: OpenRouter(models: openRouterModels),
+            openRouter: OpenRouter(models: Self.openRouterModels),
             // The OpenRouter key: Keychain only, synced through iCloud Keychain.
             credentials: .keychain(service: "com.tejaskale.zwei.models"),
-            auditLog: JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl")))
+            auditLog: JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl")),
+            tools: GmailTools.tools(client: gmailClient))
     }
 
     /// Whether this build holds Apple's Private Cloud Compute entitlement. Its key is not known until Apple grants it,
@@ -244,6 +295,12 @@ extension AppModel {
     }
 
     static let openRouterModelsKey = "openRouterModels"
+    static let gmailClientIDKey = "gmailOAuthClientID"
+
+    /// The Google OAuth Client ID (public native-app identifier; not a secret), as set in Settings.
+    static var gmailClientID: String {
+        (UserDefaults.standard.string(forKey: gmailClientIDKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     /// A model on a scripted fake, for previews.
     static func preview() -> AppModel {

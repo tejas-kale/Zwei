@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// OpenRouter's key and model list, and the audit log.
+/// Connections (Gmail), OpenRouter's key and model list, and the audit log.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AppModel.openRouterModelsKey) private var openRouterModels = ""
+    @AppStorage(AppModel.gmailClientIDKey) private var gmailClientID = ""
     @State private var key = ""
     @State private var savedKey = false
 
@@ -18,6 +19,36 @@ struct SettingsView: View {
                         }
                     }
                 }
+            }
+            Section {
+                if model.isGmailConnected {
+                    Label("Connected (read-only)", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Button("Disconnect Gmail", role: .destructive) {
+                        Task { await model.disconnectGmail() }
+                    }
+                } else {
+                    TextField("Google OAuth Client ID", text: $gmailClientID)
+                        .autocorrectionDisabled()
+                    Button {
+                        Task { await model.connectGmail(clientID: gmailClientID) }
+                    } label: {
+                        if model.isConnectingGmail {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Connect Gmail")
+                        }
+                    }
+                    .disabled(
+                        model.isConnectingGmail
+                            || gmailClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } header: {
+                Text("Gmail")
+            } footer: {
+                Text(
+                    "Read-only access (gmail.readonly). Tokens are kept only in the Keychain and sync through iCloud Keychain. Reading email marks the chat P2."
+                )
             }
             Section {
                 SecureField("API key", text: $key)
