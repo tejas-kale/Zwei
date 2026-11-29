@@ -62,6 +62,33 @@ import ZweiEngine
         #expect(try await audit.records().isEmpty)
     }
 
+    @Test func classifierCallsAreRecordedWithoutTextOrTokens() async throws {
+        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let audit = InMemoryAuditLog()
+        let classifier = FakeClassifier(.label(.p1, confidence: 0.9), .failure)
+        let reported = CallRecorder()
+        let harness = try await EngineHarness.make(
+            providers: [apple], model: .appleOnDevice,
+            labelling: Labelling(classifier: classifier, report: { reported.record($0) }), auditLog: audit)
+        let chat = try await harness.engine.newChat()
+
+        _ = await harness.engine.labelDraft("Dinner with Sam on Friday", in: chat.id)
+        _ = await harness.engine.labelDraft("Dinner with Sam on Friday at eight", in: chat.id)
+
+        let records = try await audit.records()
+        #expect(records.map(\.kind) == [.classify, .classify])
+        #expect(records.map(\.model) == [classifier.model, classifier.model])
+        // A failed classification counts as P2, as the draft does.
+        #expect(records.map(\.tier) == [.p1, .p2])
+        #expect(records.map(\.succeeded) == [true, false])
+        #expect(records.map(\.tokensIn) == [0, 0])
+        #expect(records.map(\.tokensOut) == [0, 0])
+        // The configured report still hears about every call.
+        #expect(reported.recorded.count == 2)
+        let encoded = String(decoding: try JSONEncoder().encode(records), as: UTF8.self)
+        #expect(!encoded.contains("Dinner"))
+    }
+
     @Test func recordsHoldNoContent() async throws {
         let apple = ScriptedProvider(id: "apple", models: ["on-device"])
         apple.script(.text("The answer is swordfish."))

@@ -7,6 +7,7 @@ Command Line Tools, prefix the commands below with `DEVELOPER_DIR=/Applications/
 
 - `Packages/ZweiCore`: all behaviour, no UI.
   - `ZweiDomain`: Zwei's own types (chats, messages, tiers, `ModelID`) and the `ChatStore` port.
+  - `ZweiApple`: Apple Foundation Models adapters, starting with `OnDeviceClassifier` (the privacy label). No kit.
   - `ZweiEngine`: `ChatEngine`, its `ChatEvent` stream and `ScriptedProvider`. The only module that imports
     PiDurableKit (pinned by commit in `Package.swift`).
 - `App/`: the SwiftUI app. `AppModel` folds engine events into view state; views render it and send intents.
@@ -20,7 +21,7 @@ swift test --package-path Packages/ZweiCore --filter ReplyLifecycleTests   # one
 ```
 
 Engine tests drive `ChatEngine` through its public API against `ScriptedProvider` fakes, which plug into the kit's
-provider hook, so the kit's real agent loop runs. `OnDeviceModelTests` uses Apple's real on-device model and is
+provider hook, so the kit's real agent loop runs. `OnDeviceModelTests` and `OnDeviceClassifierTests` use Apple's real on-device model and are
 skipped where the model is unavailable.
 
 ## App

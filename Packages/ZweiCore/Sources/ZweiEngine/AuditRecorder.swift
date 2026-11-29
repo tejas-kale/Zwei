@@ -37,6 +37,21 @@ final class AuditRecorder: Sendable {
         }
     }
 
+    /// Records a classifier call. The classifier runs outside the kit, so it reports its calls itself: no text and
+    /// no token counts. Its tier is the label it gave, or P2 when it failed (as the draft fails closed).
+    func record(_ call: ClassifierCall) async {
+        let tier: Tier
+        let succeeded: Bool
+        switch call.outcome {
+        case .labelled(let result): (tier, succeeded) = (result.tier, true)
+        case .failed: (tier, succeeded) = (.p2, false)
+        }
+        try? await log.append(
+            AuditRecord(
+                time: call.startedAt, tier: tier, kind: .classify, model: call.model,
+                zeroRetention: gate.zeroRetention(call.model), tokensIn: 0, tokensOut: 0, succeeded: succeeded))
+    }
+
     private func record(_ message: AssistantMessage, in conversation: ConversationID) async throws {
         // A call with no declared purpose is treated as the most private, so the log never understates a tier.
         let purpose = purposes.withLock { $0[conversation] } ?? Purpose(tier: .p2, kind: .chat)
