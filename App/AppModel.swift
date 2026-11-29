@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ZweiApple
+import ZweiCloud
 import ZweiDomain
 import ZweiEngine
 
@@ -110,6 +111,13 @@ final class AppModel {
         Task { await perform { try await $0.retry(in: chat) } }
     }
 
+    /// Picks up chats other devices changed.
+    func refresh() async {
+        guard let engine else { return }
+        // A failed refresh (offline, no iCloud account) is retried next time; it is not worth an alert.
+        try? await engine.refresh()
+    }
+
     @discardableResult
     /// Saves the OpenRouter key to the Keychain (synced through iCloud Keychain), or removes it when empty.
     func setOpenRouterKey(_ key: String) async {
@@ -139,14 +147,28 @@ final class AppModel {
 }
 
 extension AppModel {
+    /// The iCloud container chats sync through.
+    static let cloudKitContainer = "iCloud.com.tejaskale.zwei"
+
     /// The app's engine: Apple's models, chats as JSON files and the kit's working state in Application Support.
+    ///
+    /// Signed builds sync chats through the iCloud private database. Unsigned builds (`CODE_SIGNING_ALLOWED=NO`) lack
+    /// the iCloud entitlement, without which CloudKit crashes the app, so `project.yml` compiles them without
+    /// `ZWEI_CLOUDKIT` and they keep chats on the device only.
     static func liveConfiguration() throws -> ChatEngine.Configuration {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         ).appendingPathComponent("Zwei", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        let local = JSONFileChatStore(directory: support.appendingPathComponent("Chats", isDirectory: true))
+        #if ZWEI_CLOUDKIT
+            let store: any ChatStore = SyncedChatStore(
+                local: local, cloud: CloudKitDatabase(containerIdentifier: cloudKitContainer))
+        #else
+            let store: any ChatStore = local
+        #endif
         return ChatEngine.Configuration(
-            store: JSONFileChatStore(directory: support.appendingPathComponent("Chats", isDirectory: true)),
+            store: store,
             workingState: .sqlite(support.appendingPathComponent("working-state.sqlite")),
             providers: .apple,
             model: .appleOnDevice,

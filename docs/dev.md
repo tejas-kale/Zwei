@@ -10,6 +10,8 @@ Command Line Tools, prefix the commands below with `DEVELOPER_DIR=/Applications/
   - `ZweiApple`: Apple Foundation Models adapters, starting with `OnDeviceClassifier` (the privacy label). No kit.
   - `ZweiEngine`: `ChatEngine`, its `ChatEvent` stream and `ScriptedProvider`. The only module that imports
     PiDurableKit (pinned by commit in `Package.swift`).
+  - `ZweiCloud`: chat sync through the iCloud private database. `SyncedChatStore` (a `ChatStore` with a local copy),
+    `ChatRecords` (the record mapping), `CloudKitDatabase` (real) and `InMemoryCloudDatabase` (the fake tests share).
 - `App/`: the SwiftUI app. `AppModel` folds engine events into view state; views render it and send intents.
 - `project.yml`: the xcodegen spec. `Zwei.xcodeproj` is generated and git-ignored.
 
@@ -23,6 +25,8 @@ swift test --package-path Packages/ZweiCore --filter ReplyLifecycleTests   # one
 Engine tests drive `ChatEngine` through its public API against `ScriptedProvider` fakes, which plug into the kit's
 provider hook, so the kit's real agent loop runs. `OnDeviceModelTests` and `OnDeviceClassifierTests` use Apple's real on-device model and are
 skipped where the model is unavailable.
+`CloudSyncTests` runs two engines (two devices) with separate local stores against one `InMemoryCloudDatabase`, and
+checks its recorded writes for which fields went plain and which encrypted.
 
 OpenRouter tests use `ScriptedOpenRouter`, a fake served on the wire through a `URLProtocol` on the engine's own
 network session, so they can check each request's model, key and `provider.zdr` routing. Audit tests read the
@@ -49,6 +53,18 @@ To run on a simulator, open `Zwei.xcodeproj` in Xcode and pick an iPhone simulat
 
 The app keeps its data in Application Support (`~/Library/Application Support/Zwei` for an unsandboxed build,
 inside the app's container when sandboxed): `Chats/` (one JSON file per chat) and `working-state.sqlite` (the kit's
-per-device store, which must never be synced), and `audit-log.jsonl` (one content-free record per model call). The
-OpenRouter key lives only in the Keychain (service `com.tejaskale.zwei.models`, synced through iCloud Keychain); the
-OpenRouter model list is in user defaults (`openRouterModels`).
+per-device store, which must never be synced), and `audit-log.jsonl` (one content-free record per model call; not
+synced yet). The OpenRouter key lives only in the Keychain (service `com.tejaskale.zwei.models`, synced through iCloud
+Keychain); the OpenRouter model list is in user defaults (`openRouterModels`).
+
+## Sync
+
+Signed builds sync chats through the private database of container `iCloud.com.tejaskale.zwei` (zone `Chats`; record
+types `Chat` and `Message`). Titles, message text and failure details go in encrypted fields; ids, timestamps, roles,
+labels, the model used and outcomes stay plain. The app pulls other devices' changes on launch, when it comes to the
+front and every 30 s while it is there (`ChatEngine.refresh()`).
+
+Unsigned builds (`CODE_SIGNING_ALLOWED=NO`) lack the iCloud entitlement, so `project.yml` compiles them without
+`ZWEI_CLOUDKIT` and they keep chats on the device. The CloudKit path is unverified until a signed build runs with an
+iCloud account: it needs the container created for team `NDMG62GXZA` (automatic signing does this) and, before
+TestFlight, the record types deployed to production in the CloudKit console.

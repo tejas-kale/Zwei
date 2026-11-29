@@ -18,7 +18,7 @@ public struct StoredChat: Hashable, Codable, Sendable {
 
 /// Where chats live. The chat engine is its only writer.
 ///
-/// v1 starts with ``JSONFileChatStore`` (local); the CloudKit store replaces it behind this port.
+/// ``JSONFileChatStore`` keeps chats on one device; ZweiCloud's `SyncedChatStore` wraps it to sync them through iCloud.
 public protocol ChatStore: Sendable {
     /// Every stored chat, in no particular order.
     func loadChats() async throws -> [StoredChat]

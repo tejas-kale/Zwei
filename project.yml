@@ -38,3 +38,9 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": App/Zwei-macOS.entitlements
         "ENABLE_HARDENED_RUNTIME[sdk=macosx*]": YES
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": App/Zwei-iOS.entitlements
+        # Chat sync through CloudKit needs the iCloud entitlement, which only signed builds carry (CloudKit crashes an
+        # app without it). So ZWEI_CLOUDKIT is set only when CODE_SIGNING_ALLOWED is YES, the default.
+        ZWEI_CLOUDKIT_CONDITION_YES: ZWEI_CLOUDKIT
+        ZWEI_CLOUDKIT_CONDITION_NO: ""
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(ZWEI_CLOUDKIT_CONDITION_$(CODE_SIGNING_ALLOWED))"
