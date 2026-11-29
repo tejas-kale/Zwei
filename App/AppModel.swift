@@ -53,6 +53,12 @@ final class AppModel {
     private let webAuthSession = WebAuthSession()
     /// The audit log the engine writes to, for the audit log screen.
     private(set) var auditLog: (any AuditLog)?
+    /// The CloudKit-backed chat store when running a signed build with `ZWEI_CLOUDKIT`.
+    private var syncedChatStore: SyncedChatStore?
+    /// Latest iCloud chat sync status, or `nil` in unsigned local-only builds.
+    private(set) var cloudSyncStatus: CloudSyncStatus?
+    /// Whether a manual sync triggered from Settings is currently running.
+    private(set) var isSyncingNow = false
     /// Local-only store for email summary comparison ratings (no email content).
     private(set) var summaryRatingStore: any SummaryRatingStore
     /// Gmail OAuth client (tokens kept only in the Keychain, synced through iCloud Keychain).
@@ -88,8 +94,10 @@ final class AppModel {
         do {
             let configuration = try configuration()
             auditLog = configuration.auditLog
+            syncedChatStore = configuration.store as? SyncedChatStore
             let engine = try await ChatEngine.open(configuration)
             self.engine = engine
+            cloudSyncStatus = await syncedChatStore?.status
             await backfillSyncedClientIDs()
             isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
             isXConnected = (try? await KeychainXTokenStore().load()) != nil
@@ -251,11 +259,20 @@ final class AppModel {
         if let syncedAudit = auditLog as? SyncedAuditLog {
             await syncedAudit.refresh()
         }
+        cloudSyncStatus = await syncedChatStore?.status
         isGmailConnected = (try? await gmailOAuth.isConnected()) ?? isGmailConnected
         isXConnected = (try? await KeychainXTokenStore().load()) != nil
         isGitHubConnected = (try? await KeychainGitHubTokenStore().load()) != nil
         await syncConnectionStatusToEngine()
         _ = await engine.checkMacReachability()
+    }
+
+    /// Manually triggers an immediate iCloud sync and updates `cloudSyncStatus`.
+    func syncNow() async {
+        guard !isSyncingNow else { return }
+        isSyncingNow = true
+        defer { isSyncingNow = false }
+        await refresh()
     }
 
     /// Probes the configured Mac LM Studio server now and captures any diagnostic message.
@@ -602,6 +619,15 @@ final class AppModel {
 extension AppModel {
     /// The iCloud container chats sync through.
     static let cloudKitContainer = "iCloud.com.tejaskale.zwei"
+
+    /// Whether this build was compiled with CloudKit chat sync enabled (requires a signed build).
+    static var isCloudSyncEnabled: Bool {
+        #if ZWEI_CLOUDKIT
+            true
+        #else
+            false
+        #endif
+    }
 
     /// The app's engine: Apple's models, chats as JSON files and the kit's working state in Application Support.
     ///

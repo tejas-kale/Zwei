@@ -1,4 +1,5 @@
 import SwiftUI
+import ZweiCloud
 import ZweiEngine
 
 /// Native Settings UI: tabbed macOS Settings window on Mac, grouped Form on iOS.
@@ -59,6 +60,8 @@ struct SettingsView: View {
 
                 Tab("Privacy", systemImage: "hand.raised") {
                     VStack(spacing: 0) {
+                        iCloudSyncBar
+                        Divider()
                         AuditLogView()
                         #if DEBUG
                             Divider()
@@ -95,6 +98,7 @@ struct SettingsView: View {
                 gmailSection
                 xSection
                 githubSection
+                iCloudSyncSection
                 Section("Privacy & Audit") {
                     NavigationLink("Audit log") {
                         AuditLogView()
@@ -503,6 +507,92 @@ struct SettingsView: View {
                 Text("Read-only Personal Access Token synced through your iCloud Keychain.")
                 Link("Connections setup guide ↗", destination: AppModel.connectionsDocsURL)
             }
+        }
+    }
+
+    // MARK: iCloud Sync
+
+    private var iCloudSyncStatusText: String {
+        guard AppModel.isCloudSyncEnabled else { return "Disabled (unsigned build)" }
+        guard let status = model.cloudSyncStatus else { return "Starting…" }
+        if status.lastError != nil { return "Sync error" }
+        if status.hasPendingChanges { return "Pending changes" }
+        if let synced = status.lastSyncedAt {
+            return "Synced \(synced.formatted(date: .omitted, time: .shortened))"
+        }
+        return "Ready"
+    }
+
+    private var iCloudSyncStatusColor: Color {
+        guard AppModel.isCloudSyncEnabled, let status = model.cloudSyncStatus else { return .secondary }
+        if status.lastError != nil { return ZweiTheme.p2 }
+        if status.lastSyncedAt != nil, !status.hasPendingChanges { return ZweiTheme.green }
+        return .secondary
+    }
+
+    private var iCloudSyncBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Label("iCloud Chat Sync", systemImage: "icloud")
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Text(iCloudSyncStatusText)
+                    .font(.caption)
+                    .foregroundStyle(iCloudSyncStatusColor)
+                if AppModel.isCloudSyncEnabled {
+                    Button {
+                        Task { await model.syncNow() }
+                    } label: {
+                        if model.isSyncingNow {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Sync Now")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(!model.isReady || model.isSyncingNow)
+                }
+            }
+            if let error = model.cloudSyncStatus?.lastError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(ZweiTheme.p2)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private var iCloudSyncSection: some View {
+        Section {
+            LabeledContent("Status") {
+                HStack(spacing: 10) {
+                    Text(iCloudSyncStatusText)
+                        .foregroundStyle(iCloudSyncStatusColor)
+                    if AppModel.isCloudSyncEnabled {
+                        Button {
+                            Task { await model.syncNow() }
+                        } label: {
+                            if model.isSyncingNow {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("Sync Now")
+                            }
+                        }
+                        .controlSize(.small)
+                        .disabled(!model.isReady || model.isSyncingNow)
+                    }
+                }
+            }
+            if let error = model.cloudSyncStatus?.lastError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(ZweiTheme.p2)
+            }
+        } header: {
+            Text("iCloud Sync")
+        } footer: {
+            Text("Chats sync end-to-end encrypted through your private iCloud database.")
         }
     }
 }

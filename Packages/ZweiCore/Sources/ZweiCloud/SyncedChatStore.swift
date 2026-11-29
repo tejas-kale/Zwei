@@ -1,14 +1,28 @@
 import Foundation
 import ZweiDomain
 
+/// Snapshot of the chat store's iCloud sync state for diagnostics and Settings UI.
+public struct CloudSyncStatus: Sendable, Equatable {
+    public var lastSyncedAt: Date?
+    public var hasPendingChanges: Bool
+    public var lastError: String?
+
+    public init(lastSyncedAt: Date? = nil, hasPendingChanges: Bool = false, lastError: String? = nil) {
+        self.lastSyncedAt = lastSyncedAt
+        self.hasPendingChanges = hasPendingChanges
+        self.lastError = lastError
+    }
+}
+
 /// A ``ChatStore`` that keeps chats on this device and syncs them through the iCloud private database.
 ///
 /// - The local store is this device's copy; it alone keeps each chat's working state (the kit's per-device
 ///   conversation), which never reaches the cloud.
 /// - Every save pushes the chat's changed records; a failed push (offline, no iCloud account) is kept and retried
 ///   with the next save or load.
-/// - ``loadChats()`` first pulls the other devices' changes into the local copy. When another device changed a
-///   chat's messages, the chat's working state is cleared, so the engine rebuilds it from the synced history.
+/// - ``loadChats()`` first pulls the other devices' changes into the local copy, then seeds any pre-existing local
+///   chats that have not yet reached the cloud. When another device changed a chat's messages, the chat's working
+///   state is cleared, so the engine rebuilds it from the synced history.
 public actor SyncedChatStore: ChatStore {
     private let local: any ChatStore
     private let cloud: any CloudDatabase
@@ -19,6 +33,9 @@ public actor SyncedChatStore: ChatStore {
     private var pendingDeletes: Set<CloudRecordID> = []
     /// Messages pulled before their chat's record, by chat.
     private var orphans: [ChatID: [ChatMessage]] = [:]
+    private var seededLocal = false
+    private var lastSyncedAt: Date?
+    private var lastError: String?
 
     public init(local: any ChatStore, cloud: any CloudDatabase) {
         self.local = local
@@ -28,11 +45,35 @@ public actor SyncedChatStore: ChatStore {
     /// Whether some changes have not reached the cloud yet.
     public var hasPendingChanges: Bool { !pendingSaves.isEmpty || !pendingDeletes.isEmpty }
 
+    /// Current iCloud sync status for display in Settings.
+    public var status: CloudSyncStatus {
+        CloudSyncStatus(lastSyncedAt: lastSyncedAt, hasPendingChanges: hasPendingChanges, lastError: lastError)
+    }
+
     // MARK: ChatStore
 
     public func loadChats() async throws -> [StoredChat] {
         await flush()
-        try? await pull()
+        do {
+            try await pull()
+            if !seededLocal {
+                seededLocal = true
+                let localChats = try await local.loadChats()
+                for chat in localChats {
+                    for record in ChatRecords.records(for: chat)
+                    where known[record.id] == nil && pendingSaves[record.id] == nil {
+                        pendingSaves[record.id] = record
+                    }
+                }
+                await flush()
+            }
+            if !hasPendingChanges {
+                lastSyncedAt = Date()
+                lastError = nil
+            }
+        } catch {
+            lastError = error.localizedDescription
+        }
         return try await local.loadChats()
     }
 
@@ -66,6 +107,7 @@ public actor SyncedChatStore: ChatStore {
         do {
             try await cloud.modify(saving: saving, deleting: deleting)
         } catch {
+            lastError = error.localizedDescription
             return
         }
         for record in saving where pendingSaves[record.id] == record {
@@ -75,6 +117,10 @@ public actor SyncedChatStore: ChatStore {
         for id in deleting {
             known[id] = nil
             pendingDeletes.remove(id)
+        }
+        if !hasPendingChanges {
+            lastSyncedAt = Date()
+            lastError = nil
         }
     }
 

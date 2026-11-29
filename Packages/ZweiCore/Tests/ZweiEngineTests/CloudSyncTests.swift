@@ -210,6 +210,30 @@ import ZweiEngine
         #expect(try await mac.engine.messages(in: chat.id).map(\.text) == ["Written on a plane", reply.text])
     }
 
+    @Test func existingLocalChatsBackfillToCloudOnFirstLoad() async throws {
+        // Pre-populate a local store before CloudKit sync is ever turned on.
+        let localMac = InMemoryChatStore()
+        let chatID = ChatID()
+        let now = Date()
+        let msg = ChatMessage(
+            chatID: chatID, role: .user, text: "Pre-existing Mac chat", label: .p1, status: .complete, createdAt: now)
+        await localMac.save(
+            StoredChat(summary: ChatSummary(id: chatID, title: "Local chat", createdAt: now, tier: .p1), messages: [msg]))
+
+        let macSynced = SyncedChatStore(local: localMac, cloud: cloud)
+        let loaded = try await macSynced.loadChats()
+        #expect(loaded.map(\.summary.id) == [chatID])
+        let status = await macSynced.status
+        #expect(status.lastSyncedAt != nil)
+        #expect(!status.hasPendingChanges)
+        #expect(status.lastError == nil)
+
+        // Another device now sees the backfilled chat.
+        let phone = try await device()
+        #expect(await phone.engine.chats().map(\.id) == [chatID])
+        #expect(try await phone.engine.messages(in: chatID).map(\.text) == ["Pre-existing Mac chat"])
+    }
+
     @Test func toolResultsSyncOnlyInEncryptedFieldsAndAppearInSyncedApprovalCard() async throws {
         let emailTool = ChatTool(
             name: "read_email", description: "Read email", parameters: ["id": "Message ID"], outputTier: .p2

@@ -60,6 +60,9 @@
                     saved = []
                     deleted = []
                     continue
+                } catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
+                    zoneReady = false
+                    throw error
                 }
                 for result in page.modificationResultsByID.values {
                     if let record = try? result.get().record { saved.append(cloudRecord(record)) }
@@ -121,7 +124,8 @@
 
         private func ensureZone() async throws {
             guard !zoneReady else { return }
-            _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)], deleting: [])
+            let (saved, _) = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)], deleting: [])
+            for result in saved.values { _ = try result.get() }
             zoneReady = true
         }
 
