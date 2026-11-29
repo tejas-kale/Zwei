@@ -658,7 +658,7 @@ public actor ChatEngine {
             reply.conversation.withLock { $0 = conversation }
             // The chat's tier, for the audit log: what the model is sent is as private as the whole chat.
             recorder.expect(conversation.id, tier: tier(of: chat), kind: .chat)
-            callGuard.expect(conversation.id, chat: chat, model: model, approved: approved)
+            callGuard.expect(conversation.id, chat: chat, requestID: reply.messageID, model: model, approved: approved)
             let events = try await harness.watchEvents(conversation.id)
             return .submitted(try await conversation.submit(prompt.text, whenBusy: .reject), events)
         } catch {

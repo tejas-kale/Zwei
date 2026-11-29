@@ -1,15 +1,18 @@
 import SwiftUI
 import ZweiEngine
 
-/// OpenRouter's key and model list, Mac LM Studio configuration, and the audit log.
+/// OpenRouter's key and model list, Mac LM Studio configuration, X connection and read cap, and the audit log.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AppModel.openRouterModelsKey) private var openRouterModels = ""
     @AppStorage(AppModel.lmStudioAddressKey) private var lmStudioAddress = AppModel.defaultLMStudioAddress
     @AppStorage(AppModel.lmStudioModelKey) private var lmStudioModel = ""
+    @AppStorage(AppModel.xClientIDKey) private var xClientID = ""
+    @AppStorage(AppModel.xPostsReadCapKey) private var xPostsReadCap = XTools.defaultPostsReadCap
     @State private var key = ""
     @State private var savedKey = false
     @State private var savedMac = false
+    @State private var isConnectingX = false
 
     var body: some View {
         Form {
@@ -51,6 +54,43 @@ struct SettingsView: View {
                 Text("OpenRouter models")
             } footer: {
                 Text("One per line, most preferred first. A rate-limited model falls back to the next. Applies after relaunch.")
+            }
+            Section {
+                TextField("OAuth 2.0 client ID", text: $xClientID)
+                    .autocorrectionDisabled()
+                HStack {
+                    Text("Status")
+                    Spacer()
+                    Text(model.isXConnected ? "Connected" : "Not connected")
+                        .foregroundStyle(model.isXConnected ? .green : .secondary)
+                }
+                if model.isXConnected {
+                    Button("Disconnect X", role: .destructive) {
+                        Task { await model.disconnectX() }
+                    }
+                } else {
+                    Button(isConnectingX ? "Connecting…" : "Connect X") {
+                        Task {
+                            isConnectingX = true
+                            await model.connectX(clientID: xClientID)
+                            isConnectingX = false
+                        }
+                    }
+                    .disabled(isConnectingX || xClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Stepper(
+                    "Posts read per request: \(xPostsReadCap)",
+                    value: $xPostsReadCap,
+                    in: 5...100,
+                    step: 5
+                )
+            } header: {
+                Text("X (read-only)")
+            } footer: {
+                Text(
+                    "Read-only access for recent search, user posts, bookmarks and lists. Zwei cannot post, reply or like. "
+                        + "Tokens are kept only in the Keychain and sync through iCloud Keychain."
+                )
             }
             Section {
                 NavigationLink("Audit log") { AuditLogView() }

@@ -70,6 +70,10 @@ public final class ScriptedProvider: Sendable {
                     case .assistant(let assistant): ScriptedRequest.Turn(role: .assistant, text: assistant.text)
                     default: nil
                     }
+                },
+                toolResults: messages.compactMap { message in
+                    if case .toolResult(let result) = message { return result.text }
+                    return nil
                 })
             let next = self.state.withLock { state -> ScriptedReply? in
                 state.requests.append(request)
@@ -97,6 +101,8 @@ public struct ScriptedRequest: Sendable, Hashable {
     }
 
     public var transcript: [Turn]
+    /// Tool result texts seen in this model call, in order.
+    public var toolResults: [String] = []
 
     /// The last user turn's text.
     public var prompt: String { transcript.last { $0.role == .user }?.text ?? "" }

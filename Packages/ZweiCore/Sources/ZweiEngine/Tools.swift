@@ -3,6 +3,18 @@ import PiDurableKit
 import Synchronization
 import ZweiDomain
 
+/// Context for one tool invocation, identifying the reply/request it belongs to.
+public struct ToolContext: Sendable, Hashable {
+    /// Stable across every tool call made while answering one user turn; changes on the next turn.
+    public let requestID: MessageID
+    public let chatID: ChatID
+
+    public init(requestID: MessageID, chatID: ChatID) {
+        self.requestID = requestID
+        self.chatID = chatID
+    }
+}
+
 /// A tool the model may call, in Zwei's own terms (nothing outside the engine sees the kit's tools).
 ///
 /// Every tool declares the tier of what it returns: Gmail's tools P2, X's public search and user posts P0, X
@@ -14,8 +26,9 @@ public struct ChatTool: Sendable {
     public var parameters: [String: String]
     /// The tier of what the tool returns.
     public var outputTier: Tier
-    /// Runs the tool. Its result goes to the model as text; throwing gives the model an error result.
-    public var run: @Sendable (_ arguments: [String: String]) async throws -> String
+    /// Runs the tool with its arguments and request context. Its result goes to the model as text; throwing gives
+    /// the model an error result.
+    public var execute: @Sendable (_ arguments: [String: String], _ context: ToolContext) async throws -> String
 
     public init(
         name: String, description: String, parameters: [String: String] = [:], outputTier: Tier,
@@ -25,10 +38,21 @@ public struct ChatTool: Sendable {
         self.description = description
         self.parameters = parameters
         self.outputTier = outputTier
-        self.run = run
+        self.execute = { arguments, _ in try await run(arguments) }
     }
 
-    /// The kit tool: it runs ``run`` and taints the chat before the result is recorded. When the result makes the
+    public init(
+        name: String, description: String, parameters: [String: String] = [:], outputTier: Tier,
+        execute: @escaping @Sendable (_ arguments: [String: String], _ context: ToolContext) async throws -> String
+    ) {
+        self.name = name
+        self.description = description
+        self.parameters = parameters
+        self.outputTier = outputTier
+        self.execute = execute
+    }
+
+    /// The kit tool: it runs ``execute`` and taints the chat before the result is recorded. When the result makes the
     /// chat too private for the model of the call in progress, the result is withheld and the run ends there, so the
     /// engine can route the reply again at the chat's new tier.
     func kitTool(guard callGuard: CallGuard) -> Tool {
@@ -36,11 +60,14 @@ public struct ChatTool: Sendable {
             uniqueKeysWithValues: parameters.map { ($0.key, JSONValue.object(JSONSchema.string($0.value).json)) })
         var schema: JSONObject = ["type": "object", "properties": .object(properties)]
         if !parameters.isEmpty { schema["required"] = .array(parameters.keys.sorted().map(JSONValue.string)) }
-        let run = run
+        let execute = execute
         let tier = outputTier
         return Tool(name, description: description, parameters: JSONSchema(schema), replay: .safe) {
             (arguments: [String: String], context: ToolCallContext) async throws -> ToolResult in
-            let output = try await run(arguments)
+            let toolContext =
+                callGuard.context(for: context.conversationId)
+                ?? ToolContext(requestID: MessageID(), chatID: ChatID())
+            let output = try await execute(arguments, toolContext)
             guard await callGuard.taint(context.conversationId, to: tier) else {
                 return ToolResult.text(CallGuard.refusal).terminating()
             }
@@ -52,14 +79,15 @@ public struct ChatTool: Sendable {
 /// Which model each kit conversation's calls go to, so a tool result that taints a chat mid-call cannot reach a
 /// model the chat may no longer use (an unapproved OpenRouter model, once the chat is P2).
 ///
-/// The engine declares each call (its chat, model and whether the user approved it) and mirrors every chat's tier
-/// here.
+/// The engine declares each call (its chat, request, model and whether the user approved it) and mirrors every chat's
+/// tier here.
 final class CallGuard: Sendable {
     /// What a withheld tool result says, and the failure the cut-off call ends with.
     static let refusal = "Withheld: this result is P2, and the model of this call may not see P2 text"
 
     private struct Call {
         var chat: ChatID
+        var requestID: MessageID
         var model: ModelID
         var approved: Bool
     }
@@ -79,8 +107,17 @@ final class CallGuard: Sendable {
     }
 
     /// Declares the next calls in `conversation`.
-    func expect(_ conversation: ConversationID, chat: ChatID, model: ModelID, approved: Bool) {
-        state.withLock { $0.calls[conversation] = Call(chat: chat, model: model, approved: approved) }
+    func expect(_ conversation: ConversationID, chat: ChatID, requestID: MessageID, model: ModelID, approved: Bool) {
+        state.withLock {
+            $0.calls[conversation] = Call(chat: chat, requestID: requestID, model: model, approved: approved)
+        }
+    }
+
+    /// Returns the tool context (request and chat) for `conversation`.
+    func context(for conversation: ConversationID) -> ToolContext? {
+        state.withLock { state in
+            state.calls[conversation].map { ToolContext(requestID: $0.requestID, chatID: $0.chat) }
+        }
     }
 
     /// Mirrors a chat's tier. It only rises.
