@@ -209,9 +209,13 @@ public actor ChatEngine {
             var extensions = [recorder.extension]
             if !configuration.tools.isEmpty {
                 let kitTools = configuration.tools.map { $0.kitTool(guard: callGuard) }
-                let hasGmail = configuration.tools.contains { $0.name.hasPrefix("gmail_") }
-                let sections: [PromptSection] =
-                    hasGmail ? [PromptSection("gmail-citations", tag: false, text: GmailTools.citationGuidance)] : []
+                var sections: [PromptSection] = []
+                if configuration.tools.contains(where: { $0.name.hasPrefix("gmail_") }) {
+                    sections.append(PromptSection("gmail-citations", tag: false, text: GmailTools.citationGuidance))
+                }
+                if configuration.tools.contains(where: { $0.name.contains("_x_") }) {
+                    sections.append(PromptSection("x-citations", tag: false, text: XTools.citationGuidance))
+                }
                 extensions.append(Extension("zwei-tools", tools: kitTools, sections: sections))
             }
             let harness = try await Harness.open(
@@ -271,6 +275,9 @@ public actor ChatEngine {
         }
         labeller = Labeller(labelling)
         callGuard.setOnTaint { [weak self] chat, tier in await self?.taint(chat, to: tier) }
+        callGuard.setOnToolCalled { [weak self] chat, name, tier in
+            await self?.emitToolCalled(chat: chat, name: name, tier: tier)
+        }
     }
 
     /// Stores the OpenRouter API key in the engine's credential store (the synced Keychain in the app), or removes
@@ -807,6 +814,10 @@ public actor ChatEngine {
         try? await save(stored)
         emit(.chatTierRaised(chat, stored.summary.tier))
         emit(.chatListChanged(chats()))
+    }
+
+    private func emitToolCalled(chat: ChatID, name: String, tier: Tier) {
+        emit(.toolCalled(chat: chat, name: name, tier: tier))
     }
 
     /// Shows the approval card for a call to `model` and waits for the user's answer, or for the reply to stop.

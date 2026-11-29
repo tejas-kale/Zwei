@@ -96,6 +96,8 @@ final class AppModel {
         case .chatTierRaised:
             // The chat list's summaries carry the tier, and a list change follows.
             break
+        case .toolCalled:
+            break
         case .approvalRequested(let approval):
             approvals[approval.chatID] = approval
         case .approvalEnded(let id):

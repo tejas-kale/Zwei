@@ -26,6 +26,8 @@ public enum ChatEvent: Sendable, Hashable {
     /// The chat's tier rose (a P2 message or tool result tainted it). It never falls; the chat list's summaries carry
     /// it too. A P2 chat shows the P2 banner.
     case chatTierRaised(ChatID, Tier)
+    /// A tool was invoked while answering a turn in `chat`, with its declared output tier.
+    case toolCalled(chat: ChatID, name: String, tier: Tier)
     /// A P2 reply's next call would go to OpenRouter: show the approval card. The reply waits for
     /// ``ChatEngine/approve(_:)`` or ``ChatEngine/deny(_:)``.
     case approvalRequested(ApprovalRequest)

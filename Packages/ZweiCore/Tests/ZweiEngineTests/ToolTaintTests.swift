@@ -45,6 +45,7 @@ import ZweiEngine
 
         #expect(reply.text == "Your rent goes up in May.")
         #expect(gmail.calls == [["query": "landlord"]])
+        try await harness.waitFor(.toolCalled(chat: chat.id, name: "read_email", tier: .p2))
         try await harness.waitFor(.chatTierRaised(chat.id, .p2))
         #expect(await harness.engine.chats().first?.tier == .p2)
         #expect(try await store.loadChats().first?.summary.tier == .p2)

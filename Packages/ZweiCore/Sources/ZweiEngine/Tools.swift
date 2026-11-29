@@ -90,6 +90,7 @@ public struct ChatTool: Sendable {
             let toolContext =
                 callGuard.context(for: context.conversationId)
                 ?? ToolContext(requestID: MessageID(), chatID: ChatID())
+            await callGuard.notifyToolCalled(in: context.conversationId, name: toolName, tier: tier)
             let output = try await execute(arguments, toolContext)
             guard await callGuard.taint(context.conversationId, to: tier) else {
                 return ToolResult.text(CallGuard.refusal).terminating()
@@ -130,9 +131,20 @@ final class CallGuard: Sendable {
     private let state = Mutex(State())
     /// Tells the engine a tool result raised a chat's tier, so it stores and announces it.
     private let onTaint = Mutex<(@Sendable (ChatID, Tier) async -> Void)?>(nil)
+    /// Tells the engine a tool was called in a chat, so it can emit `ChatEvent.toolCalled`.
+    private let onToolCalled = Mutex<(@Sendable (ChatID, String, Tier) async -> Void)?>(nil)
 
     func setOnTaint(_ handler: @escaping @Sendable (ChatID, Tier) async -> Void) {
         onTaint.withLock { $0 = handler }
+    }
+
+    func setOnToolCalled(_ handler: @escaping @Sendable (ChatID, String, Tier) async -> Void) {
+        onToolCalled.withLock { $0 = handler }
+    }
+
+    func notifyToolCalled(in conversation: ConversationID, name: String, tier: Tier) async {
+        let chat = state.withLock { $0.calls[conversation]?.chat }
+        if let chat { await onToolCalled.withLock({ $0 })?(chat, name, tier) }
     }
 
     /// Declares the next calls in `conversation`.
