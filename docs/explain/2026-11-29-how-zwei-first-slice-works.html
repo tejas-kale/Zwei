@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Zwei's first slice works</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #FFFFFF;  --surface: #FFFFFF;  --sunken: #F2F4F4;
+    --text: #16181A;  --muted: #5A6066;  --border: #D8DBDD;
+    --accent: #0F6E5A;  --accent-ink: #0C5F4E;  --on-accent: #FFFFFF;
+    --good: #1B7A44;  --warn: #8A5A00;  --bad: #B3261E;
+    --series-1: #0F6E5A;  --series-2: #C2410C;  --series-3: #3B5BA9;  --series-4: #8E3B8A;  --series-5: #6B7280;
+    --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-head: ui-serif, "Iowan Old Style", Charter, Georgia, serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --radius: 8px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg: #131516;  --surface: #1B1E20;  --sunken: #0D0F10;
+      --text: #ECEDEE;  --muted: #A1A7AD;  --border: #30353A;
+      --accent: #4FC3A1;  --accent-ink: #6AD1B2;  --on-accent: #06261D;
+      --good: #62C98B;  --warn: #E0B04C;  --bad: #F28B82;
+      --series-1: #4FC3A1;  --series-2: #F29B66;  --series-3: #8FA8F0;  --series-4: #D58BD0;  --series-5: #9CA3AF;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #131516;  --surface: #1B1E20;  --sunken: #0D0F10;
+    --text: #ECEDEE;  --muted: #A1A7AD;  --border: #30353A;
+    --accent: #4FC3A1;  --accent-ink: #6AD1B2;  --on-accent: #06261D;
+    --good: #62C98B;  --warn: #E0B04C;  --bad: #F28B82;
+    --series-1: #4FC3A1;  --series-2: #F29B66;  --series-3: #8FA8F0;  --series-4: #D58BD0;  --series-5: #9CA3AF;
+  }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 40px 16px 96px; background: var(--bg); color: var(--text);
+         font: 16px/1.6 var(--font-body); -webkit-font-smoothing: antialiased; }
+  .page { max-width: 1040px; margin: 0 auto; display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 40px; }
+  main > * { max-width: 720px; }
+  main > .wide { max-width: none; }
+  h1, h2, h3 { font-family: var(--font-head); line-height: 1.25; margin: 0; }
+  h1 { font-size: 30px; margin-bottom: 8px; }
+  h2 { font-size: 21px; margin: 40px 0 12px; scroll-margin-top: 20px; }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, ul, ol { margin: 0 0 12px; }
+  a { color: var(--accent-ink); }
+  code, pre, kbd { font-family: var(--font-mono); font-size: 0.86em; }
+  code { background: var(--sunken); padding: 1px 4px; border-radius: 4px; }
+  pre { background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius);
+        padding: 12px 14px; overflow-x: auto; line-height: 1.5; margin: 0 0 12px; }
+  pre code { background: none; padding: 0; font-size: 1em; }
+  pre .add { color: var(--good); }  pre .del { color: var(--bad); }  pre .dim { color: var(--muted); }
+  .eyebrow, .meta { font: 12px var(--font-mono); color: var(--muted); letter-spacing: 0.04em; }
+  .eyebrow { text-transform: uppercase; margin-bottom: 8px; }
+  .meta { margin-bottom: 20px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .btn { border: 1px solid var(--border); background: var(--surface); border-radius: 6px; padding: 4px 10px; font-size: 13px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .answer, .next { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent);
+                   border-radius: var(--radius); padding: 14px 16px; }
+  .answer > :last-child, .next > :last-child, .note > :last-child { margin-bottom: 0; }
+  .label { font: 600 11px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent-ink); margin-bottom: 4px; }
+  .next { margin-top: 40px; }
+  nav[data-part="nav"] { position: sticky; top: 24px; align-self: start; font-size: 13px; }
+  nav[data-part="nav"] a { display: block; padding: 4px 0 4px 10px; border-left: 2px solid var(--border); color: var(--muted); text-decoration: none; }
+  nav[data-part="nav"] a:hover { color: var(--text); border-color: var(--accent); }
+  nav[data-part="nav"] .btn { margin-top: 16px; }
+  .prov { margin-top: 48px; border-top: 1px solid var(--border); padding-top: 12px; font-size: 13px; color: var(--muted); }
+  .prov summary { cursor: pointer; }
+  .prov dl { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 12px; margin: 12px 0 0; }
+  .prov dt { font-family: var(--font-mono); font-size: 12px; }
+  .prov dd { margin: 0; }
+  .prov ul { margin: 0; padding-left: 18px; }
+
+  details.fold { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); margin: 0 0 10px; }
+  details.fold > summary { cursor: pointer; padding: 10px 14px; font-weight: 600; }
+  details.fold > summary .where { float: right; font: 12px var(--font-mono); color: var(--muted); font-weight: 400; }
+  details.fold > .body { padding: 0 14px 12px; }
+  .note { border: 1px solid var(--border); background: var(--sunken); border-radius: var(--radius); padding: 10px 14px; margin: 0 0 12px; font-size: 15px; }
+  .note.warn { border-color: var(--warn); }  .note.bad { border-color: var(--bad); }
+  .tabs { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden; margin: 0 0 12px; }
+  .tabs [role="tablist"] { display: flex; background: var(--sunken); border-bottom: 1px solid var(--border); overflow-x: auto; }
+  .tabs [data-tab] { border: 0; background: none; padding: 8px 14px; font: 13px var(--font-mono); color: var(--muted); white-space: nowrap; }
+  .tabs [data-tab][aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: inset 0 -2px var(--accent); }
+  .tabs [data-pane] { padding: 12px 14px; }
+  .tabs [data-pane] > pre { border: 0; padding: 0; margin: 0 0 8px; background: none; }
+  .tabs [data-pane][hidden] { display: none; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; margin: 0 0 12px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font: 600 12px var(--font-mono); color: var(--muted); }
+  .scroll { overflow-x: auto; }
+  .tag { display: inline-block; font: 11px var(--font-mono); padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+  .tag.good { color: var(--good); border-color: var(--good); }
+  .tag.warn { color: var(--warn); border-color: var(--warn); }
+  .tag.bad { color: var(--bad); border-color: var(--bad); }
+
+  figure { margin: 0 0 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
+  figure svg { display: block; width: 100%; height: auto; }
+  figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  svg text { font-family: var(--font-body); fill: var(--muted); font-size: 11px; }
+  svg .ink { stroke: var(--text); fill: none; }
+  svg .box { fill: var(--surface); stroke: var(--border); }
+  svg .hot { fill: var(--surface); stroke: var(--accent); stroke-width: 2; }
+  svg .t { fill: var(--text); font-size: 13px; font-weight: 600; }
+  svg .arrow { stroke: var(--accent); stroke-width: 2; fill: none; }
+  svg .dash { stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 4 3; fill: none; }
+
+  @media (max-width: 860px) {
+    .page { grid-template-columns: 1fr; gap: 0; }
+    nav[data-part="nav"] { display: none; }
+    body { padding-top: 24px; }
+  }
+  @media print {
+    body { background: #fff; padding: 0; }
+    nav[data-part="nav"], [data-theme-toggle] { display: none; }
+    .page { display: block; }
+    details.fold > .body { display: block; }
+    h2, figure, table { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <nav data-part="nav" aria-label="On this page">
+    <a href="#map">The map</a>
+    <a href="#session">What you see</a>
+    <a href="#path">One message, step by step</a>
+    <a href="#gaps">Gaps the spec glosses over</a>
+    <a href="#missing">Not in this slice</a>
+    <button class="btn" type="button" data-theme-toggle>Theme: auto</button>
+  </nav>
+
+  <main>
+    <div class="eyebrow">Code explainer (planned, not built) · Zwei</div>
+    <h1>How Zwei's first slice will look and work</h1>
+    <div class="meta">6 min read · 2026-11-29</div>
+
+    <div class="answer" data-part="answer">
+      <div class="label">Answer</div>
+      <p>The first slice has no app. You chat with one bot from a terminal command on your Mac. The bot runs on the Oracle server, gives every message a privacy tier, and sends each model call only to a model that tier allows. When you ask for something recurring, it drafts a workflow for you to approve before anything runs.</p>
+      <p>Walking through it turns up at least six gaps in the spec, and two of them break the slice as written. With no classifier, every message you type counts as sensitive (P2). And with no push notifications, a reminder that fires while the terminal is closed goes nowhere.</p>
+    </div>
+
+    <h2 id="map">The map</h2>
+    <p>Nine parts. Your terminal talks to the server over Tailscale. Inside the server, every message passes through the privacy gate before the bot sees it. Every model call, whether from the bot, the builder or a running workflow, goes through the router, and the router sends it only to a model its tier allows.</p>
+    <figure class="wide">
+      <svg viewBox="0 0 760 380" role="img" aria-label="Map of Zwei's first slice: CLI client to ingress to privacy gate to front bot; front bot to builder to compiler to your approval to workflow runs; all model calls through the router to OpenRouter zero-retention or a local model; audit log records every call">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/>
+          </marker>
+          <marker id="ahm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/>
+          </marker>
+        </defs>
+        <!-- row 1 -->
+        <rect class="hot" x="10" y="20" width="160" height="56" rx="8"/>
+        <text class="t" x="90" y="44" text-anchor="middle">zwei CLI</text>
+        <text x="90" y="62" text-anchor="middle">your Mac terminal</text>
+        <rect class="hot" x="205" y="20" width="160" height="56" rx="8"/>
+        <text class="t" x="285" y="44" text-anchor="middle">Ingress</text>
+        <text x="285" y="62" text-anchor="middle">WebSocket, Tailscale only</text>
+        <rect class="hot" x="400" y="20" width="160" height="56" rx="8"/>
+        <text class="t" x="480" y="44" text-anchor="middle">Privacy gate</text>
+        <text x="480" y="62" text-anchor="middle">label · rules · taint → tier</text>
+        <rect class="hot" x="595" y="20" width="155" height="56" rx="8"/>
+        <text class="t" x="672" y="44" text-anchor="middle">Front bot</text>
+        <text x="672" y="62" text-anchor="middle">one conversation</text>
+        <line class="arrow" x1="170" y1="48" x2="203" y2="48" marker-end="url(#ah)"/>
+        <line class="arrow" x1="365" y1="48" x2="398" y2="48" marker-end="url(#ah)"/>
+        <line class="arrow" x1="560" y1="48" x2="593" y2="48" marker-end="url(#ah)"/>
+        <!-- row 2 -->
+        <rect class="hot" x="595" y="140" width="155" height="56" rx="8"/>
+        <text class="t" x="672" y="164" text-anchor="middle">Workflow builder</text>
+        <text x="672" y="182" text-anchor="middle">Opus 5.5, masked text</text>
+        <rect class="hot" x="400" y="140" width="160" height="56" rx="8"/>
+        <text class="t" x="480" y="164" text-anchor="middle">Compiler</text>
+        <text x="480" y="182" text-anchor="middle">rules, computed tiers</text>
+        <rect class="hot" x="205" y="140" width="160" height="56" rx="8"/>
+        <text class="t" x="285" y="164" text-anchor="middle">Your approval</text>
+        <text x="285" y="182" text-anchor="middle">in the CLI, once</text>
+        <rect class="hot" x="10" y="140" width="160" height="56" rx="8"/>
+        <text class="t" x="90" y="164" text-anchor="middle">Workflow runs</text>
+        <text x="90" y="182" text-anchor="middle">timers, tools, approvals</text>
+        <line class="arrow" x1="672" y1="76" x2="672" y2="138" marker-end="url(#ah)"/>
+        <text x="664" y="112" text-anchor="end">"make this a workflow"</text>
+        <line class="arrow" x1="595" y1="168" x2="562" y2="168" marker-end="url(#ah)"/>
+        <line class="arrow" x1="400" y1="168" x2="367" y2="168" marker-end="url(#ah)"/>
+        <line class="arrow" x1="205" y1="168" x2="172" y2="168" marker-end="url(#ah)"/>
+        <!-- row 3 -->
+        <rect class="box" x="205" y="270" width="160" height="56" rx="8"/>
+        <text class="t" x="285" y="294" text-anchor="middle">Model router</text>
+        <text x="285" y="312" text-anchor="middle">tier × kind → model</text>
+        <rect class="box" x="400" y="245" width="160" height="50" rx="8"/>
+        <text class="t" x="480" y="266" text-anchor="middle">OpenRouter, ZDR</text>
+        <text x="480" y="283" text-anchor="middle">P0 and P1</text>
+        <rect class="box" x="400" y="310" width="160" height="50" rx="8"/>
+        <text class="t" x="480" y="331" text-anchor="middle">Local model</text>
+        <text x="480" y="348" text-anchor="middle">P2 (or cloud if you approve)</text>
+        <rect class="box" x="10" y="270" width="160" height="56" rx="8"/>
+        <text class="t" x="90" y="294" text-anchor="middle">Audit log</text>
+        <text x="90" y="312" text-anchor="middle">every model call</text>
+        <path class="dash" d="M90,196 L90,230 L285,230 L285,268" marker-end="url(#ahm)"/>
+        <path class="dash" d="M672,76 L740,76 L740,230 L300,230" />
+        <path class="dash" d="M672,196 L672,230" />
+        <line class="dash" x1="365" y1="290" x2="398" y2="272" marker-end="url(#ahm)"/>
+        <line class="dash" x1="365" y1="306" x2="398" y2="332" marker-end="url(#ahm)"/>
+        <line class="dash" x1="205" y1="298" x2="172" y2="298" marker-end="url(#ahm)"/>
+        <text x="300" y="224">every model call goes through the router</text>
+      </svg>
+      <figcaption>Green arrows are the path of a request. Dashed lines are model calls: the front bot, the builder and every workflow step reach a model only through the router, which also writes the audit log.</figcaption>
+    </figure>
+
+    <h2 id="session">What you will see</h2>
+    <p>The spec only says "a command-line client", so the look below is my illustration of what the spec implies. Your side is marked <code>you</code>, with the privacy label your message carries. The bot's side is marked <code>zwei</code>. Each tab is one of the acceptance requests from the spec.</p>
+    <div class="tabs wide" data-tabs>
+      <div role="tablist">
+        <button type="button" role="tab" data-tab aria-selected="true">1 · one-off reminder</button>
+        <button type="button" role="tab" data-tab aria-selected="false">2 · shipped digest</button>
+        <button type="button" role="tab" data-tab aria-selected="false">3 · morning brief</button>
+        <button type="button" role="tab" data-tab aria-selected="false">4 · audit</button>
+      </div>
+      <div data-pane>
+<pre><code><span class="dim">$ zwei chat</span>
+you  [P1] › remind me Thursday to prep the Deepwell pilot
+zwei      › Reminder set: Thu 3 Dec 2026, 09:00 Europe/Berlin
+            "prep the Deepwell pilot". Reply with a time to change it.
+
+<span class="dim">… Thursday 09:00, terminal open …</span>
+zwei      › ⏰ Reminder: prep the Deepwell pilot</code></pre>
+        <p>No workflow is involved. The bot calls the reminders tool directly, and the reminder is stored by a durable timer on the server, so it survives a restart. The 09:00 default is my assumption; the spec doesn't name one.</p>
+      </div>
+      <div data-pane hidden>
+<pre><code>you  [P1] › every day, show me what I shipped yesterday in my repos
+zwei      › Which repos should it cover?
+you  [P1] › Zwei and Deepwell
+zwei      › Proposed workflow  shipped-digest  v1
+            trigger   daily 07:30 Europe/Berlin
+            1 events  github.events  repos={repo_1},{repo_2} since=yesterday   P1
+            2 digest  summarise ← events                                   P1 · ZDR cloud
+            3 show    post to this chat                                    no approval
+            approve / edit / reject ?
+you       › approve
+zwei      › shipped-digest v1 is live. First run tomorrow 07:30.</code></pre>
+        <p>The builder (Opus 5.5) saw only <code>{repo_1}</code> and <code>{repo_2}</code>. The server put the real names back after the compiler accepted the document. The tier column is computed by the compiler from each tool's taint; the builder cannot set it.</p>
+      </div>
+      <div data-pane hidden>
+<pre><code>you  [P1] › every weekday at 08:00, email me yesterday's shipped digest
+            and today's reminders, under 200 words
+zwei      › Proposed workflow  morning-brief  v1
+            trigger   Mon–Fri 08:00 Europe/Berlin
+            1 events     github.events   since=yesterday                P1
+            2 reminders  reminders.due   on=today                       P1
+            3 draft      summarise ← events, reminders                  P1 · ZDR cloud
+            4 send       gmail.send  to=you                             approval: first run
+            approve / edit / reject ?
+you       › approve
+
+<span class="dim">… Monday 08:00 …</span>
+zwei      › Approval needed: morning-brief v1 · step 4 send · gmail.send to you
+            (first run). show / approve / deny ?</code></pre>
+        <p>The send step pauses on its first run only. Each later weekday it sends without asking, because sends to yourself are the one case where the compiler allows that.</p>
+      </div>
+      <div data-pane hidden>
+<pre><code><span class="dim">$ zwei audit --today</span>
+time   tier  kind       model                    provider     zdr  tokens in/out
+07:30  P1    summarise  (cheap ZDR model)        Groq         yes    1 840 / 210
+08:00  P1    summarise  (cheap ZDR model)        Together     yes    2 310 / 260
+11:12  P1    build      anthropic/claude-opus-5.5  Bedrock    yes    6 900 / 1 450
+11:12  P1    chat       (cheap ZDR model)        Groq         yes      420 / 60</code></pre>
+        <p>One row per model call: tier, model, provider, zero-retention flag and tokens, with no message content. The model names and numbers here are placeholders.</p>
+      </div>
+    </div>
+
+    <h2 id="path">One message, step by step</h2>
+    <p>Follow "every day, show me what I shipped yesterday" through the server.</p>
+    <details class="fold" open>
+      <summary>1. The CLI sends your text with a label <span class="where">ingress</span></summary>
+      <div class="body"><p>The message goes over a WebSocket on the Tailscale address, so nothing outside your tailnet can reach the server. It carries a label of P1 or P2. A missing or unknown label counts as P2.</p></div>
+    </details>
+    <details class="fold">
+      <summary>2. The gate fixes the tier <span class="where">privacy gate</span></summary>
+      <div class="body"><p>The tier is the highest of the label, any rule hit (an email address, IBAN, phone number or API key forces P2) and the taint of whatever the step reads. Nothing lowers it. The decision is memoised, so a restart can't reclassify the step differently.</p></div>
+    </details>
+    <details class="fold">
+      <summary>3. The front bot answers or proposes <span class="where">front conversation</span></summary>
+      <div class="body"><p>It replies through the router using a cheap zero-retention model, since this is P1 chat. A one-off request it handles itself with a tool. A recurring one it hands to the builder.</p></div>
+    </details>
+    <details class="fold">
+      <summary>4. The builder drafts a workflow document <span class="where">workflow builder</span></summary>
+      <div class="body"><p>Opus 5.5, via OpenRouter on a zero-retention endpoint, gets only three things: your masked intent, the tool catalogue and the schema. It never sees fetched data. It returns a JSON document of trigger and steps.</p></div>
+    </details>
+    <details class="fold">
+      <summary>5. The compiler accepts or rejects <span class="where">compiler</span></summary>
+      <div class="body"><p>It rejects:</p>
+        <ul>
+          <li>unknown tools;</li>
+          <li>sends without an approval policy;</li>
+          <li>"never ask" on anything except sends to you;</li>
+          <li>dangling inputs;</li>
+          <li>a bad cron expression or time zone.</li>
+        </ul>
+        <p>It computes the tiers itself and marks only read steps as safe to replay. Rejection reasons go back to the builder for a limited number of retries.</p></div>
+    </details>
+    <details class="fold">
+      <summary>6. You approve version 1 <span class="where">CLI</span></summary>
+      <div class="body"><p>The CLI shows the trigger, each step, its tier and its approval policy. Nothing runs before you approve. Any later edit makes a version 2, and you approve the diff. Runs already going finish on the version they started with.</p></div>
+    </details>
+    <details class="fold">
+      <summary>7. Timers fire and steps run as durable tasks <span class="where">workflow run</span></summary>
+      <div class="body"><p>Each step is saved before the next starts, so a crash resumes where it stopped. A model call is never repeated, and a side effect such as an email is never sent twice.</p></div>
+    </details>
+    <details class="fold">
+      <summary>8. Each model step goes through the router <span class="where">model router</span></summary>
+      <div class="body"><p>A fixed table maps tier and kind of work to an ordered list of models. Every cloud request carries <code>zdr: true</code>, and the router refuses to send one without it. A rate limit falls back only within the same tier's zero-retention list. A spending-limit refusal fails the step and tells you.</p></div>
+    </details>
+    <details class="fold">
+      <summary>9. The audit log records the call <span class="where">audit log</span></summary>
+      <div class="body"><p>It records tier, kind, model, provider, the zero-retention flag and tokens. It holds no content and no secrets.</p></div>
+    </details>
+
+    <h2 id="gaps">Gaps the spec glosses over</h2>
+    <p>Walking the path above turned these up. They are the material for the next round of grilling, ordered by how badly they break the slice.</p>
+    <div class="note bad"><p><b>1. Every message you type will count as P2.</b> The classifier lives in the app, which is out of scope. So the CLI sends no label, the gate treats every message as P2, and P2 chat goes to a local model that the slice doesn't specify. Either the CLI sets a label (a default plus a flag to override it), or the slice needs a local model on the server.</p></div>
+    <div class="note bad"><p><b>2. Reminders have nowhere to go when the terminal is closed.</b> The spec delivers reminders "to the client", but there is no push in this slice. A reminder at 09:00 while the CLI is closed is lost, or waits until you next connect. The morning brief's first-run approval has the same problem.</p></div>
+    <div class="note warn"><p><b>3. Which local model, if any, runs on the server?</b> The router routes P2 to "a local model", and P2 writing is deferred to the Mac, but the slice still needs some answer for P2 chat and for messages with no label.</p></div>
+    <div class="note warn"><p><b>4. Who flags the proper nouns to mask?</b> Masking for the builder assumes something knows that "Deepwell" is private. Rules can't know that, and the classifier only outputs a tier. Possible answers: a list of known names you keep, the names returned by the GitHub tool, or a tagging model.</p></div>
+    <div class="note warn"><p><b>5. How does the bot notice a repeated request?</b> Story 28 asks it to propose a workflow when you repeat yourself. The spec says nothing about how similar is similar, or over what period.</p></div>
+    <div class="note warn"><p><b>6. What does the bot say when no tool fits?</b> The builder can only combine registered tools. A request like "check S25 disruptions" should get "I can't do that yet, I'd need a VBB tool", not an invented tool rejected three times.</p></div>
+    <div class="note"><p><b>7. Gmail sign-in on a headless server.</b> <code>gmail.send</code> needs OAuth with a refresh token stored outside SQLite, plus a way to re-authorise when it expires. Not designed yet.</p></div>
+
+    <h2 id="missing">Not in this slice</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Not included</th><th>Where it went</th></tr></thead>
+      <tbody>
+        <tr><td>iPhone and Mac app, on-device classifier, push approvals with Approve/Deny</td><td>separate app design note <span class="tag">later</span></td></tr>
+        <tr><td>Training the P2 classifier</td><td>spike: about 300 labelled messages <span class="tag">later</span></td></tr>
+        <tr><td>Reading email or any other P2 data; P2 writing on the Mac</td><td>decision 11, deferred <span class="tag">later</span></td></tr>
+        <tr><td>The other seven bots' jobs (research, AI Watch, Berlin Advisor …)</td><td>new tools, then the builder makes them <span class="tag">later</span></td></tr>
+        <tr><td>Browser automation (Playwright WebKit)</td><td>needed for VÖBB and X without the API <span class="tag">later</span></td></tr>
+        <tr><td>Spending limits</td><td>set by you in OpenRouter, outside the app <span class="tag">by design</span></td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="next" data-part="next">
+      <div class="label">Next action</div>
+      <p>Read gaps 1 and 2 in the "Gaps the spec glosses over" section, then reply <code>grill</code>. I'll start the next round of grilling with those two.</p>
+    </div>
+
+    <footer class="prov" data-part="provenance">
+      <details>
+        <summary>Provenance: prompt, sources, not checked</summary>
+        <dl>
+          <dt>Prompt</dt><dd data-prov="prompt">I think we've arrived to the spec without enough grilling. But before we get there, please /explain to me how the app you will build as per this spec will look and work.</dd>
+          <dt>Written</dt><dd>2026-11-29 · Claude Code, Opus 5.5</dd>
+          <dt>Sources</dt><dd data-prov="sources"><ul>
+            <li><code>docs/design/0001-single-bot-privacy-router.md</code> (decisions 1–11, shape, router, compiler rules), commit <code>a8829cb</code></li>
+            <li><a href="https://github.com/tejas-kale/Zwei/issues/1">tejas-kale/Zwei#1</a>: the spec (stories 1–70, implementation and testing decisions, out of scope)</li>
+          </ul></dd>
+          <dt>Not checked</dt><dd data-prov="not-checked"><ul>
+            <li>No code exists yet. Everything here describes the plan, not a running system.</li>
+            <li>The CLI's look, command names (<code>zwei chat</code>, <code>zwei audit</code>) and prompts are my illustration; the spec only says "a command-line client".</li>
+            <li>The 09:00 reminder default and the 07:30 digest time are invented for the example.</li>
+            <li>Model names, providers and token counts in the audit tab are placeholders.</li>
+          </ul></dd>
+        </dl>
+      </details>
+    </footer>
+  </main>
+</div>
+
+<script>
+(function () {
+  var doc = document, root = doc.documentElement;
+  function all(sel, el) { return Array.prototype.slice.call((el || doc).querySelectorAll(sel)); }
+  all('[data-theme-toggle]').forEach(function (btn) {
+    var modes = ['auto', 'light', 'dark'], i = 0;
+    btn.addEventListener('click', function () {
+      i = (i + 1) % 3;
+      if (modes[i] === 'auto') root.removeAttribute('data-theme'); else root.setAttribute('data-theme', modes[i]);
+      btn.textContent = 'Theme: ' + modes[i];
+    });
+  });
+  all('[data-tabs]').forEach(function (box) {
+    var tabs = all('[data-tab]', box), panes = all('[data-pane]', box);
+    tabs.forEach(function (tab, n) {
+      tab.addEventListener('click', function () {
+        tabs.forEach(function (t, m) { t.setAttribute('aria-selected', m === n ? 'true' : 'false'); });
+        panes.forEach(function (p, m) { p.hidden = m !== n; });
+      });
+    });
+  });
+})();
+</script>
+</body>
+</html>
