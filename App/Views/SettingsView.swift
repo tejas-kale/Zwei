@@ -5,16 +5,40 @@ import ZweiEngine
 /// choices (Mac LM Studio, OpenRouter key and ordered model list), the X posts-read cap, and the audit log.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(AppModel.openRouterModelsKey) private var openRouterModels = ""
-    @AppStorage(AppModel.lmStudioAddressKey) private var lmStudioAddress = AppModel.defaultLMStudioAddress
-    @AppStorage(AppModel.lmStudioModelKey) private var lmStudioModel = ""
-    @AppStorage(AppModel.gmailClientIDKey) private var gmailClientID = ""
-    @AppStorage(AppModel.xClientIDKey) private var xClientID = ""
-    @AppStorage(AppModel.xPostsReadCapKey) private var xPostsReadCap = XTools.defaultPostsReadCap
+    @State private var lmStudioAddress = ""
+    @State private var lmStudioModel = ""
     @State private var key = ""
     @State private var savedKey = false
     @State private var savedMac = false
     @State private var isConnectingX = false
+
+    private var openRouterModelsBinding: Binding<String> {
+        Binding(
+            get: { model.openRouterModelsText },
+            set: { model.updateOpenRouterModels($0) }
+        )
+    }
+
+    private var gmailClientIDBinding: Binding<String> {
+        Binding(
+            get: { model.gmailClientIDText },
+            set: { model.updateGmailClientID($0) }
+        )
+    }
+
+    private var xClientIDBinding: Binding<String> {
+        Binding(
+            get: { model.xClientIDText },
+            set: { model.updateXClientID($0) }
+        )
+    }
+
+    private var xPostsReadCapBinding: Binding<Int> {
+        Binding(
+            get: { model.xPostsReadCap },
+            set: { model.updateXPostsReadCap($0) }
+        )
+    }
 
     var body: some View {
         Form {
@@ -33,6 +57,10 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Settings")
+        .onAppear {
+            lmStudioAddress = model.lmStudioAddress
+            lmStudioModel = model.lmStudioModel
+        }
     }
 
     // MARK: Setup status
@@ -86,10 +114,10 @@ struct SettingsView: View {
                     Task { await model.disconnectGmail() }
                 }
             } else {
-                TextField("Google OAuth Client ID", text: $gmailClientID)
+                TextField("Google OAuth Client ID", text: gmailClientIDBinding)
                     .autocorrectionDisabled()
                 Button {
-                    Task { await model.connectGmail(clientID: gmailClientID) }
+                    Task { await model.connectGmail(clientID: model.gmailClientIDText) }
                 } label: {
                     if model.isConnectingGmail {
                         ProgressView().controlSize(.small)
@@ -99,7 +127,7 @@ struct SettingsView: View {
                 }
                 .disabled(
                     model.isConnectingGmail
-                        || gmailClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        || model.gmailClientIDText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         } header: {
             Text("Connections · Gmail (read-only)")
@@ -118,7 +146,7 @@ struct SettingsView: View {
                 Text(model.isXConnected ? "Connected (read-only)" : "Not connected")
                     .foregroundStyle(model.isXConnected ? .green : .secondary)
             }
-            TextField("OAuth 2.0 client ID", text: $xClientID)
+            TextField("OAuth 2.0 client ID", text: xClientIDBinding)
                 .autocorrectionDisabled()
             if model.isXConnected {
                 Button("Disconnect X", role: .destructive) {
@@ -128,15 +156,15 @@ struct SettingsView: View {
                 Button(isConnectingX ? "Connecting…" : "Connect X") {
                     Task {
                         isConnectingX = true
-                        await model.connectX(clientID: xClientID)
+                        await model.connectX(clientID: model.xClientIDText)
                         isConnectingX = false
                     }
                 }
-                .disabled(isConnectingX || xClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(isConnectingX || model.xClientIDText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             Stepper(
-                "Posts read per request: \(xPostsReadCap)",
-                value: $xPostsReadCap,
+                "Posts read per request: \(model.xPostsReadCap)",
+                value: xPostsReadCapBinding,
                 in: 5...100,
                 step: 5
             )
@@ -191,7 +219,7 @@ struct SettingsView: View {
                 )
             }
             Section {
-                TextField("anthropic/claude-sonnet-4.5", text: $openRouterModels, axis: .vertical)
+                TextField("anthropic/claude-sonnet-4.5", text: openRouterModelsBinding, axis: .vertical)
                     .lineLimit(3...8)
                     .autocorrectionDisabled()
             } header: {

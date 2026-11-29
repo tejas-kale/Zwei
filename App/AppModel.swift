@@ -26,6 +26,14 @@ final class AppModel {
     /// Whether X OAuth tokens are currently stored in the Keychain.
     private(set) var isXConnected = false
 
+    /// Settings state owned by `AppModel` and persisted to `UserDefaults`.
+    private(set) var openRouterModelsText: String
+    private(set) var lmStudioAddress: String
+    private(set) var lmStudioModel: String
+    private(set) var gmailClientIDText: String
+    private(set) var xClientIDText: String
+    private(set) var xPostsReadCap: Int
+
     private var engine: ChatEngine?
     private var listener: Task<Void, Never>?
     private let xAuthSession = XAuthSession()
@@ -34,13 +42,22 @@ final class AppModel {
     /// Local-only store for email summary comparison ratings (no email content).
     private(set) var summaryRatingStore: any SummaryRatingStore
     /// Gmail OAuth client (tokens kept only in the Keychain, synced through iCloud Keychain).
-    let gmailOAuth: GmailOAuthClient
+    private let gmailOAuth: GmailOAuthClient
     /// Read-only Gmail client shared by the engine's Gmail tools and the summary test screen.
-    let gmailClient: any GmailClient
+    private let gmailClient: any GmailClient
     private(set) var isGmailConnected = false
     private(set) var isConnectingGmail = false
 
     init(summaryRatingStore: any SummaryRatingStore = InMemorySummaryRatingStore()) {
+        let defaults = UserDefaults.standard
+        self.openRouterModelsText = defaults.string(forKey: Self.openRouterModelsKey) ?? ""
+        self.lmStudioAddress = defaults.string(forKey: Self.lmStudioAddressKey) ?? Self.defaultLMStudioAddress
+        self.lmStudioModel = defaults.string(forKey: Self.lmStudioModelKey) ?? ""
+        self.gmailClientIDText = defaults.string(forKey: Self.gmailClientIDKey) ?? ""
+        self.xClientIDText = defaults.string(forKey: Self.xClientIDKey) ?? ""
+        let savedCap = defaults.integer(forKey: Self.xPostsReadCapKey)
+        self.xPostsReadCap = savedCap > 0 ? savedCap : XTools.defaultPostsReadCap
+
         let oauth = GmailOAuthClient(
             configuration: GmailOAuthConfiguration(clientID: Self.gmailClientID),
             tokenStore: KeychainGmailTokenStore(service: "com.tejaskale.zwei.gmail", synchronizable: true))
@@ -214,11 +231,38 @@ final class AppModel {
     func updateLMStudio(address: String, model: String) async {
         let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        lmStudioAddress = trimmedAddress
+        lmStudioModel = trimmedModel
         UserDefaults.standard.set(trimmedAddress, forKey: Self.lmStudioAddressKey)
         UserDefaults.standard.set(trimmedModel, forKey: Self.lmStudioModelKey)
         let config = Self.lmStudioConfiguration(address: trimmedAddress, model: trimmedModel)
         await perform { try await $0.configureLMStudio(config) }
         if let engine { missingSetup = engine.missingSetup }
+    }
+
+    /// Saves the ordered OpenRouter model list (one per line). Applies after relaunch.
+    func updateOpenRouterModels(_ text: String) {
+        openRouterModelsText = text
+        UserDefaults.standard.set(text, forKey: Self.openRouterModelsKey)
+    }
+
+    /// Saves the maximum number of X posts read per user request. Takes effect immediately.
+    func updateXPostsReadCap(_ cap: Int) {
+        let clamped = max(1, cap)
+        xPostsReadCap = clamped
+        UserDefaults.standard.set(clamped, forKey: Self.xPostsReadCapKey)
+    }
+
+    /// Saves the Google OAuth Client ID (public native-app identifier; not a secret).
+    func updateGmailClientID(_ id: String) {
+        gmailClientIDText = id
+        UserDefaults.standard.set(id, forKey: Self.gmailClientIDKey)
+    }
+
+    /// Saves the X OAuth 2.0 Client ID (public native-app identifier; not a secret).
+    func updateXClientID(_ id: String) {
+        xClientIDText = id
+        UserDefaults.standard.set(id, forKey: Self.xClientIDKey)
     }
 
     /// Saves the OpenRouter key to the Keychain (synced through iCloud Keychain), or removes it when empty.
@@ -248,6 +292,7 @@ final class AppModel {
             lastError = "Enter your X OAuth 2.0 client ID before connecting."
             return
         }
+        xClientIDText = trimmed
         UserDefaults.standard.set(trimmed, forKey: Self.xClientIDKey)
         let oauth = XOAuth(
             configuration: XOAuthConfiguration(clientID: trimmed, redirectURI: Self.xRedirectURI),
@@ -296,6 +341,7 @@ final class AppModel {
         isConnectingGmail = true
         defer { isConnectingGmail = false }
         do {
+            gmailClientIDText = trimmed
             UserDefaults.standard.set(trimmed, forKey: Self.gmailClientIDKey)
             let config = GmailOAuthConfiguration(clientID: trimmed)
             await gmailOAuth.updateConfiguration(config)
@@ -330,6 +376,21 @@ final class AppModel {
         } catch {
             lastError = "The audit log could not be read: \(error)"
             return []
+        }
+    }
+
+    /// Lists recent Gmail messages for the email summary comparison screen (read-only).
+    func listRecentEmails(maxResults: Int = 30) async throws -> [GmailMessageSummary] {
+        try await gmailClient.listRecentMessages(maxResults: maxResults)
+    }
+
+    /// Reads a single Gmail message by ID (read-only), recording any failure on `lastError`.
+    func readEmail(id: String) async -> GmailMessage? {
+        do {
+            return try await gmailClient.readMessage(id: id)
+        } catch {
+            lastError = error.localizedDescription
+            return nil
         }
     }
 

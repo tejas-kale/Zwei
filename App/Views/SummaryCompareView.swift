@@ -311,7 +311,7 @@ struct SummaryCompareView: View {
         emailLoadError = nil
         defer { isLoadingEmails = false }
         do {
-            emails = try await model.gmailClient.listRecentMessages(maxResults: 30)
+            emails = try await model.listRecentEmails(maxResults: 30)
         } catch {
             emailLoadError = error.localizedDescription
         }
@@ -327,12 +327,9 @@ struct SummaryCompareView: View {
         isLoadingMessage = true
         defer { isLoadingMessage = false }
 
-        do {
-            let full = try await model.gmailClient.readMessage(id: summary.id)
+        if let full = await model.readEmail(id: summary.id) {
             selectedEmail = full
             await runComparison(for: full)
-        } catch {
-            model.lastError = error.localizedDescription
         }
     }
 
