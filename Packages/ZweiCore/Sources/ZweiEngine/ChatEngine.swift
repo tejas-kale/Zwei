@@ -40,16 +40,34 @@ public actor ChatEngine {
         /// The model every reply asks. The router replaces this with a per-message choice.
         public var model: ModelID
         public var callTimeout: CallTimeout
+        /// OpenRouter, registered alongside ``providers`` when set. Its every request requires zero data retention.
+        public var openRouter: OpenRouter?
+        /// Where API keys live.
+        public var credentials: Credentials
+        /// Where every model call the engine makes is recorded.
+        public var auditLog: any AuditLog
+
+        /// Where the engine keeps provider API keys (the OpenRouter key).
+        public enum Credentials: Sendable {
+            /// Forgotten when the engine closes. For tests and previews.
+            case inMemory
+            /// The Keychain, synced through iCloud Keychain, under this service.
+            case keychain(service: String)
+        }
 
         public init(
             store: any ChatStore, workingState: WorkingState, providers: Providers, model: ModelID,
-            callTimeout: CallTimeout = .standard
+            callTimeout: CallTimeout = .standard, openRouter: OpenRouter? = nil, credentials: Credentials = .inMemory,
+            auditLog: any AuditLog = InMemoryAuditLog()
         ) {
             self.store = store
             self.workingState = workingState
             self.providers = providers
             self.model = model
             self.callTimeout = callTimeout
+            self.openRouter = openRouter
+            self.credentials = credentials
+            self.auditLog = auditLog
         }
     }
 
@@ -61,6 +79,9 @@ public actor ChatEngine {
 
     private let configuration: Configuration
     private let harness: Harness
+    private let models: Models
+    private let credentials: any CredentialStore
+    private let gate: ZeroRetentionGate
     private let lockedPath: String?
     private var chatsByID: [ChatID: StoredChat]
     private var replies: [ChatID: Reply] = [:]
@@ -82,7 +103,24 @@ public actor ChatEngine {
     public static func open(_ configuration: Configuration) async throws -> ChatEngine {
         let lockedPath = try WorkingStateLock.acquire(configuration.workingState)
         do {
-            let models = Models(builtinProviders: false, catalog: nil)
+            let credentials: any CredentialStore =
+                switch configuration.credentials {
+                case .inMemory: InMemoryCredentialStore()
+                case .keychain(let service): .keychain(service: service, synchronizable: true)
+                }
+            // A scripted OpenRouter is reached through its own network session, so it needs a runtime of its own.
+            let runtime =
+                configuration.openRouter?.fake.map {
+                    Runtime(configuration: .init(urlSessionConfiguration: $0.sessionConfiguration))
+                } ?? .shared
+            // No built-in providers: the kit's own OpenRouter provider cannot carry the zero-retention routing.
+            let models = Models(credentials: credentials, builtinProviders: false, catalog: nil, runtime: runtime)
+            var openRouter: CustomProvider?
+            if let settings = configuration.openRouter {
+                let key = try await credentials.credential(for: OpenRouter.providerID)?.apiKey
+                openRouter = settings.provider(apiKey: key)
+                try await models.register(openRouter!)
+            }
             switch configuration.providers {
             case .apple:
                 #if canImport(FoundationModels)
@@ -119,18 +157,35 @@ public actor ChatEngine {
                 }
                 chats[chat.summary.id] = chat
             }
-            return ChatEngine(configuration: configuration, harness: harness, chats: chats, lockedPath: lockedPath)
+            return ChatEngine(
+                configuration: configuration, harness: harness, models: models, credentials: credentials,
+                gate: ZeroRetentionGate(registered: openRouter), chats: chats, lockedPath: lockedPath)
         } catch {
             WorkingStateLock.release(lockedPath)
             throw error
         }
     }
 
-    private init(configuration: Configuration, harness: Harness, chats: [ChatID: StoredChat], lockedPath: String?) {
+    private init(
+        configuration: Configuration, harness: Harness, models: Models, credentials: any CredentialStore, gate: ZeroRetentionGate,
+        chats: [ChatID: StoredChat], lockedPath: String?
+    ) {
         self.configuration = configuration
         self.harness = harness
+        self.models = models
+        self.credentials = credentials
+        self.gate = gate
         chatsByID = chats
         self.lockedPath = lockedPath
+    }
+
+    /// Stores the OpenRouter API key in the engine's credential store (the synced Keychain in the app), or removes
+    /// it when `nil`. The key is never kept anywhere else.
+    public func setOpenRouterKey(_ key: String?) async throws {
+        try await credentials.setCredential(key.map(Credential.apiKey), for: OpenRouter.providerID)
+        guard let settings = configuration.openRouter else { return }
+        try await models.unregister(OpenRouter.providerID)
+        try await models.register(settings.provider(apiKey: key))
     }
 
     /// Stops every reply, closes the kit's working state and ends every event stream.
@@ -276,23 +331,46 @@ public actor ChatEngine {
         try await save(stored)
         if failed == nil { emit(.messageAdded(message)) } else { emit(.messageUpdated(message)) }
 
+        // The first call is submitted before this returns; the reply then streams, and settles, in the background.
+        let first = await call(configuration.model, with: prompt, in: chat, freshConversation: failed != nil, for: reply)
+        Task { await self.finish(chat, reply: reply, first: first) }
+    }
+
+    /// One model call for a reply: submitted, or refused or failed before anything was sent.
+    private enum Call {
+        case submitted(Submission, AgentEventStream)
+        case settled(Outcome)
+    }
+
+    /// Submits the reply's prompt to `model`, in the chat's working conversation or, with `freshConversation`, in a
+    /// fork without the last prompt (so it is never in the transcript twice).
+    private func call(
+        _ model: ModelID, with prompt: String, in chat: ChatID, freshConversation: Bool, for reply: Reply
+    ) async -> Call {
+        guard gate.permits(model) else { return .settled(.refused(.zeroRetentionRequired)) }
         do {
-            let conversation = try await workingConversation(for: chat, retrying: failed != nil)
+            let conversation = try await workingConversation(for: chat, model: model, retrying: freshConversation)
             reply.conversation.withLock { $0 = conversation }
             let events = try await harness.watchEvents(conversation.id)
-            let submission = try await conversation.submit(prompt, whenBusy: .reject)
-            let timeout = configuration.callTimeout
-            let harness = harness
-            let messageID = message.id
-            Task {
-                let outcome = await Self.drive(submission, events: events, harness: harness, timeout: timeout) { text in
-                    await self.showProgress(text, of: messageID, in: chat)
-                }
-                await self.settle(chat, reply: reply, outcome: outcome)
-            }
+            return .submitted(try await conversation.submit(prompt, whenBusy: .reject), events)
         } catch {
-            await settle(chat, reply: reply, outcome: .failed(String(describing: error)))
+            return .settled(.failed(String(describing: error)))
         }
+    }
+
+    /// Streams the reply's call until it settles, then settles the reply.
+    private func finish(_ chat: ChatID, reply: Reply, first: Call) async {
+        let outcome: Outcome
+        switch first {
+        case .settled(let settled):
+            outcome = settled
+        case .submitted(let submission, let events):
+            let messageID = reply.messageID
+            outcome = await Self.drive(submission, events: events, harness: harness, timeout: configuration.callTimeout) {
+                text in await self.showProgress(text, of: messageID, in: chat)
+            }
+        }
+        await settle(chat, reply: reply, outcome: outcome)
     }
 
     /// Shows the reply's text so far: a delta when it only grew, else the whole message.
@@ -333,6 +411,8 @@ public actor ChatEngine {
             message.status = .failed(.timedOut)
         case .failed(let detail):
             message.status = .failed(.providerError(detail))
+        case .refused(let failure):
+            message.status = .failed(failure)
         }
         stored.messages[index] = message
         stored.summary.updatedAt = max(stored.summary.updatedAt, Date())
@@ -347,6 +427,8 @@ public actor ChatEngine {
         case answered(text: String, author: ModelID?)
         case failed(String)
         case timedOut
+        /// Ended with a failure of Zwei's own, such as a call the zero-retention gate refused.
+        case refused(ReplyFailure)
     }
 
     /// Streams one submission's reply until it settles, or until the watchdog gives up on it.
@@ -463,9 +545,9 @@ public actor ChatEngine {
     /// Normally the chat's existing conversation. When retrying, or when the existing one is still busy with a call
     /// the watchdog abandoned, a fork holding the history up to, but not including, the last user message, so that
     /// prompt is never sent twice and a hung call cannot block the chat.
-    private func workingConversation(for chat: ChatID, retrying: Bool) async throws -> Conversation {
+    private func workingConversation(for chat: ChatID, model: ModelID, retrying: Bool) async throws -> Conversation {
         var stored = try stored(chat)
-        let agent = AgentChange(model: modelRef)
+        let agent = AgentChange(model: ModelRef(provider: ProviderID(model.provider), modelId: model.model))
         let conversation: Conversation
         if let existing = try await Self.conversation(stored.workingState, in: harness) {
             let view = try await existing.view()
@@ -497,10 +579,6 @@ public actor ChatEngine {
     private static func conversation(_ workingState: String?, in harness: Harness) async throws -> Conversation? {
         guard let workingState, let raw = Int(workingState) else { return nil }
         return try await harness.conversation(ConversationID(raw))
-    }
-
-    private var modelRef: ModelRef {
-        ModelRef(provider: ProviderID(configuration.model.provider), modelId: configuration.model.model)
     }
 
     // MARK: Helpers

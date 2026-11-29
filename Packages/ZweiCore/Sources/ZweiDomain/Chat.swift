@@ -46,11 +46,19 @@ public struct ModelID: Hashable, Codable, Sendable, CustomStringConvertible {
     /// Apple's Private Cloud Compute, through the kit's Foundation Models provider.
     public static let applePrivateCloudCompute = ModelID(provider: "apple", model: "private-cloud-compute")
 
+    /// The provider id of OpenRouter as Zwei registers it. Every model under it requires zero data retention.
+    public static let openRouterProvider = "openrouter-zdr"
+
+    /// An OpenRouter model, by its OpenRouter id (for example `anthropic/claude-sonnet-4.5`), always under zero data
+    /// retention.
+    public static func openRouter(_ model: String) -> ModelID { ModelID(provider: openRouterProvider, model: model) }
+
     /// A short label for the UI, such as "On-device · Apple".
     public var displayName: String {
         switch (provider, model) {
         case ("apple", "on-device"): "On-device · Apple"
         case ("apple", "private-cloud-compute"): "Private Cloud Compute · Apple"
+        case (Self.openRouterProvider, _): "\(model) · OpenRouter"
         default: "\(model) · \(provider)"
         }
     }
@@ -84,6 +92,11 @@ public enum ReplyFailure: Hashable, Codable, Sendable {
     case providerError(String)
     /// The app stopped while the reply was being written.
     case interrupted
+    /// The call would have gone to OpenRouter without requiring zero data retention, so it was never sent.
+    case zeroRetentionRequired
+    /// OpenRouter refused the call for a spending limit (no credits left, or a key's budget reached). Not retried
+    /// automatically; the text is OpenRouter's message.
+    case spendingLimit(String)
 }
 
 public enum MessageStatus: Hashable, Codable, Sendable {
