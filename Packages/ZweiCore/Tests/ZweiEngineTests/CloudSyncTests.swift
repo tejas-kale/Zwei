@@ -42,6 +42,46 @@ import ZweiEngine
                 == ["My bike is blue", "Noted: blue.", "What colour is my bike?"])
     }
 
+    @Test func anOpenMacPicksUpNewChatsRenamesAndDeletesWhenItRefreshes() async throws {
+        let phone = try await device(replies: .text("Noted: blue."))
+        let mac = try await device()
+
+        let chat = try await phone.engine.newChat()
+        try await phone.engine.send("My bike is blue", label: .p1, in: chat.id)
+        let reply = try await phone.settledReply(in: chat.id)
+        try await mac.engine.refresh()
+        #expect(await mac.engine.chats().map(\.title) == ["My bike is blue"])
+        // A view folding the Mac's events shows the phone's messages.
+        try await mac.waitFor(.chatListChanged(await mac.engine.chats()))
+        #expect(mac.textAsShown(of: reply.id).last == "Noted: blue.")
+
+        try await phone.engine.rename(chat.id, to: "Bike")
+        try await mac.engine.refresh()
+        #expect(await mac.engine.chats().map(\.title) == ["Bike"])
+
+        try await phone.engine.delete(chat.id)
+        try await mac.engine.refresh()
+        #expect(await mac.engine.chats().isEmpty)
+        try await mac.waitFor(.chatDeleted(chat.id))
+        #expect(await cloud.current.isEmpty)
+    }
+
+    @Test func aRenameOrDeleteOnTheMacReachesThePhone() async throws {
+        let phone = try await device(replies: .text("Noted."))
+        let first = try await phone.engine.newChat()
+        try await phone.engine.send("Trip to Pune", label: .p1, in: first.id)
+        _ = try await phone.settledReply(in: first.id)
+        let second = try await phone.engine.newChat(title: "Recipes")
+
+        let mac = try await device()
+        try await mac.engine.rename(first.id, to: "Pune")
+        try await mac.engine.delete(second.id)
+        try await phone.engine.refresh()
+
+        #expect(await phone.engine.chats().map(\.title) == ["Pune"])
+        await #expect(throws: ChatEngineError.chatNotFound(second.id)) { try await phone.engine.messages(in: second.id) }
+    }
+
     // MARK: Helpers
 
     /// A device: its own engine, local store and in-memory working state, syncing through the shared cloud.

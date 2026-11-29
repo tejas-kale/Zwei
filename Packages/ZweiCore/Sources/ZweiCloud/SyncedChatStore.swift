@@ -120,7 +120,7 @@ public actor SyncedChatStore: ChatStore {
             }
             let historyChanged = Self.merge(orphans.removeValue(forKey: id) ?? [], removing: deletedMessages, into: &chat)
             if historyChanged { chat.workingState = nil }
-            if chat != before { try await local.save(chat) }
+            if chats[id] == nil || chat != before { try await local.save(chat) }
         }
         token = changes.token
     }
