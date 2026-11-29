@@ -25,6 +25,7 @@ struct ChatListView: View {
                     Text("New chat")
                         .font(.callout.weight(.medium))
                         .foregroundStyle(.primary)
+                        .lineLimit(1)
                     Spacer()
                 }
                 .padding(.horizontal, 10)

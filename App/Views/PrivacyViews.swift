@@ -14,15 +14,18 @@ struct SetupIndicator: View {
             Text("Setup")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.primary)
+                .lineLimit(1)
             if gapCount > 0 {
                 Text("\(gapCount)")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(ZweiTheme.p2)
+                    .lineLimit(1)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(ZweiTheme.p2.opacity(0.15), in: .capsule)
             }
         }
+        .fixedSize()
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
         .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -50,7 +53,9 @@ struct MacReachabilityBadge: View {
             Text(label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
+        .fixedSize()
         .accessibilityElement(children: .combine)
         .accessibilityLabel(label)
     }

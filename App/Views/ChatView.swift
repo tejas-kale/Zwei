@@ -332,10 +332,7 @@ struct MessageRow: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                Text(message.text.isEmpty && message.status == .streaming ? "…" : message.text)
-                    .font(.system(.body, design: .serif))
-                    .lineSpacing(5)
-                    .textSelection(.enabled)
+                MarkdownText(text: message.text.isEmpty && message.status == .streaming ? "…" : message.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 if !message.citations.isEmpty {
@@ -398,6 +395,138 @@ struct MessageRow: View {
         case .failed(let failure): failure.message
         case .streaming, .complete: ""
         }
+    }
+}
+
+/// Renders assistant Markdown: fenced code blocks, headings, and inline emphasis/code/links with preserved newlines.
+private struct MarkdownText: View {
+    let text: String
+
+    private enum Block: Hashable {
+        case text(String)
+        case heading(level: Int, text: String)
+        case code(language: String?, content: String)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .text(let content):
+                    inlineText(content)
+                        .font(.system(.body, design: .serif))
+                        .lineSpacing(5)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case .heading(let level, let content):
+                    inlineText(content)
+                        .font(headingFont(for: level))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                case .code(let language, let content):
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let language, !language.isEmpty {
+                            Text(language)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.top, 8)
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Text(content)
+                                .font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(12)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(ZweiTheme.border, lineWidth: 1))
+                }
+            }
+        }
+    }
+
+    private func inlineText(_ raw: String) -> Text {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        if let parsed = try? AttributedString(markdown: raw, options: options) {
+            return Text(parsed)
+        }
+        return Text(raw)
+    }
+
+    private func headingFont(for level: Int) -> Font {
+        switch level {
+        case 1: .system(.title2, design: .serif, weight: .semibold)
+        case 2: .system(.title3, design: .serif, weight: .semibold)
+        default: .system(.headline, design: .serif, weight: .semibold)
+        }
+    }
+
+    private var blocks: [Block] {
+        var result: [Block] = []
+        var textLines: [String] = []
+        var inCode = false
+        var codeLanguage: String?
+        var codeLines: [String] = []
+
+        func flushText() {
+            while textLines.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { textLines.removeFirst() }
+            while textLines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { textLines.removeLast() }
+            guard !textLines.isEmpty else { return }
+            result.append(.text(textLines.joined(separator: "\n")))
+            textLines.removeAll()
+        }
+
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                if inCode {
+                    result.append(.code(language: codeLanguage, content: codeLines.joined(separator: "\n")))
+                    inCode = false
+                    codeLanguage = nil
+                    codeLines.removeAll()
+                } else {
+                    flushText()
+                    inCode = true
+                    let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                    codeLanguage = lang.isEmpty ? nil : lang
+                }
+                continue
+            }
+
+            if inCode {
+                codeLines.append(line)
+                continue
+            }
+
+            if let heading = parseHeading(trimmed) {
+                flushText()
+                result.append(.heading(level: heading.level, text: heading.text))
+            } else {
+                textLines.append(line)
+            }
+        }
+
+        if inCode {
+            result.append(.code(language: codeLanguage, content: codeLines.joined(separator: "\n")))
+        } else {
+            flushText()
+        }
+
+        return result.isEmpty ? [.text(text)] : result
+    }
+
+    private func parseHeading(_ trimmed: String) -> (level: Int, text: String)? {
+        let hashes = trimmed.prefix { $0 == "#" }
+        guard (1...4).contains(hashes.count) else { return nil }
+        let rest = trimmed.dropFirst(hashes.count)
+        guard rest.first == " " else { return nil }
+        return (hashes.count, String(rest.dropFirst()))
     }
 }
 

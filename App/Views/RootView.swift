@@ -9,6 +9,7 @@ struct RootView: View {
         @Bindable var model = model
         NavigationSplitView {
             ChatListView(selection: $selection)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)
         } detail: {
             if let selection, model.chats.contains(where: { $0.id == selection }) {
                 ChatView(chat: selection)
