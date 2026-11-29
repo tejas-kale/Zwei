@@ -56,6 +56,9 @@ public actor ChatEngine {
     /// The title a chat gets until its first message names it.
     public static let untitled = "New chat"
 
+    /// Licence notices of the agent runtime's bundled code, which the app must show (an acknowledgements screen).
+    public static var thirdPartyNotices: String { PiDurable.thirdPartyNotices }
+
     private let configuration: Configuration
     private let harness: Harness
     private let lockedPath: String?
