@@ -82,6 +82,74 @@ import ZweiEngine
         await #expect(throws: ChatEngineError.chatNotFound(second.id)) { try await phone.engine.messages(in: second.id) }
     }
 
+    @Test func contentIsWrittenOnlyToEncryptedFields() async throws {
+        let phone = try await device(
+            replies: .text("I will keep sk-or-v1-0123456789abcdef safe."),
+            .failure("Rate limit reached: could not answer about sk-or-v1-0123456789abcdef"))
+        let chat = try await phone.engine.newChat()
+        try await phone.engine.send("My OpenRouter key is sk-or-v1-0123456789abcdef", label: .p2, in: chat.id)
+        _ = try await phone.settledReply(number: 1, in: chat.id)
+        try await phone.engine.send("Did you keep it?", label: .p2, in: chat.id)
+        _ = try await phone.settledReply(number: 2, in: chat.id)
+        try await phone.engine.rename(chat.id, to: "Keys: sk-or-v1-0123456789abcdef")
+
+        let writes = await cloud.writes
+        #expect(!writes.isEmpty)
+        // Content: the titles, message texts and the failure detail all went to encrypted fields...
+        let encrypted = Set(writes.flatMap { $0.encrypted.values.compactMap(\.string) })
+        #expect(encrypted.isSuperset(of: [
+            "New chat", "My OpenRouter key is sk-or-v1-0123456789abcdef", "Keys: sk-or-v1-0123456789abcdef",
+            "I will keep sk-or-v1-0123456789abcdef safe.", "Did you keep it?",
+            "Rate limit reached: could not answer about sk-or-v1-0123456789abcdef",
+        ]))
+        // ...and no plain field holds any of it.
+        let plainText = writes.flatMap { $0.plain.values.compactMap(\.string) }
+        #expect(!plainText.contains { $0.contains("sk-or") || $0.contains("keep") || $0.contains("Keys") })
+        // Each record type carries exactly these fields: metadata plain, content encrypted, and nothing else (no
+        // working state, no tokens).
+        let chats = writes.filter { $0.id.type == "Chat" }
+        #expect(Set(chats.flatMap(\.plain.keys)) == [.createdAt, .updatedAt])
+        #expect(Set(chats.flatMap(\.encrypted.keys)) == [.title])
+        let messages = writes.filter { $0.id.type == "Message" }
+        #expect(
+            Set(messages.flatMap(\.plain.keys)) == [.chatID, .createdAt, .role, .label, .authorProvider, .authorModel, .status])
+        #expect(Set(messages.flatMap(\.encrypted.keys)) == [.text, .failureDetail])
+        #expect(Set(writes.map(\.id.type)) == ["Chat", "Message"])
+    }
+
+    @Test func labelsModelsAndOutcomesSyncAsPlainMetadata() async throws {
+        let phone = try await device(replies: .text("Hello."), .failure("The model refused: no"))
+        let chat = try await phone.engine.newChat()
+        try await phone.engine.send("Hi", label: .p2, in: chat.id)
+        _ = try await phone.settledReply(number: 1, in: chat.id)
+        try await phone.engine.send("Again", label: .p1, in: chat.id)
+        _ = try await phone.settledReply(number: 2, in: chat.id)
+
+        let messages = await cloud.current.filter { $0.id.type == "Message" }
+            .sorted { ($0[plain: .createdAt]?.date ?? .distantPast) < ($1[plain: .createdAt]?.date ?? .distantPast) }
+        #expect(messages.map { $0[plain: .label]?.string } == ["P2", nil, "P1", nil])
+        #expect(messages.map { $0[plain: .authorModel]?.string } == [nil, "on-device", nil, "on-device"])
+        #expect(messages.map { $0[plain: .status]?.string } == ["complete", "complete", "complete", "failed.providerError"])
+
+        let mac = try await device()
+        #expect(try await mac.engine.messages(in: chat.id).last?.status == .failed(.providerError("The model refused: no")))
+    }
+
+    @Test func aReplyBeingWrittenSyncsOnlyOnceItSettles() async throws {
+        let slow = ScriptedProvider(id: "apple", models: ["on-device"], tokensPerSecond: 20)
+        let phone = try await device(slow, replies: [.text("A long and slowly streamed reply that takes a while.")])
+        let chat = try await phone.engine.newChat()
+        try await phone.engine.send("Tell me something", label: .p1, in: chat.id)
+        try await phone.waitForStreaming(in: chat.id)
+
+        let early = try await device()
+        #expect(try await early.engine.messages(in: chat.id).map(\.role) == [.user])
+
+        let reply = try await phone.settledReply(in: chat.id)
+        try await early.engine.refresh()
+        #expect(try await early.engine.messages(in: chat.id).last == reply)
+    }
+
     // MARK: Helpers
 
     /// A device: its own engine, local store and in-memory working state, syncing through the shared cloud.
