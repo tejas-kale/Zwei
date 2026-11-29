@@ -118,32 +118,34 @@ final class ScriptedLMStudioProtocol: URLProtocol, @unchecked Sendable {
             return
         }
 
+        struct Box: @unchecked Sendable { let owner: ScriptedLMStudioProtocol }
+        let box = Box(owner: self)
+
         if request.httpMethod?.uppercased() == "GET", url.path.hasSuffix("/models") {
             let behaviour = fake?.recordProbe() ?? .unreachable
-            let client = client
             let loading = Task {
                 switch behaviour {
                 case .reachable:
                     let http = HTTPURLResponse(
                         url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                         headerFields: ["content-type": "application/json"])!
-                    client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-                    client?.urlProtocol(self, didLoad: Data("{\"data\":[]}".utf8))
-                    client?.urlProtocolDidFinishLoading(self)
+                    box.owner.client?.urlProtocol(box.owner, didReceive: http, cacheStoragePolicy: .notAllowed)
+                    box.owner.client?.urlProtocol(box.owner, didLoad: Data("{\"data\":[]}".utf8))
+                    box.owner.client?.urlProtocolDidFinishLoading(box.owner)
                 case .unreachable:
                     let http = HTTPURLResponse(
                         url: url, statusCode: 503, httpVersion: "HTTP/1.1",
                         headerFields: ["content-type": "application/json"])!
-                    client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-                    client?.urlProtocolDidFinishLoading(self)
+                    box.owner.client?.urlProtocol(box.owner, didReceive: http, cacheStoragePolicy: .notAllowed)
+                    box.owner.client?.urlProtocolDidFinishLoading(box.owner)
                 case .stall(let duration):
                     try? await Task.sleep(for: duration)
                     guard !Task.isCancelled else { return }
                     let http = HTTPURLResponse(
                         url: url, statusCode: 503, httpVersion: "HTTP/1.1",
                         headerFields: ["content-type": "application/json"])!
-                    client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-                    client?.urlProtocolDidFinishLoading(self)
+                    box.owner.client?.urlProtocol(box.owner, didReceive: http, cacheStoragePolicy: .notAllowed)
+                    box.owner.client?.urlProtocolDidFinishLoading(box.owner)
                 }
             }
             loadingTask.withLock { $0 = loading }
@@ -163,26 +165,25 @@ final class ScriptedLMStudioProtocol: URLProtocol, @unchecked Sendable {
                 return ScriptedRequest.Turn(role: role, text: Self.text(of: message))
             })
         let reply = fake?.answer(recorded)
-        let client = client
         let loading = Task {
             if case .stall(let duration)? = reply {
                 try? await Task.sleep(for: duration)
                 guard !Task.isCancelled else { return }
                 let (status, chunks) = Self.error(504, "LM Studio timed out")
-                Self.send(status: status, chunks: chunks, url: url, protocol: self, client: client)
+                Self.send(status: status, chunks: chunks, url: url, protocol: box.owner, client: box.owner.client)
                 return
             }
             let (status, chunks) = Self.response(to: reply, model: recorded.model)
             let contentType = status == 200 ? "text/event-stream" : "application/json"
             let http = HTTPURLResponse(
                 url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["content-type": contentType])!
-            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            box.owner.client?.urlProtocol(box.owner, didReceive: http, cacheStoragePolicy: .notAllowed)
             for chunk in chunks {
                 try? await Task.sleep(for: .milliseconds(5))
                 guard !Task.isCancelled else { return }
-                client?.urlProtocol(self, didLoad: Data(chunk.utf8))
+                box.owner.client?.urlProtocol(box.owner, didLoad: Data(chunk.utf8))
             }
-            client?.urlProtocolDidFinishLoading(self)
+            box.owner.client?.urlProtocolDidFinishLoading(box.owner)
         }
         loadingTask.withLock { $0 = loading }
     }

@@ -124,13 +124,14 @@ final class ScriptedOpenRouterProtocol: URLProtocol, @unchecked Sendable {
         let http = HTTPURLResponse(
             url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["content-type": contentType])!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-        let client = client
+        struct Box: @unchecked Sendable { let owner: ScriptedOpenRouterProtocol }
+        let box = Box(owner: self)
         Task {
             for chunk in chunks {
                 try? await Task.sleep(for: .milliseconds(5))
-                client?.urlProtocol(self, didLoad: Data(chunk.utf8))
+                box.owner.client?.urlProtocol(box.owner, didLoad: Data(chunk.utf8))
             }
-            client?.urlProtocolDidFinishLoading(self)
+            box.owner.client?.urlProtocolDidFinishLoading(box.owner)
         }
     }
 
