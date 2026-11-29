@@ -48,6 +48,10 @@ public actor ChatEngine {
         public var openRouter: OpenRouter?
         /// LM Studio on the owner's Mac, used for P2 chats after on-device when reachable.
         public var lmStudio: LMStudio?
+        /// In-process local LLM runner (e.g. MLX Gemma 4 E2B/E4B).
+        public var localRunner: (any LocalModelRunner)?
+        /// The currently downloaded and ready on-device Gemma 4 model, if any.
+        public var localGemmaModel: ModelID?
         /// Where API keys live.
         public var credentials: Credentials
         /// Where every model call the engine makes is recorded.
@@ -84,7 +88,8 @@ public actor ChatEngine {
         public init(
             store: any ChatStore, workingState: WorkingState, providers: Providers, routing: Routing,
             callTimeout: CallTimeout = .standard, labelling: Labelling = .none, openRouter: OpenRouter? = nil,
-            lmStudio: LMStudio? = nil, credentials: Credentials = .inMemory,
+            lmStudio: LMStudio? = nil, localRunner: (any LocalModelRunner)? = nil, localGemmaModel: ModelID? = nil,
+            credentials: Credentials = .inMemory,
             auditLog: any AuditLog = InMemoryAuditLog(), tools: [ChatTool] = [],
             connections: ConnectionStatus = ConnectionStatus()
         ) {
@@ -96,6 +101,8 @@ public actor ChatEngine {
             self.labelling = labelling
             self.openRouter = openRouter
             self.lmStudio = lmStudio
+            self.localRunner = localRunner
+            self.localGemmaModel = localGemmaModel
             self.credentials = credentials
             self.auditLog = auditLog
             self.tools = tools
@@ -130,6 +137,7 @@ public actor ChatEngine {
     private let lockedPath: String?
     private var openRouter: OpenRouter?
     private var lmStudio: LMStudio?
+    private var localGemmaModel: ModelID?
     private let hasLMStudio: Mutex<Bool>
     private let hasOpenRouterKey: Mutex<Bool>
     private let connectionStatus: Mutex<ConnectionStatus>
@@ -264,6 +272,7 @@ public actor ChatEngine {
         self.callGuard = callGuard
         openRouter = configuration.openRouter
         lmStudio = configuration.lmStudio
+        localGemmaModel = configuration.localGemmaModel
         hasLMStudio = Mutex(configuration.lmStudio != nil)
         self.hasOpenRouterKey = Mutex(hasOpenRouterKey)
         connectionStatus = Mutex(configuration.connections)
@@ -283,6 +292,11 @@ public actor ChatEngine {
         callGuard.setOnToolCalled { [weak self] chat, name, tier in
             await self?.emitToolCalled(chat: chat, name: name, tier: tier)
         }
+    }
+
+    /// Updates which on-device Gemma 4 model is downloaded and ready for routing.
+    public func updateLocalGemmaModel(_ model: ModelID?) {
+        localGemmaModel = model
     }
 
     /// Stores the OpenRouter API key in the engine's credential store (the synced Keychain in the app), or removes
@@ -681,6 +695,7 @@ public actor ChatEngine {
                     tier: tier(of: chat), failures: failures, action: action,
                     availability: Router.Availability(
                         privateCloudCompute: access == .entitled,
+                        localGemmaModel: configuration.localRunner != nil ? localGemmaModel : nil,
                         macModel: macModel,
                         openRouterModels: openRouterModels),
                     approved: approved,
@@ -778,8 +793,12 @@ public actor ChatEngine {
     /// One model call for a reply: submitted, or refused or failed before anything was sent.
     private enum Call {
         case submitted(Submission, AgentEventStream)
+        case local(AsyncThrowingStream<LocalStreamEvent, any Error>)
         case settled(Outcome)
     }
+
+    private static let localSystemPrompt =
+        "You are Zwei, a helpful, concise private assistant running directly on the user's device."
 
     /// Submits the reply's prompt to `model`, in the chat's working conversation or, with `freshConversation`, in a
     /// fork without the last prompt (so it is never in the transcript twice). `approved` says the user approved
@@ -792,6 +811,22 @@ public actor ChatEngine {
         // The router never sends P2 to OpenRouter unapproved; this holds even if it did.
         guard CallGuard.permits(model, tier: tier(of: chat), approved: approved) else {
             return .settled(.refused(.approvalDenied))
+        }
+        if model.provider == ModelID.localProvider {
+            guard let runner = configuration.localRunner else {
+                return .settled(.failed("Local Gemma model runner is not configured."))
+            }
+            let storedMessages = chatsByID[chat]?.messages ?? []
+            var turns: [LocalChatTurn] = []
+            for message in storedMessages where message.id != reply.messageID && message.status != .streaming {
+                if !message.text.isEmpty {
+                    turns.append(LocalChatTurn(role: message.role, text: message.text))
+                }
+            }
+            if turns.last?.role != .user || turns.last?.text != prompt.text {
+                turns.append(LocalChatTurn(role: .user, text: prompt.text))
+            }
+            return .local(runner.stream(model: model, systemPrompt: Self.localSystemPrompt, messages: turns))
         }
         do {
             let conversation = try await workingConversation(for: chat, model: model, retrying: freshConversation)
@@ -833,6 +868,9 @@ public actor ChatEngine {
                 outcome = await Self.drive(
                     submission, events: events, harness: harness, timeout: timeout
                 ) { text in await self.showProgress(text, of: messageID, in: chat) }
+            case .local(let stream):
+                let messageID = reply.messageID
+                outcome = await driveLocal(stream, model: model, messageID: messageID, in: chat, reply: reply)
             }
             if let conversation = reply.conversation.withLock({ $0 }), callGuard.takeCutOff(conversation.id) {
                 // A tool result made the chat too private for this model: route again at the new tier.
@@ -879,6 +917,49 @@ public actor ChatEngine {
             }
             await settle(chat, reply: reply, outcome: outcome)
             return
+        }
+    }
+
+    private func driveLocal(
+        _ stream: AsyncThrowingStream<LocalStreamEvent, any Error>,
+        model: ModelID,
+        messageID: MessageID,
+        in chat: ChatID,
+        reply: Reply
+    ) async -> Outcome {
+        var accumulated = ""
+        var tokensIn = 0
+        var tokensOut = 0
+        let callTier = tier(of: chat)
+        do {
+            for try await event in stream {
+                if reply.stopRequested.withLock({ $0 }) {
+                    try? await configuration.auditLog.append(
+                        AuditRecord(
+                            time: Date(), tier: callTier, kind: .chat, model: model, zeroRetention: true,
+                            tokensIn: tokensIn, tokensOut: tokensOut, succeeded: false))
+                    return .failed("Stopped")
+                }
+                switch event {
+                case .delta(let chunk):
+                    accumulated += chunk
+                    showProgress(accumulated, of: messageID, in: chat)
+                case .completed(let input, let output):
+                    tokensIn = input
+                    tokensOut = output
+                }
+            }
+            try? await configuration.auditLog.append(
+                AuditRecord(
+                    time: Date(), tier: callTier, kind: .chat, model: model, zeroRetention: true,
+                    tokensIn: tokensIn, tokensOut: tokensOut, succeeded: true))
+            return .answered(text: accumulated, author: model)
+        } catch {
+            try? await configuration.auditLog.append(
+                AuditRecord(
+                    time: Date(), tier: callTier, kind: .chat, model: model, zeroRetention: true,
+                    tokensIn: tokensIn, tokensOut: tokensOut, succeeded: false))
+            return .failed(error.localizedDescription)
         }
     }
 

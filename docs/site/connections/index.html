@@ -73,7 +73,7 @@
     </ol>
 
     <div class="callout">
-      <strong>Notifications:</strong> GitHub’s notifications endpoint does not yet support fine-grained tokens. If you also want Zwei to read your GitHub notifications, create a <a href="https://github.com/settings/tokens/new">Classic Personal Access Token</a> (<code>ghp_…</code>) with the <code>notifications</code> scope (plus <code>repo</code> for private repositories or <code>public_repo</code> for public ones).
+      <strong>Token permissions &amp; notifications:</strong> GitHub’s notifications endpoint does not yet support fine-grained tokens, and some GitHub scopes (such as Classic <code>repo</code> for private repositories, or certain fine-grained permissions) grant read/write access on GitHub’s side. Zwei itself only ever makes read-only API calls. To include notifications, create a <a href="https://github.com/settings/tokens/new">Classic Personal Access Token</a> (<code>ghp_…</code>) with the <code>notifications</code> scope (plus <code>repo</code> for private repositories or <code>public_repo</code> for public ones).
     </div>
 
     <h2>Disconnecting</h2>

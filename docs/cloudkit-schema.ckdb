@@ -1,0 +1,60 @@
+DEFINE SCHEMA
+
+    RECORD TYPE AuditRecord (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        inputTokens     INT64,
+        kind            STRING,
+        modelName       STRING,
+        modelProvider   STRING,
+        outputTokens    INT64,
+        succeeded       INT64,
+        tier            STRING,
+        timestamp       TIMESTAMP,
+        zeroRetention   INT64,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE Chat (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        createdAt       TIMESTAMP,
+        tier            STRING,
+        title           ENCRYPTED STRING,
+        updatedAt       TIMESTAMP,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE Message (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        authorModel     STRING,
+        authorProvider  STRING,
+        chatID          STRING,
+        createdAt       TIMESTAMP,
+        failureDetail   ENCRYPTED STRING,
+        label           STRING,
+        role            STRING,
+        status          STRING,
+        text            ENCRYPTED STRING,
+        toolResults     ENCRYPTED STRING,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );

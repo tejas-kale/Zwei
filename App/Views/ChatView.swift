@@ -43,6 +43,10 @@ struct ChatView: View {
                                 )
                                 .id(message.id)
                             }
+                            if model.isPreparingReply(in: chat) {
+                                RespondingIndicator()
+                                    .id("preparing-reply")
+                            }
                         }
                     }
                     .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
@@ -54,6 +58,13 @@ struct ChatView: View {
                 #if os(iOS)
                     .onTapGesture { isComposerFocused = false }
                 #endif
+                .onChange(of: messages.count) {
+                    if model.isPreparingReply(in: chat) {
+                        proxy.scrollTo("preparing-reply", anchor: .bottom)
+                    } else if let last = messages.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
                 .onChange(of: messages.last?.text) {
                     if let last = messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
@@ -240,6 +251,8 @@ struct ModelPickerMenu: View {
         switch id {
         case .appleOnDevice: "On-Device"
         case .applePrivateCloudCompute: "Apple PCC"
+        case .gemma4E2B: "Gemma 4 E2B"
+        case .gemma4E4B: "Gemma 4 E4B"
         default:
             if id.provider == ModelID.lmStudioProvider {
                 "\(id.model) · Mac"
@@ -360,33 +373,32 @@ struct MessageRow: View {
                     PromptDetailsPopover(message: message, reply: pairedReply, chatTier: chatTier)
                 }
 
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(message.text)
-                        .font(Self.messageFont)
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(
-                            ZweiTheme.userBubble,
-                            in: UnevenRoundedRectangle(
-                                topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 4,
-                                topTrailingRadius: 16, style: .continuous))
-                    if let label = message.label {
-                        Text(label.name)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .padding(.trailing, 4)
-                    }
-                }
+                Text(message.text)
+                    .font(Self.messageFont)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        ZweiTheme.userBubble,
+                        in: UnevenRoundedRectangle(
+                            topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 4,
+                            topTrailingRadius: 16, style: .continuous))
             }
             #if os(macOS)
                 .onHover { isHoveringUserPrompt = $0 }
             #endif
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                MarkdownText(text: message.text.isEmpty && message.status == .streaming ? "…" : message.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if message.text.isEmpty && message.status == .streaming {
+                    RespondingIndicator()
+                } else {
+                    MarkdownText(text: message.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if message.status == .streaming {
+                        StreamingPulse()
+                    }
+                }
 
                 if !message.citations.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -503,6 +515,8 @@ private struct PromptDetailsPopover: View {
             return "On-device (Apple)"
         case .applePrivateCloudCompute:
             return "Apple Private Cloud Compute"
+        case .gemma4E2B, .gemma4E4B:
+            return "On-device (MLX · Gemma 4)"
         default:
             if author.provider == ModelID.lmStudioProvider {
                 return "Your Mac (LM Studio)"
@@ -663,6 +677,52 @@ private struct MarkdownText: View {
         let rest = trimmed.dropFirst(hashes.count)
         guard rest.first == " " else { return nil }
         return (hashes.count, String(rest.dropFirst()))
+    }
+}
+
+/// Smooth wave of three pulsing dots shown while waiting for the first token.
+private struct RespondingIndicator: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 6) {
+                ForEach(0..<3, id: \.self) { index in
+                    let phase = sin(time * 4.2 - Double(index) * 0.75)
+                    let scale = 0.72 + 0.36 * (phase + 1) / 2
+                    let opacity = 0.3 + 0.7 * (phase + 1) / 2
+                    Circle()
+                        .fill(ZweiTheme.accent)
+                        .frame(width: 7, height: 7)
+                        .scaleEffect(scale)
+                        .opacity(opacity)
+                        .offset(y: -2.5 * (phase + 1) / 2)
+                }
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 2)
+        }
+        .accessibilityLabel("Responding")
+    }
+}
+
+/// Subtle breathing dot shown below streaming assistant text while tokens are arriving.
+private struct StreamingPulse: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            let pulse = (sin(time * 4.5) + 1) / 2
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(ZweiTheme.accent)
+                    .frame(width: 6, height: 6)
+                    .scaleEffect(0.75 + 0.35 * pulse)
+                    .opacity(0.35 + 0.65 * pulse)
+                Text("Responding…")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 2)
+        }
     }
 }
 

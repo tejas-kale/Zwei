@@ -59,11 +59,31 @@ public struct ModelID: Hashable, Codable, Sendable, CustomStringConvertible {
     /// A model served by LM Studio on the owner's Mac (locally on macOS, or over Tailscale from iOS).
     public static func lmStudio(_ model: String) -> ModelID { ModelID(provider: lmStudioProvider, model: model) }
 
+    /// The provider id of on-device MLX models running directly inside Zwei.
+    public static let localProvider = "local"
+
+    /// Gemma 4 E2B (4-bit MLX) running on-device on iOS.
+    public static let gemma4E2B = ModelID(provider: localProvider, model: "gemma-4-e2b")
+
+    /// Gemma 4 E4B (4-bit MLX) running on-device on macOS.
+    public static let gemma4E4B = ModelID(provider: localProvider, model: "gemma-4-e4b")
+
+    /// The default on-device Gemma 4 model for the current platform (E2B on iOS, E4B on macOS).
+    public static var platformLocalGemma: ModelID {
+        #if os(iOS)
+            .gemma4E2B
+        #else
+            .gemma4E4B
+        #endif
+    }
+
     /// A short label for the UI, such as "On-device · Apple".
     public var displayName: String {
         switch (provider, model) {
         case ("apple", "on-device"): "On-device · Apple"
         case ("apple", "private-cloud-compute"): "Private Cloud Compute · Apple"
+        case (Self.localProvider, "gemma-4-e2b"): "Gemma 4 E2B · On-device"
+        case (Self.localProvider, "gemma-4-e4b"): "Gemma 4 E4B · On-device"
         case (Self.lmStudioProvider, _): "\(model) · Mac"
         case (Self.openRouterProvider, _): "\(model) · OpenRouter"
         default: "\(model) · \(provider)"

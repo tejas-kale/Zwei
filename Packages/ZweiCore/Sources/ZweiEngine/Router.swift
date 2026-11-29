@@ -56,13 +56,19 @@ public enum Router {
     public struct Availability: Sendable, Hashable {
         /// Whether the app holds Apple's Private Cloud Compute entitlement.
         public var privateCloudCompute: Bool
+        /// The downloaded on-device Gemma 4 model (E2B on iOS, E4B on macOS), when ready locally; `nil` otherwise.
+        public var localGemmaModel: ModelID?
         /// The Mac's LM Studio model id, when LM Studio is configured and reachable; `nil` otherwise.
         public var macModel: String?
         /// OpenRouter's models, most preferred first (empty without OpenRouter). All run under zero retention.
         public var openRouterModels: [String]
 
-        public init(privateCloudCompute: Bool, macModel: String? = nil, openRouterModels: [String]) {
+        public init(
+            privateCloudCompute: Bool, localGemmaModel: ModelID? = nil, macModel: String? = nil,
+            openRouterModels: [String]
+        ) {
             self.privateCloudCompute = privateCloudCompute
+            self.localGemmaModel = localGemmaModel
             self.macModel = macModel
             self.openRouterModels = openRouterModels
         }
@@ -117,7 +123,8 @@ public enum Router {
         guard request.action == .send else { return .stop }
         let availability = request.availability
         var order =
-            [ModelID.appleOnDevice]
+            (availability.localGemmaModel.map { [$0] } ?? [])
+            + [ModelID.appleOnDevice]
             + (availability.macModel.map { [ModelID.lmStudio($0)] } ?? [])
             + (availability.privateCloudCompute ? [.applePrivateCloudCompute] : [])
             + availability.openRouterModels.map(ModelID.openRouter)
@@ -149,7 +156,9 @@ public enum Router {
                 case .appleOnDevice: true
                 case .applePrivateCloudCompute: request.availability.privateCloudCompute
                 default:
-                    if preferred.provider == ModelID.lmStudioProvider {
+                    if preferred.provider == ModelID.localProvider {
+                        request.availability.localGemmaModel == preferred
+                    } else if preferred.provider == ModelID.lmStudioProvider {
                         request.availability.macModel == preferred.model
                     } else if preferred.provider == ModelID.openRouterProvider {
                         request.availability.openRouterModels.contains(preferred.model)

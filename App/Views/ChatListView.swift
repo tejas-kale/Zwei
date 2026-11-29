@@ -106,15 +106,13 @@ struct ChatListView: View {
             }
         #else
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button("Settings", systemImage: "gearshape") { showSettings() }
                     Button("New Chat", systemImage: "square.and.pencil") {
                         Task { if let chat = await model.newChat() { selection = chat } }
                     }
                     .keyboardShortcut("n", modifiers: .command)
                     .disabled(!model.isReady)
-                }
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("Settings", systemImage: "gearshape") { showSettings() }
                 }
             }
         #endif

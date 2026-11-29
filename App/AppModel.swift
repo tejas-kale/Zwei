@@ -59,6 +59,13 @@ final class AppModel {
     private(set) var cloudSyncStatus: CloudSyncStatus?
     /// Whether a manual sync triggered from Settings is currently running.
     private(set) var isSyncingNow = false
+    /// Platform-specific on-device Gemma 4 specification (E2B on iOS, E4B on macOS).
+    let localGemmaSpec = LocalGemmaSpec.current
+    /// On-device MLX Gemma 4 model store & runner.
+    private let mlxModelStore = MLXModelStore()
+    /// Download/ready state of the on-device Gemma 4 model.
+    private(set) var localGemmaState: LocalGemmaState = .notDownloaded
+    private var localGemmaTask: Task<Void, Never>?
     /// Local-only store for email summary comparison ratings (no email content).
     private(set) var summaryRatingStore: any SummaryRatingStore
     /// Gmail OAuth client (tokens kept only in the Keychain, synced through iCloud Keychain).
@@ -67,6 +74,10 @@ final class AppModel {
     private let gmailClient: any GmailClient
     private(set) var isGmailConnected = false
     private(set) var isConnectingGmail = false
+    /// Temporary user message IDs shown optimistically before `ChatEngine.send` finishes classifying/saving.
+    private var pendingUserMessageIDs: [ChatID: MessageID] = [:]
+    /// Chats where `send` has been triggered and we are waiting for the assistant's streaming message to begin.
+    private var preparingReplyChats: Set<ChatID> = []
 
     init(summaryRatingStore: any SummaryRatingStore = InMemorySummaryRatingStore()) {
         let defaults = UserDefaults.standard
@@ -97,6 +108,10 @@ final class AppModel {
             syncedChatStore = configuration.store as? SyncedChatStore
             let engine = try await ChatEngine.open(configuration)
             self.engine = engine
+            if await mlxModelStore.isMarkedDownloaded {
+                localGemmaState = .ready
+                await engine.updateLocalGemmaModel(localGemmaSpec.modelID)
+            }
             cloudSyncStatus = await syncedChatStore?.status
             await backfillSyncedClientIDs()
             isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
@@ -126,8 +141,19 @@ final class AppModel {
             chats = list
         case .chatDeleted(let chat):
             messages[chat] = nil
+            pendingUserMessageIDs[chat] = nil
+            preparingReplyChats.remove(chat)
         case .messageAdded(let message):
-            messages[message.chatID, default: []].append(message)
+            if message.role == .user, let pendingID = pendingUserMessageIDs.removeValue(forKey: message.chatID),
+                let index = messages[message.chatID]?.lastIndex(where: { $0.id == pendingID })
+            {
+                messages[message.chatID]?[index] = message
+            } else {
+                messages[message.chatID, default: []].append(message)
+            }
+            if message.role == .assistant {
+                preparingReplyChats.remove(message.chatID)
+            }
         case .replyDelta(let chat, let id, let delta):
             guard let index = messages[chat]?.lastIndex(where: { $0.id == id }) else { return }
             messages[chat]?[index].text += delta
@@ -142,6 +168,7 @@ final class AppModel {
         case .toolCalled:
             break
         case .approvalRequested(let approval):
+            preparingReplyChats.remove(approval.chatID)
             approvals[approval.chatID] = approval
         case .approvalEnded(let id):
             approvals = approvals.filter { $0.value.id != id }
@@ -160,8 +187,15 @@ final class AppModel {
 
     func messages(in chat: ChatID) -> [ChatMessage] { messages[chat] ?? [] }
 
-    /// Whether the chat's last reply is still being written.
-    func isReplying(in chat: ChatID) -> Bool { messages(in: chat).last?.status == .streaming }
+    /// Whether the chat's last reply is still being written or about to start.
+    func isReplying(in chat: ChatID) -> Bool {
+        preparingReplyChats.contains(chat) || messages(in: chat).last?.status == .streaming
+    }
+
+    /// Whether a prompt was just sent and the assistant's streaming placeholder has not arrived yet.
+    func isPreparingReply(in chat: ChatID) -> Bool {
+        preparingReplyChats.contains(chat)
+    }
 
     // MARK: Intents
 
@@ -180,7 +214,20 @@ final class AppModel {
     func send(_ text: String, label: Tier, in chat: ChatID) {
         draftLabels[chat] = nil
         let chosen = preferredModel
-        Task { await perform { try await $0.send(text, label: label, preferredModel: chosen, in: chat) } }
+        let optimistic = ChatMessage(
+            chatID: chat, role: .user, text: text, label: label, status: .complete, createdAt: Date())
+        pendingUserMessageIDs[chat] = optimistic.id
+        preparingReplyChats.insert(chat)
+        messages[chat, default: []].append(optimistic)
+        Task {
+            let sent = await perform { try await $0.send(text, label: label, preferredModel: chosen, in: chat) }
+            if sent == nil {
+                if pendingUserMessageIDs.removeValue(forKey: chat) == optimistic.id {
+                    messages[chat]?.removeAll { $0.id == optimistic.id }
+                }
+                preparingReplyChats.remove(chat)
+            }
+        }
     }
 
     /// The models currently available to pick from in the chat composer.
@@ -196,8 +243,56 @@ final class AppModel {
         if Self.privateCloudCompute == .entitled {
             list.append(.applePrivateCloudCompute)
         }
+        if localGemmaState.isReady {
+            list.append(localGemmaSpec.modelID)
+        }
         list.append(.appleOnDevice)
         return list
+    }
+
+    /// Downloads (if needed) and loads the platform's on-device Gemma 4 model into memory.
+    func downloadLocalGemma() {
+        guard localGemmaTask == nil else { return }
+        localGemmaState = .downloading(progress: 0)
+        localGemmaTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.localGemmaTask = nil }
+            do {
+                try await self.mlxModelStore.load { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if case .downloading = self.localGemmaState {
+                            self.localGemmaState = progress >= 0.99 ? .loading : .downloading(progress: progress)
+                        }
+                    }
+                }
+                self.localGemmaState = .ready
+                await self.engine?.updateLocalGemmaModel(self.localGemmaSpec.modelID)
+            } catch is CancellationError {
+                self.localGemmaState = .notDownloaded
+            } catch {
+                self.localGemmaState = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Cancels an in-progress Gemma 4 download.
+    func cancelLocalGemmaDownload() {
+        localGemmaTask?.cancel()
+        localGemmaTask = nil
+        localGemmaState = .notDownloaded
+    }
+
+    /// Unloads and deletes cached Gemma 4 weights from disk.
+    func deleteLocalGemma() async {
+        localGemmaTask?.cancel()
+        localGemmaTask = nil
+        await mlxModelStore.unloadAndDelete()
+        localGemmaState = .notDownloaded
+        if preferredModel == localGemmaSpec.modelID {
+            preferredModel = nil
+        }
+        await engine?.updateLocalGemmaModel(nil)
     }
 
     /// Labels the draft as it is typed. Call it debounced.
@@ -662,6 +757,7 @@ extension AppModel {
                 examples: JSONLinesTrainingExampleStore(url: support.appendingPathComponent("training-examples.jsonl"))),
             openRouter: OpenRouter(models: Self.openRouterModels),
             lmStudio: Self.lmStudioConfiguration,
+            localRunner: mlxModelStore,
             // The OpenRouter key: Keychain only, synced through iCloud Keychain.
             credentials: .keychain(service: "com.tejaskale.zwei.models"),
             auditLog: auditLog,

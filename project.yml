@@ -10,9 +10,18 @@ options:
 packages:
   ZweiCore:
     path: Packages/ZweiCore
+  mlx-swift-lm:
+    url: https://github.com/ml-explore/mlx-swift-lm
+    from: "3.32.3"
+  swift-huggingface:
+    url: https://github.com/huggingface/swift-huggingface
+    from: "0.5.0"
+  swift-transformers:
+    url: https://github.com/huggingface/swift-transformers
+    from: "1.0.0"
 settings:
   base:
-    CURRENT_PROJECT_VERSION: "9"
+    CURRENT_PROJECT_VERSION: "10"
     MARKETING_VERSION: "0.1.0"
     DEVELOPMENT_TEAM: NDMG62GXZA
     CODE_SIGN_STYLE: Automatic
@@ -35,6 +44,16 @@ targets:
     dependencies:
       - package: ZweiCore
         product: ZweiCore
+      - package: mlx-swift-lm
+        product: MLXLMCommon
+      - package: mlx-swift-lm
+        product: MLXVLM
+      - package: mlx-swift-lm
+        product: MLXHuggingFace
+      - package: swift-huggingface
+        product: HuggingFace
+      - package: swift-transformers
+        product: Tokenizers
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.tejaskale.zwei

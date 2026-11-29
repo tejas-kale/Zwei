@@ -43,6 +43,7 @@ struct SettingsView: View {
             TabView {
                 Tab("Models", systemImage: "cpu") {
                     Form {
+                        localGemmaSection
                         lmStudioSection
                         openRouterSection
                     }
@@ -93,28 +94,109 @@ struct SettingsView: View {
             .onAppear(perform: syncLocalFields)
         #else
             Form {
-                lmStudioSection
-                openRouterSection
-                gmailSection
-                xSection
-                githubSection
+                Section("Models") {
+                    NavigationLink {
+                        Form { localGemmaSection }
+                            .navigationTitle(model.localGemmaSpec.displayName)
+                            .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        LabeledContent {
+                            localGemmaSummaryView
+                        } label: {
+                            Label(model.localGemmaSpec.displayName, systemImage: "cpu")
+                        }
+                    }
+
+                    NavigationLink {
+                        Form { lmStudioSection }
+                            .navigationTitle("Mac · LM Studio")
+                            .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        LabeledContent {
+                            MacReachabilityBadge(status: model.macReachability)
+                        } label: {
+                            Label("Mac · LM Studio", systemImage: "desktopcomputer")
+                        }
+                    }
+
+                    NavigationLink {
+                        Form { openRouterSection }
+                            .navigationTitle("OpenRouter")
+                            .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        LabeledContent {
+                            Text(openRouterSummary)
+                                .foregroundStyle(model.isOpenRouterKeyConfigured ? .secondary : ZweiTheme.p2)
+                        } label: {
+                            Label("OpenRouter", systemImage: "cloud")
+                        }
+                    }
+                }
+
+                Section {
+                    NavigationLink {
+                        Form { gmailSection }
+                            .navigationTitle("Gmail")
+                            .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        LabeledContent {
+                            connectionStatusText(model.isGmailConnected)
+                        } label: {
+                            Label("Gmail", systemImage: "envelope")
+                        }
+                    }
+
+                    NavigationLink {
+                        Form { xSection }
+                            .navigationTitle("X")
+                            .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        LabeledContent {
+                            connectionStatusText(model.isXConnected)
+                        } label: {
+                            Label("X", systemImage: "bubble.left.and.text.bubble.right")
+                        }
+                    }
+
+                    NavigationLink {
+                        Form { githubSection }
+                            .navigationTitle("GitHub")
+                            .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        LabeledContent {
+                            connectionStatusText(model.isGitHubConnected)
+                        } label: {
+                            Label("GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
+                        }
+                    }
+                } header: {
+                    Text("Connections")
+                } footer: {
+                    Link("Connections setup guide ↗", destination: AppModel.connectionsDocsURL)
+                }
+
                 iCloudSyncSection
+
                 Section("Privacy & Audit") {
-                    NavigationLink("Audit log") {
+                    NavigationLink {
                         AuditLogView()
+                    } label: {
+                        Label("Audit log", systemImage: "list.bullet.clipboard")
                     }
                     #if DEBUG
-                        NavigationLink("Email summary compare (Debug)") {
+                        NavigationLink {
                             SummaryCompareView()
+                        } label: {
+                            Label("Email summary compare", systemImage: "doc.text.magnifyingglass")
                         }
                     #endif
                 }
             }
             .navigationTitle("Settings")
             .toolbar {
-                ToolbarItem(placement: .automatic) {
+                ToolbarItem(placement: .topBarLeading) {
                     Link(destination: AppModel.docsURL) {
-                        Label("Docs", systemImage: "arrow.up.right.square")
+                        Label("Docs", systemImage: "book")
                     }
                 }
             }
@@ -126,6 +208,104 @@ struct SettingsView: View {
         lmStudioAddress = model.lmStudioAddress
         lmStudioModel = model.lmStudioModel
         showingKeyField = !model.isOpenRouterKeyConfigured
+    }
+
+    #if os(iOS)
+        @ViewBuilder
+        private var localGemmaSummaryView: some View {
+            switch model.localGemmaState {
+            case .notDownloaded:
+                Text("Not downloaded").foregroundStyle(.secondary)
+            case .downloading(let progress):
+                Text("\(Int(progress * 100))%").monospacedDigit().foregroundStyle(.secondary)
+            case .loading:
+                Text("Loading…").foregroundStyle(.secondary)
+            case .ready:
+                Text("Ready").foregroundStyle(ZweiTheme.green)
+            case .failed:
+                Text("Error").foregroundStyle(ZweiTheme.p2)
+            }
+        }
+
+        private var openRouterSummary: String {
+            guard model.isOpenRouterKeyConfigured else { return "Not set" }
+            let count = model.openRouterModels.count
+            return count == 1 ? "1 model" : "\(count) models"
+        }
+
+        private func connectionStatusText(_ connected: Bool) -> some View {
+            Text(connected ? "Connected" : "Off")
+                .foregroundStyle(connected ? ZweiTheme.green : .secondary)
+        }
+    #endif
+
+    // MARK: On-Device · Gemma 4
+
+    private var localGemmaSection: some View {
+        Section {
+            LabeledContent("Model") {
+                Text(model.localGemmaSpec.huggingFaceID)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            LabeledContent("Status") {
+                HStack(spacing: 10) {
+                    switch model.localGemmaState {
+                    case .notDownloaded:
+                        Text("Not downloaded (\(model.localGemmaSpec.approximateSize))")
+                            .foregroundStyle(.secondary)
+                        Button("Download") {
+                            model.downloadLocalGemma()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    case .downloading(let progress):
+                        Text("\(Int(progress * 100))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Button("Cancel", role: .cancel) {
+                            model.cancelLocalGemmaDownload()
+                        }
+                        .controlSize(.small)
+                    case .loading:
+                        ProgressView().controlSize(.small)
+                        Text("Loading…").foregroundStyle(.secondary)
+                    case .ready:
+                        Text("Ready")
+                            .foregroundStyle(ZweiTheme.green)
+                        Button("Delete", role: .destructive) {
+                            Task { await model.deleteLocalGemma() }
+                        }
+                        .controlSize(.small)
+                    case .failed:
+                        Text("Failed")
+                            .foregroundStyle(ZweiTheme.p2)
+                        Button("Retry") {
+                            model.downloadLocalGemma()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            if case .downloading(let progress) = model.localGemmaState {
+                ProgressView(value: progress)
+                    .tint(ZweiTheme.accent)
+            }
+
+            if case .failed(let message) = model.localGemmaState {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(ZweiTheme.p2)
+            }
+        } header: {
+            Text("On-Device · \(model.localGemmaSpec.displayName)")
+        } footer: {
+            Text("Runs completely offline via MLX on Apple Silicon. Used first for private P2 chats once downloaded.")
+        }
     }
 
     // MARK: Mac · LM Studio
@@ -454,12 +634,15 @@ struct SettingsView: View {
                     #endif
             }
 
-            Stepper(value: xPostsReadCapBinding, in: 5...100, step: 5) {
-                LabeledContent("Posts per request") {
-                    Text("\(model.xPostsReadCap)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
+            LabeledContent("Posts per request") {
+                TextField("10", value: xPostsReadCapBinding, format: .number)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 64)
+                    #if os(iOS)
+                        .keyboardType(.numberPad)
+                    #endif
             }
         } header: {
             Text("X")
@@ -504,7 +687,7 @@ struct SettingsView: View {
             Text("GitHub")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Read-only Personal Access Token synced through your iCloud Keychain.")
+                Text("Personal Access Token synced through your iCloud Keychain. Zwei only performs read-only requests.")
                 Link("Connections setup guide ↗", destination: AppModel.connectionsDocsURL)
             }
         }
