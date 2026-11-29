@@ -160,11 +160,14 @@ public actor ChatEngine {
                 case .sqlite(let url): .sqlite(at: url)
                 }
             // The engine owns retrying and falling back, so the kit must surface a failed call at once.
-            // Partial replies commit (and so stream to views) every 50 ms. A PCC context overflow must fail the call,
-            // so the router escalates to a bigger model, rather than have the kit compact the history away.
+            // Partial replies commit (and so stream to views) every 50 ms. An on-device (8K) or PCC (32K) context
+            // overflow must fail the call, so the router escalates to a bigger model, rather than have the kit compact
+            // the history away.
+            let noCompaction = Settings.Compaction(enabled: false)
             let settings = Settings(
                 stream: Settings.Stream(maxRetries: 0), retry: Settings.Retry(enabled: false),
-                compaction: Settings.Compaction(modelOverrides: [.applePrivateCloudCompute: Settings.Compaction(enabled: false)]),
+                compaction: Settings.Compaction(
+                    modelOverrides: [.appleOnDevice: noCompaction, .applePrivateCloudCompute: noCompaction]),
                 progress: Settings.Progress(partialInterval: .milliseconds(50)))
             let gate = ZeroRetentionGate(registered: openRouter)
             let recorder = AuditRecorder(log: configuration.auditLog, gate: gate)
