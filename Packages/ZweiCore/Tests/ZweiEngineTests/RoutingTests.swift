@@ -111,6 +111,85 @@ import ZweiEngine
         #expect(reply.author == .applePrivateCloudCompute)
     }
 
+    @Test func askingAStrongerModelReasksViaOpenRouterAndShowsWhichModelAnswered() async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(.text("A weak answer."))
+        let openRouter = ScriptedOpenRouter()
+        openRouter.script(.text("A stronger answer."))
+        let harness = try await EngineHarness.make(
+            providers: [apple], openRouter: .scripted(openRouter, models: [Self.sonnet, Self.gpt]))
+        let chat = try await harness.engine.newChat()
+        try await harness.engine.send("Explain monads", label: .p1, in: chat.id)
+        let weak = try await harness.settledReply(number: 1, in: chat.id)
+
+        try await harness.engine.askStronger(in: chat.id)
+        let strong = try await harness.settledReply(number: 2, in: chat.id)
+
+        #expect(strong.id == weak.id)
+        #expect(strong.status == .complete)
+        #expect(strong.text == "A stronger answer.")
+        #expect(strong.author == .openRouter(Self.sonnet))
+        #expect(apple.receivedPrompts == ["Explain monads"])
+        #expect(openRouter.requests.map(\.model) == [Self.sonnet])
+        // The question is asked once, without PCC's answer to it.
+        #expect(openRouter.requests.map(\.prompt) == ["Explain monads"])
+        #expect(try await harness.engine.messages(in: chat.id).map(\.text) == ["Explain monads", "A stronger answer."])
+    }
+
+    @Test func askingAStrongerModelOnAP2AnswerIsRefusedAndKeepsTheAnswer() async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(.text("Private answer."))
+        let openRouter = ScriptedOpenRouter()
+        let harness = try await EngineHarness.make(
+            providers: [apple], openRouter: .scripted(openRouter, models: [Self.sonnet]))
+        let chat = try await harness.engine.newChat()
+        try await harness.engine.send("My diagnosis", label: .p2, in: chat.id)
+        _ = try await harness.settledReply(in: chat.id)
+
+        await #expect(throws: ChatEngineError.noStrongerModel(chat.id)) {
+            try await harness.engine.askStronger(in: chat.id)
+        }
+        #expect(openRouter.requests.isEmpty)
+        #expect(try await harness.engine.messages(in: chat.id).map(\.text) == ["My diagnosis", "Private answer."])
+    }
+
+    @Test func withoutThePCCEntitlementP0AndP1GoStraightToOpenRouterAndTheEngineSaysSo() async throws {
+        let apple = ScriptedProvider.apple()
+        let openRouter = ScriptedOpenRouter()
+        openRouter.script(.text("From OpenRouter."))
+        let harness = try await EngineHarness.make(
+            providers: [apple], routing: .byTier(privateCloudCompute: .missingEntitlement),
+            openRouter: .scripted(openRouter, models: [Self.sonnet]))
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.send("Hi", label: .p1, in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
+
+        #expect(reply.author == .openRouter(Self.sonnet))
+        #expect(apple.requests.isEmpty)
+        #expect(harness.engine.missingSetup == [.privateCloudComputeEntitlement])
+        #expect(harness.engine.missingSetup.first?.fallback.contains("OpenRouter") == true)
+    }
+
+    @Test func withThePCCEntitlementNothingIsMissing() async throws {
+        let harness = try await EngineHarness.make(providers: [ScriptedProvider.apple()])
+        #expect(harness.engine.missingSetup.isEmpty)
+    }
+
+    @Test func withNeitherPCCNorOpenRouterAP1ReplyFailsForWantOfAModel() async throws {
+        let apple = ScriptedProvider.apple()
+        let harness = try await EngineHarness.make(
+            providers: [apple], routing: .byTier(privateCloudCompute: .missingEntitlement))
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.send("Hi", label: .p1, in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
+
+        #expect(reply.status == .failed(.noModelAvailable))
+        #expect(reply.author == nil)
+        #expect(apple.requests.isEmpty)
+    }
+
     @Test func aPCCTimeoutFallsBackToOpenRouter() async throws {
         let apple = ScriptedProvider.apple()
         apple.script(.stall(for: .seconds(2)))

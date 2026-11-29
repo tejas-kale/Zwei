@@ -10,7 +10,7 @@ import ZweiDomain
 /// - P0 and P1: Private Cloud Compute, then OpenRouter's models in order. PCC is skipped without its entitlement and
 ///   when the user asks for a stronger model. On OpenRouter only a rate limit moves on to the next model; a spending
 ///   limit or any other error ends the reply.
-/// - P2: Apple's on-device model only, for now.
+/// - P2: Apple's on-device model only, for now; no stronger model.
 ///
 /// Later routing (P2's Mac and PCC steps, approval before OpenRouter) adds cases to ``Route``, ``Availability`` and
 /// the P2 branch; the shape of the function stays.
@@ -89,8 +89,14 @@ public enum Router {
     public static func next(_ request: Request) -> Route {
         switch request.tier {
         case .p0, .p1: return nextForP0OrP1(request)
-        case .p2: return request.failures.isEmpty ? .call(.appleOnDevice) : .stop
+        case .p2: return nextForP2(request)
         }
+    }
+
+    private static func nextForP2(_ request: Request) -> Route {
+        // A stronger model for P2 needs the user's approval of that one call, which does not exist yet.
+        guard request.action == .send, request.failures.isEmpty else { return .stop }
+        return .call(.appleOnDevice)
     }
 
     private static func nextForP0OrP1(_ request: Request) -> Route {
