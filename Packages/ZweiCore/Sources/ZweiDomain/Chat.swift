@@ -160,6 +160,35 @@ public enum MessageStatus: Hashable, Codable, Sendable {
     }
 }
 
+/// One email cited by an assistant reply that read Gmail.
+public struct EmailCitation: Hashable, Codable, Sendable {
+    public var messageID: String
+    public var sender: String
+    public var subject: String
+    public var date: String
+
+    public init(messageID: String, sender: String, subject: String, date: String) {
+        self.messageID = messageID
+        self.sender = sender
+        self.subject = subject
+        self.date = date
+    }
+}
+
+/// One tool result captured while writing an assistant reply. Stored encrypted when synced, and shown in any approval
+/// card whose call would send this history to OpenRouter.
+public struct ToolResultRecord: Hashable, Codable, Sendable {
+    public var toolName: String
+    public var text: String
+    public var tier: Tier
+
+    public init(toolName: String, text: String, tier: Tier) {
+        self.toolName = toolName
+        self.text = text
+        self.tier = tier
+    }
+}
+
 /// One message in a chat, as views render it.
 public struct ChatMessage: Hashable, Codable, Sendable, Identifiable {
     public let id: MessageID
@@ -172,10 +201,14 @@ public struct ChatMessage: Hashable, Codable, Sendable, Identifiable {
     public var author: ModelID?
     public var status: MessageStatus
     public let createdAt: Date
+    /// Tool results fetched while writing this reply. Stored encrypted when synced.
+    public var toolResults: [ToolResultRecord]
+    /// Emails cited by this reply. Stored encrypted when synced.
+    public var citations: [EmailCitation]
 
     public init(
         id: MessageID = MessageID(), chatID: ChatID, role: Role, text: String, label: Tier? = nil, author: ModelID? = nil,
-        status: MessageStatus, createdAt: Date
+        status: MessageStatus, createdAt: Date, toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = []
     ) {
         self.id = id
         self.chatID = chatID
@@ -185,5 +218,25 @@ public struct ChatMessage: Hashable, Codable, Sendable, Identifiable {
         self.author = author
         self.status = status
         self.createdAt = createdAt
+        self.toolResults = toolResults
+        self.citations = citations
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, chatID, role, text, label, author, status, createdAt, toolResults, citations
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(MessageID.self, forKey: .id)
+        chatID = try container.decode(ChatID.self, forKey: .chatID)
+        role = try container.decode(Role.self, forKey: .role)
+        text = try container.decode(String.self, forKey: .text)
+        label = try container.decodeIfPresent(Tier.self, forKey: .label)
+        author = try container.decodeIfPresent(ModelID.self, forKey: .author)
+        status = try container.decode(MessageStatus.self, forKey: .status)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        toolResults = try container.decodeIfPresent([ToolResultRecord].self, forKey: .toolResults) ?? []
+        citations = try container.decodeIfPresent([EmailCitation].self, forKey: .citations) ?? []
     }
 }

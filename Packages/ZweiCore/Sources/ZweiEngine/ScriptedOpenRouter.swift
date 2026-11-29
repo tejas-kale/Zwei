@@ -77,6 +77,8 @@ public struct OpenRouterRequest: Sendable, Hashable {
     public var prompt: String
     /// The user and assistant messages the request carried, in order.
     public var transcript: [ScriptedRequest.Turn]
+    /// Any tool result messages (`role == "tool"`) the request carried, in order.
+    public var toolResults: [String]
 }
 
 final class ScriptedOpenRouterProtocol: URLProtocol, @unchecked Sendable {
@@ -110,6 +112,10 @@ final class ScriptedOpenRouterProtocol: URLProtocol, @unchecked Sendable {
             transcript: messages.compactMap { message in
                 guard let role = (message["role"] as? String).flatMap(Role.init(rawValue:)) else { return nil }
                 return ScriptedRequest.Turn(role: role, text: Self.text(of: message))
+            },
+            toolResults: messages.compactMap { message in
+                guard (message["role"] as? String) == "tool" else { return nil }
+                return Self.text(of: message)
             })
         let (status, chunks) = Self.response(to: fake?.answer(recorded), model: recorded.model)
         let contentType = status == 200 ? "text/event-stream" : "application/json"

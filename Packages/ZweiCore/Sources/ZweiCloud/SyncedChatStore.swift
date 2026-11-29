@@ -162,5 +162,6 @@ public actor SyncedChatStore: ChatStore {
     /// Whether two copies of a message say the same thing. Timestamps are ignored, as CloudKit may round them.
     private static func sameContent(_ a: ChatMessage, _ b: ChatMessage) -> Bool {
         (a.text, a.role, a.label, a.author, a.status) == (b.text, b.role, b.label, b.author, b.status)
+            && a.toolResults == b.toolResults && a.citations == b.citations
     }
 }
