@@ -82,6 +82,8 @@ public enum ChatRecords {
         case .failed(.timedOut): ("failed.timedOut", nil)
         case .failed(.interrupted): ("failed.interrupted", nil)
         case .failed(.providerError(let detail)): ("failed.providerError", detail)
+        case .failed(.zeroRetentionRequired): ("failed.zeroRetentionRequired", nil)
+        case .failed(.spendingLimit(let detail)): ("failed.spendingLimit", detail)
         }
     }
 
@@ -92,6 +94,8 @@ public enum ChatRecords {
         case "failed.timedOut": .failed(.timedOut)
         case "failed.interrupted": .failed(.interrupted)
         case "failed.providerError": .failed(.providerError(detail ?? ""))
+        case "failed.zeroRetentionRequired": .failed(.zeroRetentionRequired)
+        case "failed.spendingLimit": .failed(.spendingLimit(detail ?? ""))
         default: nil
         }
     }

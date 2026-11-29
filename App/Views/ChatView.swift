@@ -188,6 +188,8 @@ struct MessageRow: View {
         case .failed(.timedOut): "The model took too long to answer"
         case .failed(.interrupted): "Interrupted when Zwei closed"
         case .failed(.providerError(let detail)): "Failed: \(detail)"
+        case .failed(.zeroRetentionRequired): "Not sent: OpenRouter must require zero data retention"
+        case .failed(.spendingLimit(let detail)): "OpenRouter spending limit reached, not retried: \(detail)"
         case .streaming, .complete: ""
         }
     }

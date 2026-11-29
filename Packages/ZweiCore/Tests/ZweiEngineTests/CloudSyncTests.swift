@@ -135,6 +135,28 @@ import ZweiEngine
         #expect(try await mac.engine.messages(in: chat.id).last?.status == .failed(.providerError("The model refused: no")))
     }
 
+    @Test func openRouterRefusalsSyncWithTheirDetailEncrypted() async throws {
+        let openRouter = ScriptedOpenRouter()
+        openRouter.script(.outOfCredits)
+        let phone = try await EngineHarness.make(
+            providers: [], model: .openRouter("openai/gpt-5"),
+            store: SyncedChatStore(local: InMemoryChatStore(), cloud: cloud),
+            openRouter: .scripted(openRouter, models: ["openai/gpt-5"]))
+        let chat = try await phone.engine.newChat()
+        try await phone.engine.send("Hi", label: .p0, in: chat.id)
+        let refused = try await phone.settledReply(in: chat.id)
+        guard case .failed(.spendingLimit(let detail)) = refused.status else {
+            Issue.record("Expected a spending-limit failure, got \(refused.status)")
+            return
+        }
+
+        let reply = await cloud.current.first { $0.id == ChatRecords.id(of: refused.id) }
+        #expect(reply?[plain: .status]?.string == "failed.spendingLimit")
+        #expect(reply?[encrypted: .failureDetail]?.string == detail)
+        let mac = try await device()
+        #expect(try await mac.engine.messages(in: chat.id).last?.status == .failed(.spendingLimit(detail)))
+    }
+
     @Test func aReplyBeingWrittenSyncsOnlyOnceItSettles() async throws {
         let slow = ScriptedProvider(id: "apple", models: ["on-device"], tokensPerSecond: 20)
         let phone = try await device(slow, replies: [.text("A long and slowly streamed reply that takes a while.")])
