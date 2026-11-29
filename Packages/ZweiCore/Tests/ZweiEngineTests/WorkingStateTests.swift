@@ -14,7 +14,7 @@ import ZweiEngine
         let working = ChatEngine.Configuration.WorkingState.sqlite(directory.appendingPathComponent("working.sqlite"))
 
         let first = try await EngineHarness.make(
-            providers: [Self.apple(replies: .text("Noted: blue."))], model: .appleOnDevice, store: store,
+            providers: [Self.apple(replies: .text("Noted: blue."))], store: store,
             workingState: working)
         let chat = try await first.engine.newChat()
         try await first.engine.send("My bike is blue", label: .p1, in: chat.id)
@@ -23,7 +23,7 @@ import ZweiEngine
 
         let apple = Self.apple(replies: .text("Blue."))
         let second = try await EngineHarness.make(
-            providers: [apple], model: .appleOnDevice, store: store, workingState: working)
+            providers: [apple], store: store, workingState: working)
         try await second.engine.send("What colour is my bike?", label: .p1, in: chat.id)
         _ = try await second.settledReply(in: chat.id)
 
@@ -38,20 +38,20 @@ import ZweiEngine
         let url = directory.appendingPathComponent("working.sqlite")
 
         let first = try await EngineHarness.make(
-            providers: [Self.apple()], model: .appleOnDevice, workingState: .sqlite(url))
+            providers: [Self.apple()], workingState: .sqlite(url))
         await #expect(throws: ChatEngineError.workingStateInUse(url)) {
-            _ = try await EngineHarness.make(providers: [Self.apple()], model: .appleOnDevice, workingState: .sqlite(url))
+            _ = try await EngineHarness.make(providers: [Self.apple()], workingState: .sqlite(url))
         }
         try await first.engine.close()
 
         // Closing frees the file for the next engine.
         let reopened = try await EngineHarness.make(
-            providers: [Self.apple()], model: .appleOnDevice, workingState: .sqlite(url))
+            providers: [Self.apple()], workingState: .sqlite(url))
         try await reopened.engine.close()
     }
 
     static func apple(replies: ScriptedReply...) -> ScriptedProvider {
-        let provider = ScriptedProvider(id: "apple", models: ["on-device"])
+        let provider = ScriptedProvider.apple()
         for reply in replies { provider.script(reply) }
         return provider
     }

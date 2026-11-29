@@ -32,15 +32,6 @@ public struct OpenRouter: Sendable {
         self.fake = fake
     }
 
-    /// The model to try after `model` is rate limited: the next one on the list, if any. Never anything else, so a
-    /// fallback stays under zero retention.
-    func model(after model: ModelID) -> ModelID? {
-        guard model.provider == ModelID.openRouterProvider, let index = models.firstIndex(of: model.model),
-            index + 1 < models.count
-        else { return nil }
-        return .openRouter(models[index + 1])
-    }
-
     /// How an OpenRouter error reads, from the kit's error text (`<HTTP status>: <OpenRouter's error body>`).
     enum Failure: Equatable {
         /// 429: try the next model.

@@ -16,6 +16,8 @@ final class AppModel {
     /// The last intent that failed, for an alert.
     var lastError: String?
     private(set) var isReady = false
+    /// What is not set up, and what routing falls back to without it.
+    private(set) var missingSetup: [SetupGap] = []
 
     private var engine: ChatEngine?
     private var listener: Task<Void, Never>?
@@ -30,6 +32,7 @@ final class AppModel {
             auditLog = configuration.auditLog
             let engine = try await ChatEngine.open(configuration)
             self.engine = engine
+            missingSetup = engine.missingSetup
             let events = await engine.events()
             for chat in await engine.chats() {
                 messages[chat.id] = try await engine.messages(in: chat.id)
@@ -111,6 +114,22 @@ final class AppModel {
         Task { await perform { try await $0.retry(in: chat) } }
     }
 
+    /// Re-asks the chat's last question of a stronger model (OpenRouter), replacing the answer.
+    func askStronger(in chat: ChatID) {
+        Task { await perform { try await $0.askStronger(in: chat) } }
+    }
+
+    /// Whether the chat's last answer can be re-asked of a stronger model: a settled answer to a P0 or P1 message
+    /// that OpenRouter did not already write. The engine has the final say.
+    func canAskStronger(in chat: ChatID) -> Bool {
+        let messages = messages(in: chat)
+        guard let last = messages.last, last.role == .assistant, last.status != .streaming,
+            last.author?.provider != ModelID.openRouterProvider,
+            let prompt = messages.last(where: { $0.role == .user }), let label = prompt.label
+        else { return false }
+        return label < .p2
+    }
+
     /// Picks up chats other devices changed.
     func refresh() async {
         guard let engine else { return }
@@ -171,7 +190,7 @@ extension AppModel {
             store: store,
             workingState: .sqlite(support.appendingPathComponent("working-state.sqlite")),
             providers: .apple,
-            model: .appleOnDevice,
+            routing: .byTier(privateCloudCompute: privateCloudCompute),
             labelling: Labelling(
                 classifier: OnDeviceClassifier(),
                 // Training examples hold message text: device-local, never synced.
@@ -180,6 +199,17 @@ extension AppModel {
             // The OpenRouter key: Keychain only, synced through iCloud Keychain.
             credentials: .keychain(service: "com.tejaskale.zwei.models"),
             auditLog: JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl")))
+    }
+
+    /// Whether this build holds Apple's Private Cloud Compute entitlement. Its key is not known until Apple grants it,
+    /// so builds declare it with the `ZWEI_PCC` compilation condition (see docs/dev.md); without it P0 and P1 go to
+    /// OpenRouter and Settings says so.
+    static var privateCloudCompute: ChatEngine.Configuration.PrivateCloudComputeAccess {
+        #if ZWEI_PCC
+            .entitled
+        #else
+            .missingEntitlement
+        #endif
     }
 
     /// The OpenRouter models, most preferred first, as set in Settings. Read when the engine opens.
@@ -195,13 +225,13 @@ extension AppModel {
     /// A model on a scripted fake, for previews.
     static func preview() -> AppModel {
         let model = AppModel()
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"], tokensPerSecond: 30)
-        apple.script(.text("Here is a streamed answer from the fake on-device model."))
+        let apple = ScriptedProvider(id: "apple", models: ["on-device", "private-cloud-compute"], tokensPerSecond: 30)
+        apple.script(.text("Here is a streamed answer from the fake Private Cloud Compute model."))
         Task {
             await model.start {
                 ChatEngine.Configuration(
                     store: InMemoryChatStore(), workingState: .inMemory, providers: .scripted([apple]),
-                    model: .appleOnDevice)
+                    routing: .byTier(privateCloudCompute: .entitled))
             }
             if let chat = await model.newChat() { model.send("Hello, Zwei", label: .p1, in: chat) }
         }

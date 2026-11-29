@@ -57,6 +57,18 @@ per-device store, which must never be synced), and `audit-log.jsonl` (one conten
 synced yet). The OpenRouter key lives only in the Keychain (service `com.tejaskale.zwei.models`, synced through iCloud
 Keychain); the OpenRouter model list is in user defaults (`openRouterModels`).
 
+## Routing
+
+`Router` (`ZweiEngine/Router.swift`) is a pure function from the chat's tier, the reply's failed calls so far, the
+user's action (send or "ask a stronger model") and what is available, to the next model or `stop`. P0 and P1 go to
+Private Cloud Compute, then down the OpenRouter list; P2 stays on-device for now. `RouterTests` test it alone;
+`RoutingTests` drive it through the engine with fakes.
+
+The PCC entitlement's key is unknown until Apple grants it, so the app reads it from a compilation condition: builds
+without `ZWEI_PCC` send P0 and P1 straight to OpenRouter, and Settings and each chat say so. Once the entitlement is
+in `App/Zwei-*.entitlements`, add `ZWEI_PCC` to `SWIFT_ACTIVE_COMPILATION_CONDITIONS` in `project.yml`. PCC is
+unverified on real hardware: tests use a fake that replays the kit's wording for Apple's errors.
+
 ## Sync
 
 Signed builds sync chats through the private database of container `iCloud.com.tejaskale.zwei` (zone `Chats`; record

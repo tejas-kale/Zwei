@@ -6,9 +6,9 @@ import ZweiEngine
 /// Stop, retry, provider failures and the per-call watchdog.
 @Suite struct ReplyLifecycleTests {
     @Test func laterMessagesCarryTheEarlierTurns() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         apple.script(.text("Teal it is."), .text("You said teal."))
-        let harness = try await EngineHarness.make(providers: [apple], model: .appleOnDevice)
+        let harness = try await EngineHarness.make(providers: [apple])
         let chat = try await harness.engine.newChat()
 
         try await harness.engine.send("My colour is teal", label: .p1, in: chat.id)
@@ -20,10 +20,10 @@ import ZweiEngine
     }
 
     @Test func stoppingKeepsTheTextSoFar() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"], tokensPerSecond: 20)
+        let apple = ScriptedProvider.apple(tokensPerSecond: 20)
         let long = (1...80).map { "word\($0)" }.joined(separator: " ")
         apple.script(.text(long))
-        let harness = try await EngineHarness.make(providers: [apple], model: .appleOnDevice)
+        let harness = try await EngineHarness.make(providers: [apple])
         let chat = try await harness.engine.newChat()
 
         try await harness.engine.send("Tell me a long story", label: .p1, in: chat.id)
@@ -39,9 +39,9 @@ import ZweiEngine
     }
 
     @Test func aFailedReplyCanBeRetriedWithoutRepeatingThePrompt() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         apple.script(.text("First answer."), .failure("Rate limit reached: test"), .text("Second answer."))
-        let harness = try await EngineHarness.make(providers: [apple], model: .appleOnDevice)
+        let harness = try await EngineHarness.make(providers: [apple])
         let chat = try await harness.engine.newChat()
         try await harness.engine.send("One", label: .p1, in: chat.id)
         _ = try await harness.settledReply(number: 1, in: chat.id)
@@ -66,9 +66,9 @@ import ZweiEngine
     }
 
     @Test func retryNeedsAStoppedOrFailedReply() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         apple.script(.text("Fine."))
-        let harness = try await EngineHarness.make(providers: [apple], model: .appleOnDevice)
+        let harness = try await EngineHarness.make(providers: [apple])
         let chat = try await harness.engine.newChat()
         await #expect(throws: ChatEngineError.nothingToRetry(chat.id)) { try await harness.engine.retry(in: chat.id) }
         try await harness.engine.send("Hi", label: .p1, in: chat.id)
@@ -77,10 +77,10 @@ import ZweiEngine
     }
 
     @Test func aStalledCallTimesOutAndTheChatKeepsWorking() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         apple.script(.stall(for: .seconds(4)), .text("Back again."))
         let harness = try await EngineHarness.make(
-            providers: [apple], model: .appleOnDevice,
+            providers: [apple],
             callTimeout: CallTimeout(idle: .milliseconds(400), total: .seconds(3)))
         let chat = try await harness.engine.newChat()
 
@@ -110,9 +110,9 @@ import ZweiEngine
                     ChatMessage(chatID: chat.id, role: .assistant, text: "Half a", status: .streaming, createdAt: Date()),
                 ])
         ])
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         apple.script(.text("Yes."))
-        let harness = try await EngineHarness.make(providers: [apple], model: .appleOnDevice, store: store)
+        let harness = try await EngineHarness.make(providers: [apple], store: store)
 
         #expect(try await harness.engine.messages(in: chat.id).last?.status == .failed(.interrupted))
         try await harness.engine.retry(in: chat.id)
@@ -122,9 +122,9 @@ import ZweiEngine
     }
 
     @Test func aSecondSendWaitsForTheReplyInFlight() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"], tokensPerSecond: 10)
+        let apple = ScriptedProvider.apple(tokensPerSecond: 10)
         apple.script(.text("A slow and steady answer that takes a while."))
-        let harness = try await EngineHarness.make(providers: [apple], model: .appleOnDevice)
+        let harness = try await EngineHarness.make(providers: [apple])
         let chat = try await harness.engine.newChat()
         try await harness.engine.send("First", label: .p1, in: chat.id)
         await #expect(throws: ChatEngineError.replyInProgress(chat.id)) {

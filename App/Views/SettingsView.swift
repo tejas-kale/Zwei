@@ -9,6 +9,16 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            if !model.missingSetup.isEmpty {
+                Section("Not set up") {
+                    ForEach(model.missingSetup, id: \.self) { gap in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(gap.title)
+                            Text(gap.fallback).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
             Section {
                 SecureField("API key", text: $key)
                 Button("Save key") {

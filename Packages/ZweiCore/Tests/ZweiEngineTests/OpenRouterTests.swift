@@ -13,7 +13,7 @@ import ZweiEngine
         let openRouter = ScriptedOpenRouter()
         openRouter.script(.text("Hello from OpenRouter."))
         let harness = try await EngineHarness.make(
-            providers: [], model: .openRouter(Self.sonnet),
+            providers: [], routing: .byTier(privateCloudCompute: .missingEntitlement),
             openRouter: .scripted(openRouter, models: [Self.sonnet, Self.gpt]))
         try await harness.engine.setOpenRouterKey("sk-or-test")
         let chat = try await harness.engine.newChat()
@@ -36,7 +36,7 @@ import ZweiEngine
         let openRouter = ScriptedOpenRouter()
         openRouter.script(.rateLimited, .text("From the second model."))
         let harness = try await EngineHarness.make(
-            providers: [], model: .openRouter(Self.sonnet),
+            providers: [], routing: .byTier(privateCloudCompute: .missingEntitlement),
             openRouter: .scripted(openRouter, models: [Self.sonnet, Self.gpt]))
         let chat = try await harness.engine.newChat()
 
@@ -57,7 +57,7 @@ import ZweiEngine
         let openRouter = ScriptedOpenRouter()
         openRouter.script(.rateLimited, .rateLimited)
         let harness = try await EngineHarness.make(
-            providers: [], model: .openRouter(Self.sonnet),
+            providers: [], routing: .byTier(privateCloudCompute: .missingEntitlement),
             openRouter: .scripted(openRouter, models: [Self.sonnet, Self.gpt]))
         let chat = try await harness.engine.newChat()
 
@@ -77,7 +77,7 @@ import ZweiEngine
         let openRouter = ScriptedOpenRouter()
         openRouter.script(refusal, .text("Should never be asked."))
         let harness = try await EngineHarness.make(
-            providers: [], model: .openRouter(Self.sonnet),
+            providers: [], routing: .byTier(privateCloudCompute: .missingEntitlement),
             openRouter: .scripted(openRouter, models: [Self.sonnet, Self.gpt]))
         let chat = try await harness.engine.newChat()
 
@@ -98,7 +98,7 @@ import ZweiEngine
         let plain = ScriptedProvider(id: "openrouter", models: [Self.sonnet])
         plain.script(.text("I keep everything."))
         let harness = try await EngineHarness.make(
-            providers: [plain], model: ModelID(provider: "openrouter", model: Self.sonnet))
+            providers: [plain], routing: .pinned(ModelID(provider: "openrouter", model: Self.sonnet)))
         let chat = try await harness.engine.newChat()
 
         try await harness.engine.send("Hi", label: .p0, in: chat.id)
@@ -112,7 +112,7 @@ import ZweiEngine
         let openRouter = ScriptedOpenRouter()
         openRouter.script(.text("Unlisted."))
         let harness = try await EngineHarness.make(
-            providers: [], model: .openRouter("meta-llama/llama-4"),
+            providers: [], routing: .pinned(.openRouter("meta-llama/llama-4")),
             openRouter: .scripted(openRouter, models: [Self.sonnet]))
         let chat = try await harness.engine.newChat()
 
