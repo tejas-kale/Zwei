@@ -13,6 +13,8 @@ final class AppModel {
     private(set) var messages: [ChatID: [ChatMessage]] = [:]
     /// The label of the message being typed in each chat, as the chip shows it.
     private(set) var draftLabels: [ChatID: DraftLabel] = [:]
+    /// The approval card waiting in each chat, if any.
+    private(set) var approvals: [ChatID: ApprovalRequest] = [:]
     /// The last intent that failed, for an alert.
     var lastError: String?
     private(set) var isReady = false
@@ -37,6 +39,7 @@ final class AppModel {
             for chat in await engine.chats() {
                 messages[chat.id] = try await engine.messages(in: chat.id)
             }
+            for approval in await engine.pendingApprovals() { approvals[approval.chatID] = approval }
             listener = Task { [weak self] in
                 for await event in events { self?.apply(event) }
             }
@@ -62,6 +65,13 @@ final class AppModel {
             messages[message.chatID]?[index] = message
         case .draftLabelChanged(let chat, let draft):
             draftLabels[chat] = draft
+        case .chatTierRaised:
+            // The chat list's summaries carry the tier, and a list change follows.
+            break
+        case .approvalRequested(let approval):
+            approvals[approval.chatID] = approval
+        case .approvalEnded(let id):
+            approvals = approvals.filter { $0.value.id != id }
         }
     }
 
@@ -114,20 +124,33 @@ final class AppModel {
         Task { await perform { try await $0.retry(in: chat) } }
     }
 
+    /// The chat's tier: P2 once anything sensitive has been in it. It never falls.
+    func tier(of chat: ChatID) -> Tier { chats.first { $0.id == chat }?.tier ?? .p1 }
+
+    /// Approves the one OpenRouter call the chat's approval card shows.
+    func approve(_ approval: ApprovalRequest) {
+        Task { await perform { try await $0.approve(approval.id) } }
+    }
+
+    /// Denies the OpenRouter call the chat's approval card shows; the reply ends without an answer.
+    func deny(_ approval: ApprovalRequest) {
+        Task { await perform { try await $0.deny(approval.id) } }
+    }
+
     /// Re-asks the chat's last question of a stronger model (OpenRouter), replacing the answer.
     func askStronger(in chat: ChatID) {
         Task { await perform { try await $0.askStronger(in: chat) } }
     }
 
-    /// Whether the chat's last answer can be re-asked of a stronger model: a settled answer to a P0 or P1 message
-    /// that OpenRouter did not already write. The engine has the final say.
+    /// Whether the chat's last answer can be re-asked of a stronger model: a settled answer in a P0 or P1
+    /// chat that OpenRouter did not already write. The engine has the final say.
     func canAskStronger(in chat: ChatID) -> Bool {
         let messages = messages(in: chat)
         guard let last = messages.last, last.role == .assistant, last.status != .streaming,
             last.author?.provider != ModelID.openRouterProvider,
-            let prompt = messages.last(where: { $0.role == .user }), let label = prompt.label
+            messages.contains(where: { $0.role == .user })
         else { return false }
-        return label < .p2
+        return tier(of: chat) < .p2
     }
 
     /// Picks up chats other devices changed.

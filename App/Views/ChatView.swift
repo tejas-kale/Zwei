@@ -10,6 +10,7 @@ struct ChatView: View {
     var body: some View {
         let messages = model.messages(in: chat)
         VStack(spacing: 0) {
+            if model.tier(of: chat) == .p2 { P2Banner() }
             ForEach(model.missingSetup, id: \.self) { gap in
                 Text("\(gap.title): \(gap.fallback)")
                     .font(.caption)
@@ -38,6 +39,10 @@ struct ChatView: View {
                 .onChange(of: messages.last?.text) {
                     if let last = messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
+            }
+            if let approval = model.approvals[chat] {
+                ApprovalCard(
+                    approval: approval, approve: { model.approve(approval) }, deny: { model.deny(approval) })
             }
             Divider()
             composer
@@ -203,12 +208,7 @@ struct MessageRow: View {
     private var statusText: String {
         switch message.status {
         case .stopped: "Stopped"
-        case .failed(.timedOut): "The model took too long to answer"
-        case .failed(.interrupted): "Interrupted when Zwei closed"
-        case .failed(.providerError(let detail)): "Failed: \(detail)"
-        case .failed(.zeroRetentionRequired): "Not sent: OpenRouter must require zero data retention"
-        case .failed(.spendingLimit(let detail)): "OpenRouter spending limit reached, not retried: \(detail)"
-        case .failed(.noModelAvailable): "No model this message may go to is set up"
+        case .failed(let failure): failure.message
         case .streaming, .complete: ""
         }
     }

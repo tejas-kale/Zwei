@@ -88,7 +88,9 @@ public enum SetupGap: Sendable, Hashable {
     /// What routing does without it.
     public var fallback: String {
         switch self {
-        case .privateCloudComputeEntitlement: "P0 and P1 chats go straight to OpenRouter, with zero data retention."
+        case .privateCloudComputeEntitlement:
+            "P0 and P1 chats go straight to OpenRouter, with zero data retention. P2 chats stay on-device, "
+                + "and reach OpenRouter only when you approve each call."
         }
     }
 }
