@@ -173,16 +173,16 @@ public actor ChatEngine {
 
             var chats: [ChatID: StoredChat] = [:]
             for var chat in try await configuration.store.loadChats() {
+                // A chat stored without its taint (by an older build) takes its messages' labels.
+                let tainted = chat.summary.raiseTier(to: Self.tier(of: chat.messages))
                 var interrupted = false
                 for index in chat.messages.indices where chat.messages[index].status == .streaming {
                     chat.messages[index].status = .failed(.interrupted)
                     interrupted = true
                 }
-                if interrupted {
-                    try await configuration.store.save(chat)
-                    if let conversation = try await Self.conversation(chat.workingState, in: harness) {
-                        try? await conversation.abort()
-                    }
+                if interrupted || tainted { try await configuration.store.save(chat) }
+                if interrupted, let conversation = try await Self.conversation(chat.workingState, in: harness) {
+                    try? await conversation.abort()
                 }
                 chats[chat.summary.id] = chat
             }
@@ -291,9 +291,15 @@ public actor ChatEngine {
                     chat.messages.append(writing)
                 }
             }
+            // Nothing from the store lowers a chat's tier: it keeps the highest of this copy, the store's copy and
+            // the labels of its messages.
+            chat.summary.raiseTier(to: max(current?.summary.tier ?? .p0, Self.tier(of: chat.messages)))
             guard chat != current else { continue }
             chatsByID[id] = chat
             changed = true
+            if let current, chat.summary.tier > current.summary.tier {
+                emit(.chatTierRaised(id, chat.summary.tier))
+            }
             let before = Dictionary(uniqueKeysWithValues: (current?.messages ?? []).map { ($0.id, $0) })
             for message in chat.messages {
                 switch before[message.id] {
@@ -356,11 +362,14 @@ public actor ChatEngine {
             id: id, chatID: chat, role: .user, text: text, label: label, status: .complete, createdAt: now)
         stored.messages.append(message)
         stored.summary.updatedAt = now
+        // The label already holds the rules' hits; a P2 message taints the chat for good.
+        let tainted = stored.summary.raiseTier(to: label)
         if stored.summary.title == Self.untitled, stored.messages.count == 1 {
             stored.summary.title = Self.title(from: text)
         }
         try await save(stored)
         emit(.messageAdded(message))
+        if tainted { emit(.chatTierRaised(chat, stored.summary.tier)) }
         emit(.chatListChanged(chats()))
         try await startReply(in: chat, prompt: message, replacing: nil, action: .send)
         return message
@@ -404,7 +413,7 @@ public actor ChatEngine {
         guard let last = stored.messages.last, last.role == .assistant, last.status != .streaming,
             let prompt = stored.messages.last(where: { $0.role == .user })
         else { throw ChatEngineError.nothingToAskAgain(chat) }
-        guard case .call = route(for: prompt, after: [], action: .askStronger) else {
+        guard case .call = route(in: chat, after: [], action: .askStronger) else {
             throw ChatEngineError.noStrongerModel(chat)
         }
         try await startReply(in: chat, prompt: prompt, replacing: last, action: .askStronger)
@@ -418,27 +427,38 @@ public actor ChatEngine {
 
     // MARK: Replies
 
-    /// The next model for a reply to `prompt`, given the calls that already failed.
-    private func route(for prompt: ChatMessage, after failures: [Router.Failure], action: Router.Action) -> Router.Route {
+    /// The next model for a reply in `chat`, given the calls that already failed and the model the user approved,
+    /// if any. Routing goes by the chat's tier, which already holds the prompt's label.
+    private func route(
+        in chat: ChatID, after failures: [Router.Failure], action: Router.Action, approved: ModelID? = nil
+    ) -> Router.Route {
         switch configuration.routing {
         case .pinned(let model):
             return failures.isEmpty ? .call(model) : .stop
         case .byTier(let access):
-            // An unlabelled prompt counts as the most private.
             return Router.next(
                 Router.Request(
-                    tier: prompt.label ?? .p2, failures: failures, action: action,
+                    tier: tier(of: chat), failures: failures, action: action,
                     availability: Router.Availability(
                         privateCloudCompute: access == .entitled,
-                        openRouterModels: configuration.openRouter?.models ?? [])))
+                        openRouterModels: configuration.openRouter?.models ?? []),
+                    approved: approved))
         }
+    }
+
+    /// The chat's tier; a chat the engine does not know counts as the most private.
+    private func tier(of chat: ChatID) -> Tier { chatsByID[chat]?.summary.tier ?? .p2 }
+
+    /// The highest label among a chat's messages. A user message without a label counts as the most private.
+    private static func tier(of messages: [ChatMessage]) -> Tier {
+        messages.filter { $0.role == .user }.map { $0.label ?? .p2 }.max() ?? .p0
     }
 
     private func startReply(
         in chat: ChatID, prompt: ChatMessage, replacing previous: ChatMessage?, action: Router.Action
     ) async throws {
         var stored = try stored(chat)
-        let first = route(for: prompt, after: [], action: action)
+        let first = route(in: chat, after: [], action: action)
         let model: ModelID? = if case .call(let model) = first { model } else { nil }
         var message: ChatMessage
         if var previous {
@@ -481,8 +501,8 @@ public actor ChatEngine {
         do {
             let conversation = try await workingConversation(for: chat, model: model, retrying: freshConversation)
             reply.conversation.withLock { $0 = conversation }
-            // An unlabelled prompt counts as the most private.
-            recorder.expect(conversation.id, tier: prompt.label ?? .p2, kind: .chat)
+            // The chat's tier, for the audit log: what the model is sent is as private as the whole chat.
+            recorder.expect(conversation.id, tier: tier(of: chat), kind: .chat)
             let events = try await harness.watchEvents(conversation.id)
             return .submitted(try await conversation.submit(prompt.text, whenBusy: .reject), events)
         } catch {
@@ -517,7 +537,7 @@ public actor ChatEngine {
                     outcome = .refused(.spendingLimit(detail))
                 }
                 failures.append(Router.Failure(model: model, reason: reason))
-                if case .call(let next) = route(for: prompt, after: failures, action: action) {
+                if case .call(let next) = route(in: chat, after: failures, action: action) {
                     if case .timedOut = outcome, let abandoned = reply.conversation.withLock({ $0 }) {
                         Task { try? await abandoned.abort() }
                     }

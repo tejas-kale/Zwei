@@ -115,8 +115,12 @@ public actor SyncedChatStore: ChatStore {
             }
             guard var chat = chats[id] ?? summaries[id].map({ StoredChat(summary: $0) }) else { continue }
             let before = chat
-            if let summary = summaries[id], summary.updatedAt >= chat.summary.updatedAt || chats[id] == nil {
+            if var summary = summaries[id], summary.updatedAt >= chat.summary.updatedAt || chats[id] == nil {
+                // A chat's tier only rises, whichever device's copy is newer.
+                summary.raiseTier(to: chat.summary.tier)
                 chat.summary = summary
+            } else if let summary = summaries[id] {
+                chat.summary.raiseTier(to: summary.tier)
             }
             let historyChanged = Self.merge(orphans.removeValue(forKey: id) ?? [], removing: deletedMessages, into: &chat)
             if historyChanged { chat.workingState = nil }

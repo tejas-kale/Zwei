@@ -85,6 +85,8 @@ import ZweiEngine
     @Test func contentIsWrittenOnlyToEncryptedFields() async throws {
         let phone = try await device(
             replies: .text("I will keep sk-or-v1-0123456789abcdef safe."),
+            .failure("Rate limit reached: could not answer about sk-or-v1-0123456789abcdef"),
+            // The P2 chat tries on-device, then PCC.
             .failure("Rate limit reached: could not answer about sk-or-v1-0123456789abcdef"))
         let chat = try await phone.engine.newChat()
         try await phone.engine.send("My OpenRouter key is sk-or-v1-0123456789abcdef", label: .p2, in: chat.id)
@@ -108,7 +110,7 @@ import ZweiEngine
         // Each record type carries exactly these fields: metadata plain, content encrypted, and nothing else (no
         // working state, no tokens).
         let chats = writes.filter { $0.id.type == "Chat" }
-        #expect(Set(chats.flatMap(\.plain.keys)) == [.createdAt, .updatedAt])
+        #expect(Set(chats.flatMap(\.plain.keys)) == [.createdAt, .updatedAt, .tier])
         #expect(Set(chats.flatMap(\.encrypted.keys)) == [.title])
         let messages = writes.filter { $0.id.type == "Message" }
         #expect(
@@ -118,7 +120,9 @@ import ZweiEngine
     }
 
     @Test func labelsModelsAndOutcomesSyncAsPlainMetadata() async throws {
-        let phone = try await device(replies: .text("Hello."), .failure("The model refused: no"))
+        // The first message taints the chat, so the second goes on-device and then to PCC, which both refuse.
+        let phone = try await device(
+            replies: .text("Hello."), .failure("The model refused: no"), .failure("The model refused: no"))
         let chat = try await phone.engine.newChat()
         try await phone.engine.send("Hi", label: .p2, in: chat.id)
         _ = try await phone.settledReply(number: 1, in: chat.id)

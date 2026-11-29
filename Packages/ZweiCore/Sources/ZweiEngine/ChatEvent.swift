@@ -23,6 +23,9 @@ public enum ChatEvent: Sendable, Hashable {
     /// The label of the message being typed in a chat changed: a fresh classification or the user's flip. The chip
     /// shows `label`.
     case draftLabelChanged(ChatID, DraftLabel)
+    /// The chat's tier rose (a P2 message or tool result tainted it). It never falls; the chat list's summaries carry
+    /// it too. A P2 chat shows the P2 banner.
+    case chatTierRaised(ChatID, Tier)
 }
 
 /// The engine's watchdog on every provider call (kit issue 4: the kit's own HTTP timeout is an hour, and Apple's

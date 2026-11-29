@@ -25,7 +25,7 @@ public enum ChatRecords {
         record[plain: .createdAt] = .date(summary.createdAt)
         record[plain: .updatedAt] = .date(summary.updatedAt)
         record[encrypted: .title] = .string(summary.title)
-        // A later ticket's chat tier slots in here: record[plain: .tier] = .string(summary.tier.name)
+        record[plain: .tier] = .string(summary.tier.name)
         return record
     }
 
@@ -48,8 +48,12 @@ public enum ChatRecords {
         guard record.id.type == chatType, let createdAt = record[plain: .createdAt]?.date else { return nil }
         return ChatSummary(
             id: ChatID(record.id.name), title: record[encrypted: .title]?.string ?? "", createdAt: createdAt,
-            updatedAt: record[plain: .updatedAt]?.date)
+            updatedAt: record[plain: .updatedAt]?.date,
+            // A record without a tier (from a build before taint) reads as P1; merging never lowers a known tier.
+            tier: record[plain: .tier]?.string.flatMap(tier(named:)) ?? .p1)
     }
+
+    private static func tier(named name: String) -> Tier? { Tier.allCases.first { $0.name == name } }
 
     static func message(from record: CloudRecord) -> ChatMessage? {
         guard record.id.type == messageType, let chat = record[plain: .chatID]?.string,
@@ -66,7 +70,7 @@ public enum ChatRecords {
         return ChatMessage(
             id: MessageID(record.id.name), chatID: ChatID(chat), role: role,
             text: record[encrypted: .text]?.string ?? "",
-            label: record[plain: .label]?.string.flatMap { name in Tier.allCases.first { $0.name == name } },
+            label: record[plain: .label]?.string.flatMap(tier(named:)),
             author: author, status: status, createdAt: createdAt)
     }
 
