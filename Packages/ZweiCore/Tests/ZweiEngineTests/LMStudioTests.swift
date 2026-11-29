@@ -1,0 +1,196 @@
+import Foundation
+import Testing
+import ZweiDomain
+import ZweiEngine
+
+/// Mac LM Studio step in P2 routing: on-device, then Mac (over OpenAI-compatible HTTP when reachable), then PCC,
+/// then approval-gated OpenRouter.
+@Suite struct LMStudioTests {
+    static let macModel = "qwen2.5-14b-instruct"
+    static let sonnet = OpenRouterTests.sonnet
+
+    @Test func addressNormalisationAppendsSchemeAndV1() {
+        #expect(LMStudio.normalizedBaseURL(from: "http://mac.ts.net:1234")?.absoluteString == "http://mac.ts.net:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "http://mac.ts.net:1234/v1")?.absoluteString == "http://mac.ts.net:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "http://mac.ts.net:1234/v1/")?.absoluteString == "http://mac.ts.net:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "127.0.0.1:1234")?.absoluteString == "http://127.0.0.1:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "  https://mac.ts.net:1234  ")?.absoluteString == "https://mac.ts.net:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "") == nil)
+        #expect(LMStudio.normalizedBaseURL(from: "   ") == nil)
+    }
+
+    @Test func p2OnDeviceFailureRoutesToReachableMacAndAuditsCall() async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(.failure("The input exceeds the context window: 9000 tokens, limit 8192"))
+        let mac = ScriptedLMStudio(reachability: .reachable)
+        mac.script(.text("From Mac LM Studio.", tokensIn: 120, tokensOut: 45))
+        let audit = InMemoryAuditLog()
+        let harness = try await EngineHarness.make(
+            providers: [apple],
+            lmStudio: .scripted(mac, model: Self.macModel),
+            auditLog: audit)
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.send("Summarise my medical bill", label: .p2, in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
+
+        #expect(reply.status == .complete)
+        #expect(reply.text == "From Mac LM Studio.")
+        #expect(reply.author == .lmStudio(Self.macModel))
+        #expect(reply.author?.displayName == "\(Self.macModel) · Mac")
+        #expect(apple.receivedPrompts == ["Summarise my medical bill"])
+        #expect(mac.probeCount >= 1)
+        #expect(mac.requests.count == 1)
+        #expect(mac.requests.first?.url.absoluteString == "http://mac.ts.net:1234/v1/chat/completions")
+        #expect(mac.requests.first?.model == Self.macModel)
+        #expect(mac.requests.first?.prompt == "Summarise my medical bill")
+        #expect(harness.events.contains(.macReachabilityChanged(.reachable)))
+
+        let records = try await eventually(.seconds(5)) {
+            let records = await audit.records()
+            return records.count >= 2 ? records : nil
+        }
+        #expect(records.map(\.model) == [.appleOnDevice, .lmStudio(Self.macModel)])
+        #expect(records.map(\.tier) == [.p2, .p2])
+        #expect(records.last?.zeroRetention == true)
+        #expect(records.last?.tokensIn == 120)
+        #expect(records.last?.tokensOut == 45)
+        #expect(records.last?.succeeded == true)
+    }
+
+    @Test func onDeviceSuccessNeverContactsMac() async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(.text("Answered on-device."))
+        let mac = ScriptedLMStudio(reachability: .reachable)
+        mac.script(.text("Should not be called."))
+        let harness = try await EngineHarness.make(
+            providers: [apple],
+            lmStudio: .scripted(mac, model: Self.macModel))
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.send("Short sensitive note", label: .p2, in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
+
+        #expect(reply.status == .complete)
+        #expect(reply.author == .appleOnDevice)
+        #expect(mac.probeCount == 0)
+        #expect(mac.requests.isEmpty)
+    }
+
+    @Test func sleepingMacIsSkippedWithinProbeTimeoutAndFallsBackToPCC() async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(
+            .failure("The input exceeds the context window: 9000 tokens, limit 8192"),
+            .text("From PCC after sleeping Mac."))
+        let mac = ScriptedLMStudio(reachability: .stall(for: .seconds(10)))
+        mac.script(.text("Never reached."))
+        let harness = try await EngineHarness.make(
+            providers: [apple],
+            lmStudio: .scripted(mac, model: Self.macModel, probeTimeout: .milliseconds(150)))
+        let chat = try await harness.engine.newChat()
+
+        let started = ContinuousClock.now
+        try await harness.engine.send("Big sensitive email", label: .p2, in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
+        let elapsed = ContinuousClock.now - started
+
+        #expect(reply.status == .complete)
+        #expect(reply.text == "From PCC after sleeping Mac.")
+        #expect(reply.author == .applePrivateCloudCompute)
+        #expect(elapsed < .seconds(3))
+        #expect(mac.probeCount == 1)
+        #expect(mac.requests.isEmpty)
+        #expect(harness.events.contains(.macReachabilityChanged(.unreachable)))
+    }
+
+    @Test func unreachableMacIsSkippedAndFallsBackToPCC() async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(.failure("On-device unavailable"), .text("From PCC."))
+        let mac = ScriptedLMStudio(reachability: .unreachable)
+        let harness = try await EngineHarness.make(
+            providers: [apple],
+            lmStudio: .scripted(mac, model: Self.macModel))
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.send("Sensitive question", label: .p2, in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
+
+        #expect(reply.status == .complete)
+        #expect(reply.text == "From PCC.")
+        #expect(reply.author == .applePrivateCloudCompute)
+        #expect(mac.requests.isEmpty)
+    }
+
+    @Test func stalledMacCompletionEscalatesToPCC() async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(.failure("On-device overflow"), .text("From PCC after Mac stall."))
+        let mac = ScriptedLMStudio(reachability: .reachable)
+        mac.script(.stall(for: .seconds(10)))
+        let harness = try await EngineHarness.make(
+            providers: [apple],
+            lmStudio: .scripted(
+                mac, model: Self.macModel,
+                callTimeout: CallTimeout(idle: .milliseconds(200), total: .milliseconds(500))))
+        let chat = try await harness.engine.newChat()
+
+        let started = ContinuousClock.now
+        try await harness.engine.send("Sensitive thread", label: .p2, in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
+        let elapsed = ContinuousClock.now - started
+
+        #expect(reply.status == .complete)
+        #expect(reply.text == "From PCC after Mac stall.")
+        #expect(reply.author == .applePrivateCloudCompute)
+        #expect(elapsed < .seconds(3))
+        #expect(mac.requests.count == 1)
+        #expect(harness.events.contains(.macReachabilityChanged(.unreachable)))
+    }
+
+    @Test func withoutPCCP2TriesMacBeforeRequestingOpenRouterApproval() async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(.failure("On-device overflow"))
+        let mac = ScriptedLMStudio(reachability: .reachable)
+        mac.script(.error(500, "Model crashed"))
+        let openRouter = ScriptedOpenRouter()
+        openRouter.script(.text("From OpenRouter after approval."))
+        let harness = try await EngineHarness.make(
+            providers: [apple],
+            routing: .byTier(privateCloudCompute: .missingEntitlement),
+            openRouter: .scripted(openRouter, models: [Self.sonnet]),
+            lmStudio: .scripted(mac, model: Self.macModel))
+        try await harness.engine.setOpenRouterKey("sk-or-secret-key")
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.send("Tax return details", label: .p2, in: chat.id)
+        let approval = try await harness.approvalRequest(in: chat.id)
+        #expect(approval.model == .openRouter(Self.sonnet))
+        #expect(mac.requests.count == 1)
+        #expect(mac.requests.first?.apiKey != "sk-or-secret-key")
+        #expect(openRouter.requests.isEmpty)
+
+        try await harness.engine.approve(approval.id)
+        let reply = try await harness.settledReply(in: chat.id)
+        #expect(reply.status == .complete)
+        #expect(reply.author == .openRouter(Self.sonnet))
+        #expect(openRouter.requests.first?.apiKey == "sk-or-secret-key")
+    }
+
+    @Test func macReachabilityCheckAndSetupGapReflectConfiguration() async throws {
+        let harness = try await EngineHarness.make(providers: [ScriptedProvider.apple()])
+        #expect(harness.engine.missingSetup == [.macModelNotConfigured])
+        #expect(await harness.engine.checkMacReachability() == .notConfigured)
+
+        let mac = ScriptedLMStudio(reachability: .reachable)
+        try await harness.engine.configureLMStudio(.scripted(mac, model: Self.macModel))
+        #expect(harness.engine.missingSetup.isEmpty)
+        try await harness.waitFor(.macReachabilityChanged(.reachable))
+
+        mac.setReachability(.unreachable)
+        #expect(await harness.engine.checkMacReachability() == .unreachable)
+        try await harness.waitFor(.macReachabilityChanged(.unreachable))
+
+        try await harness.engine.configureLMStudio(nil)
+        #expect(harness.engine.missingSetup == [.macModelNotConfigured])
+        try await harness.waitFor(.macReachabilityChanged(.notConfigured))
+    }
+}

@@ -91,7 +91,9 @@ final class ScriptedOpenRouterProtocol: URLProtocol, @unchecked Sendable {
         fakes.withLock { $0[fake.id] = WeakFake(fake: fake) }
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == OpenRouter.baseURL.host
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
