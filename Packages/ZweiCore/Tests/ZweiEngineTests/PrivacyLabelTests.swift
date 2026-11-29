@@ -123,4 +123,40 @@ final class CallRecorder: Sendable {
         #expect(try await announcedDraft(harness, in: chat.id) == DraftLabel(
             text: "Lunch plans", suggested: .p2, reason: .failedClosed(.unavailable), label: .p2))
     }
+    @Test(arguments: [
+        ("Write to me at priya.k@example.co.uk", PrivacyRule.emailAddress),
+        ("Pay it to DE89 3704 0044 0532 0130 00 please", .iban),
+        ("Send it to GB82WEST12345698765432", .iban),
+        ("Call me on +49 151 2345 6789", .phoneNumber),
+        ("my number is (020) 7946 0958", .phoneNumber),
+        ("use sk-or-v1-3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c", .keyLikeString),
+        ("token ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", .keyLikeString),
+        ("AKIAIOSFODNN7EXAMPLE is the key id", .keyLikeString),
+    ])
+    func rulesForceP2WhateverTheClassifierSays(text: String, rule: PrivacyRule) async throws {
+        let classifier = FakeClassifier(.label(.p1, confidence: 0.99))
+        let harness = try await harness(classifier)
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.labelDraft(text, in: chat.id)
+
+        let draft = try await announcedDraft(harness, in: chat.id)
+        #expect(draft.label == .p2)
+        #expect(draft.reason == .rules([rule]))
+    }
+
+    @Test(arguments: [
+        "Meet at 7:30 on 12.05.2026 by gate 14",
+        "The answer is 42, and the year 1999 was fun",
+        "Book a table for 4 at Café Müller",
+        "Refactor the PrivacyClassifierTests suite",
+    ])
+    func ordinaryTextIsLeftToTheClassifier(text: String) async throws {
+        let harness = try await harness(FakeClassifier(.label(.p1, confidence: 0.9)))
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.labelDraft(text, in: chat.id)
+
+        #expect(try await announcedDraft(harness, in: chat.id).reason == .classifier(confidence: 0.9))
+    }
 }
