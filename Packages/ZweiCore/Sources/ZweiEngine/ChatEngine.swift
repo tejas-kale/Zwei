@@ -11,7 +11,8 @@ import ZweiDomain
 /// Zwei talks to PiDurableKit.
 ///
 /// Intents: ``newChat(title:)``, ``rename(_:to:)``, ``delete(_:)``, ``send(_:label:in:)``, ``stop(in:)`` and
-/// ``retry(in:)``. Reads: ``chats()`` and ``messages(in:)``. Changes arrive on ``events()``.
+/// ``retry(in:)``, plus ``refresh()`` to pick up other devices' changes. Reads: ``chats()`` and ``messages(in:)``.
+/// Changes arrive on ``events()``.
 ///
 /// Each chat has at most one reply in flight. A reply runs on the kit's durable agent loop, under a per-call
 /// watchdog (``CallTimeout``), and settles as complete, stopped or failed.
@@ -177,6 +178,44 @@ public actor ChatEngine {
     /// A chat's messages, oldest first.
     public func messages(in chat: ChatID) throws -> [ChatMessage] {
         try stored(chat).messages
+    }
+
+    /// Reloads chats from the store, picking up what other devices changed (a synced store pulls their changes when
+    /// it loads). New and changed messages arrive as ``ChatEvent/messageAdded(_:)`` and
+    /// ``ChatEvent/messageUpdated(_:)``, chats gone from the store as ``ChatEvent/chatDeleted(_:)``.
+    ///
+    /// Call it when the app comes to the foreground or the cloud says something changed. A reply still being written
+    /// here keeps its text; it settles as usual.
+    public func refresh() async throws {
+        let loaded = Dictionary(uniqueKeysWithValues: try await configuration.store.loadChats().map { ($0.summary.id, $0) })
+        var changed = false
+        for id in Array(chatsByID.keys) where loaded[id] == nil && replies[id] == nil {
+            chatsByID[id] = nil
+            emit(.chatDeleted(id))
+            changed = true
+        }
+        for (id, var chat) in loaded {
+            let current = chatsByID[id]
+            if let reply = replies[id], let writing = current?.messages.first(where: { $0.id == reply.messageID }) {
+                if let index = chat.messages.firstIndex(where: { $0.id == writing.id }) {
+                    chat.messages[index] = writing
+                } else {
+                    chat.messages.append(writing)
+                }
+            }
+            guard chat != current else { continue }
+            chatsByID[id] = chat
+            changed = true
+            let before = Dictionary(uniqueKeysWithValues: (current?.messages ?? []).map { ($0.id, $0) })
+            for message in chat.messages {
+                switch before[message.id] {
+                case nil: emit(.messageAdded(message))
+                case let old? where old != message: emit(.messageUpdated(message))
+                default: break
+                }
+            }
+        }
+        if changed { emit(.chatListChanged(chats())) }
     }
 
     // MARK: Chat intents
@@ -498,11 +537,37 @@ public actor ChatEngine {
                 conversation = try await existing.fork(at: entries[lastUser - 1].id, agent: agent)
             }
         } else {
-            conversation = try await harness.createConversation(agent: agent)
+            // No working state on this device yet (a chat synced from another device, or one whose history another
+            // device changed): start one from the chat's history before the prompt.
+            let history = Self.history(before: stored.messages)
+            conversation = try await harness.createConversation(agent: agent) { tx, id in
+                for message in history { try await tx.append(message, to: id) }
+            }
         }
         stored.workingState = String(conversation.id.rawValue)
         try await save(stored)
         return conversation
+    }
+
+    /// The kit entries that replay a chat's answered turns before its last user message (the prompt about to be
+    /// sent). Replies that never answered are left out.
+    private static func history(before messages: [ChatMessage]) -> [EntryDraft] {
+        guard let prompt = messages.lastIndex(where: { $0.role == .user }) else { return [] }
+        return messages[..<prompt].compactMap { message in
+            switch message.role {
+            case .user:
+                let user = UserMessage(content: [.text(message.text)], timestamp: message.createdAt)
+                return EntryDraft(kind: .user, model: [.user(user)])
+            case .assistant:
+                guard message.status == .complete || (message.status == .stopped && !message.text.isEmpty) else {
+                    return nil
+                }
+                let assistant = AssistantMessage(
+                    content: [.text(message.text)], provider: ProviderID(message.author?.provider ?? ""),
+                    model: message.author?.model ?? "", timestamp: message.createdAt)
+                return EntryDraft(kind: .assistant, model: [.assistant(assistant)])
+            }
+        }
     }
 
     private static func conversation(_ workingState: String?, in harness: Harness) async throws -> Conversation? {
