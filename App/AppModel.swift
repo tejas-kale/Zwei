@@ -634,13 +634,10 @@ extension AppModel {
     static let lmStudioAddressKey = "lmStudioAddress"
     static let lmStudioModelKey = "lmStudioModel"
 
-    /// Default LM Studio address: local LM Studio on macOS, empty on iOS until a Tailscale address is entered.
+    /// Default LM Studio address: local LM Studio on Mac (including iOS-on-Mac), empty on iPhone/iPad until a
+    /// Tailscale address is entered.
     static var defaultLMStudioAddress: String {
-        #if os(macOS)
-            LMStudio.localDefaultAddress
-        #else
-            ""
-        #endif
+        LMStudio.defaultAllowLoopback ? LMStudio.localDefaultAddress : ""
     }
 
     /// The configured Mac LM Studio provider, or `nil` when either address or model is not set.

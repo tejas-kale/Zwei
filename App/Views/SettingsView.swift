@@ -527,11 +527,7 @@ struct MacLMStudioSettingsCard: View {
     }
 
     private var addressPlaceholder: String {
-        #if os(macOS)
-            LMStudio.localDefaultAddress
-        #else
-            "http://mac.ts.net:1234"
-        #endif
+        LMStudio.defaultAllowLoopback ? LMStudio.localDefaultAddress : "http://mac.ts.net:1234"
     }
 }
 

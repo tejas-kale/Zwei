@@ -19,11 +19,11 @@ public enum LMStudioError: Error, LocalizedError, Equatable, Sendable {
         case .invalidURL:
             "That doesn’t look like a valid URL."
         case .hostNotAllowed(let host):
-            #if os(macOS)
+            if LMStudio.defaultAllowLoopback {
                 "“\(host)” isn’t allowed. Use localhost (127.0.0.1) or a Tailscale address (*.ts.net or 100.x.y.z)."
-            #else
+            } else {
                 "“\(host)” isn’t allowed. Use your Mac’s Tailscale address (*.ts.net or 100.x.y.z)."
-            #endif
+            }
         case .httpError(let status):
             "LM Studio answered HTTP \(status)."
         case .connectionFailed(let detail):
@@ -116,13 +116,15 @@ public struct LMStudio: Sendable {
         self.fake = fake
     }
 
-    #if os(macOS)
     /// Whether loopback addresses (`localhost`, `127.0.0.1`, `::1`) are allowed by default on this platform.
-    public static let defaultAllowLoopback = true
-    #else
-    /// Whether loopback addresses (`localhost`, `127.0.0.1`, `::1`) are allowed by default on this platform.
-    public static let defaultAllowLoopback = false
-    #endif
+    /// True on macOS, Mac Catalyst, iOS Simulator, and iOS apps running on Apple Silicon Macs.
+    public static var defaultAllowLoopback: Bool {
+        #if os(macOS) || targetEnvironment(macCatalyst) || targetEnvironment(simulator)
+            true
+        #else
+            ProcessInfo.processInfo.isiOSAppOnMac
+        #endif
+    }
 
     /// Normalises and validates a user-entered LM Studio address into a `/v1` base URL, throwing a descriptive
     /// ``LMStudioError`` when empty, malformed, or on a disallowed host.

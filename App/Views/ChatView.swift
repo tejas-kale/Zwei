@@ -79,7 +79,15 @@ struct ChatView: View {
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
                 .font(.body)
+                .submitLabel(.send)
                 .onSubmit(send)
+                .onKeyPress(keys: [.return], phases: .down) { press in
+                    if press.modifiers.contains(.shift) {
+                        return .ignored
+                    }
+                    send()
+                    return .handled
+                }
                 .task(id: trimmedDraft) {
                     // Label the draft once typing pauses.
                     let text = trimmedDraft
