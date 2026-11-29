@@ -167,6 +167,7 @@ public actor ChatEngine {
         let messageID: MessageID
         let stopRequested = Mutex(false)
         let conversation = Mutex<Conversation?>(nil)
+        let cancelLocal = Mutex<(@Sendable () -> Void)?>(nil)
         init(messageID: MessageID) { self.messageID = messageID }
     }
 
@@ -658,6 +659,9 @@ public actor ChatEngine {
         reply.stopRequested.withLock { $0 = true }
         // A reply waiting for approval stops without sending anything.
         for (id, pending) in approvals where pending.request.chatID == chat { answer(id, with: .stopped) }
+        if let cancelLocal = reply.cancelLocal.withLock({ $0 }) {
+            cancelLocal()
+        }
         if let conversation = reply.conversation.withLock({ $0 }) {
             // The kit's abort returns once the provider call ends, which a hung provider may never do; the watchdog
             // bounds the wait below instead.
@@ -1007,84 +1011,136 @@ public actor ChatEngine {
         let toolSpecs = configuration.tools.map {
             LocalToolSpec(name: $0.name, description: $0.description, parameters: $0.parameters)
         }
-        var turns = initialTurns
-        var totalTokensIn = 0
-        var totalTokensOut = 0
-        let maxToolRounds = 5
+        let tools = configuration.tools
+        let timeout = configuration.callTimeout
+        let lastProgress = Mutex(ContinuousClock.now)
+        let started = ContinuousClock.now
+        let tokenCounts = Mutex((in: 0, out: 0))
 
-        do {
-            for round in 0...maxToolRounds {
-                var accumulated = ""
-                var pendingToolCalls: [(name: String, arguments: [String: String])] = []
-                let stream = runner.stream(
-                    model: model,
-                    systemPrompt: Self.localSystemPrompt,
-                    messages: turns,
-                    tools: round < maxToolRounds ? toolSpecs : []
-                )
-                for try await event in stream {
-                    if reply.stopRequested.withLock({ $0 }) {
-                        try? await configuration.auditLog.append(
-                            AuditRecord(
-                                time: Date(), tier: tier(of: chat), kind: .chat, model: model, zeroRetention: true,
-                                tokensIn: totalTokensIn, tokensOut: totalTokensOut, succeeded: false))
-                        return .failed("Stopped")
-                    }
-                    switch event {
-                    case .delta(let chunk):
-                        accumulated += chunk
-                        showProgress(accumulated, of: messageID, in: chat)
-                    case .toolCall(let name, let arguments):
-                        pendingToolCalls.append((name, arguments))
-                    case .completed(let input, let output):
-                        totalTokensIn += input
-                        totalTokensOut += output
-                    }
-                }
+        let (stopSignal, stopContinuation) = AsyncStream.makeStream(of: Void.self)
+        reply.cancelLocal.withLock { $0 = { stopContinuation.finish() } }
+        if reply.stopRequested.withLock({ $0 }) {
+            stopContinuation.finish()
+        }
+        defer {
+            reply.cancelLocal.withLock { $0 = nil }
+            stopContinuation.finish()
+        }
 
-                if pendingToolCalls.isEmpty {
-                    try? await configuration.auditLog.append(
-                        AuditRecord(
-                            time: Date(), tier: tier(of: chat), kind: .chat, model: model, zeroRetention: true,
-                            tokensIn: totalTokensIn, tokensOut: totalTokensOut, succeeded: true))
-                    return .answered(text: accumulated, author: model)
-                }
-
-                if !accumulated.isEmpty {
-                    turns.append(LocalChatTurn(role: .assistant, text: accumulated))
-                }
-                for call in pendingToolCalls {
-                    if reply.stopRequested.withLock({ $0 }) { return .failed("Stopped") }
-                    if let tool = configuration.tools.first(where: { $0.name == call.name }) {
-                        await taint(chat, to: tool.outputTier)
-                        emitToolCalled(chat: chat, name: tool.name, tier: tool.outputTier)
-                        let context = ToolContext(requestID: messageID, chatID: chat)
-                        let resultText: String
-                        do {
-                            resultText = try await tool.execute(call.arguments, context).text
-                        } catch {
-                            resultText = "Tool error: \(error.localizedDescription)"
+        let outcome: Outcome = await withTaskGroup(of: Outcome?.self) { group in
+            group.addTask {
+                var turns = initialTurns
+                let maxToolRounds = 5
+                do {
+                    for round in 0...maxToolRounds {
+                        try Task.checkCancellation()
+                        var accumulated = ""
+                        var pendingToolCalls: [(name: String, arguments: [String: String])] = []
+                        let stream = runner.stream(
+                            model: model,
+                            systemPrompt: Self.localSystemPrompt,
+                            messages: turns,
+                            tools: round < maxToolRounds ? toolSpecs : []
+                        )
+                        for try await event in stream {
+                            try Task.checkCancellation()
+                            lastProgress.withLock { $0 = .now }
+                            if reply.stopRequested.withLock({ $0 }) {
+                                return .failed("Stopped")
+                            }
+                            switch event {
+                            case .delta(let chunk):
+                                accumulated += chunk
+                                await self.showProgress(accumulated, of: messageID, in: chat)
+                            case .toolCall(let name, let arguments):
+                                pendingToolCalls.append((name, arguments))
+                            case .completed(let input, let output):
+                                tokenCounts.withLock {
+                                    $0.in += input
+                                    $0.out += output
+                                }
+                            }
                         }
-                        turns.append(LocalChatTurn(role: .tool(name: tool.name), text: resultText))
-                    } else {
-                        turns.append(
-                            LocalChatTurn(role: .tool(name: call.name), text: "Unknown tool '\(call.name)'."))
+
+                        try Task.checkCancellation()
+                        if pendingToolCalls.isEmpty {
+                            return .answered(text: accumulated, author: model)
+                        }
+
+                        if !accumulated.isEmpty {
+                            turns.append(LocalChatTurn(role: .assistant, text: accumulated))
+                        }
+                        for call in pendingToolCalls {
+                            try Task.checkCancellation()
+                            lastProgress.withLock { $0 = .now }
+                            if reply.stopRequested.withLock({ $0 }) { return .failed("Stopped") }
+                            if let tool = tools.first(where: { $0.name == call.name }) {
+                                await self.taint(chat, to: tool.outputTier)
+                                await self.emitToolCalled(chat: chat, name: tool.name, tier: tool.outputTier)
+                                let context = ToolContext(requestID: messageID, chatID: chat)
+                                let resultText: String
+                                do {
+                                    resultText = try await tool.execute(call.arguments, context).text
+                                } catch is CancellationError {
+                                    return .failed("Stopped")
+                                } catch {
+                                    resultText = "Tool error: \(error.localizedDescription)"
+                                }
+                                lastProgress.withLock { $0 = .now }
+                                turns.append(LocalChatTurn(role: .tool(name: tool.name), text: resultText))
+                            } else {
+                                turns.append(
+                                    LocalChatTurn(role: .tool(name: call.name), text: "Unknown tool '\(call.name)'."))
+                            }
+                        }
                     }
+                    return .answered(text: "", author: model)
+                } catch is CancellationError {
+                    return nil
+                } catch {
+                    return .failed(error.localizedDescription)
                 }
             }
 
-            try? await configuration.auditLog.append(
-                AuditRecord(
-                    time: Date(), tier: tier(of: chat), kind: .chat, model: model, zeroRetention: true,
-                    tokensIn: totalTokensIn, tokensOut: totalTokensOut, succeeded: true))
-            return .answered(text: "", author: model)
-        } catch {
-            try? await configuration.auditLog.append(
-                AuditRecord(
-                    time: Date(), tier: tier(of: chat), kind: .chat, model: model, zeroRetention: true,
-                    tokensIn: totalTokensIn, tokensOut: totalTokensOut, succeeded: false))
-            return .failed(error.localizedDescription)
+            // Stop signal: wakes immediately when stop(in:) is called, even if the local stream is stalled.
+            group.addTask {
+                for await _ in stopSignal {}
+                return Task.isCancelled ? nil : .failed("Stopped")
+            }
+
+            // Watchdog: bounds how long a stalled local model call can stay in flight.
+            group.addTask {
+                let tick = min(timeout.idle / 4, .milliseconds(250))
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: tick)
+                    if Task.isCancelled { return nil }
+                    let now = ContinuousClock.now
+                    if now - lastProgress.withLock({ $0 }) > timeout.idle || now - started > timeout.total {
+                        return .timedOut
+                    }
+                }
+                return nil
+            }
+
+            var result: Outcome = .failed("The reply ended without an answer")
+            for await candidate in group {
+                if let candidate {
+                    result = candidate
+                    break
+                }
+            }
+            group.cancelAll()
+            return result
         }
+
+        let (tokensIn, tokensOut) = tokenCounts.withLock { ($0.in, $0.out) }
+        let succeeded: Bool =
+            if case .answered = outcome { true } else { false }
+        try? await configuration.auditLog.append(
+            AuditRecord(
+                time: Date(), tier: tier(of: chat), kind: .chat, model: model, zeroRetention: true,
+                tokensIn: tokensIn, tokensOut: tokensOut, succeeded: succeeded))
+        return outcome
     }
 
     /// A tool result raised the chat to `tier`: store it and tell views.

@@ -34,6 +34,23 @@ private final class FakeLocalModelRunner: LocalModelRunner, Sendable {
     }
 }
 
+private final class HangingLocalModelRunner: LocalModelRunner, Sendable {
+    let terminated = Mutex(false)
+
+    func stream(
+        model: ModelID,
+        systemPrompt: String,
+        messages: [LocalChatTurn],
+        tools: [LocalToolSpec]
+    ) -> AsyncThrowingStream<LocalStreamEvent, any Error> {
+        return AsyncThrowingStream { continuation in
+            continuation.onTermination = { _ in
+                self.terminated.withLock { $0 = true }
+            }
+        }
+    }
+}
+
 @Suite struct LocalGemmaTests {
     @Test func p2PrefersLocalGemmaBeforeAppleOnDeviceByDefault() {
         let availability = Router.Availability(
@@ -189,6 +206,81 @@ private final class FakeLocalModelRunner: LocalModelRunner, Sendable {
         #expect(archivedOriginal?.summary.isArchived == true)
         #expect(archivedOriginal?.messages.last?.text == "Hello from Gemma 4!")
 
+        try await engine.close()
+    }
+
+    @Test func stopCancelsStalledLocalGemmaReplyPromptly() async throws {
+        let runner = HangingLocalModelRunner()
+        let apple = ScriptedProvider.apple()
+        let config = ChatEngine.Configuration(
+            store: InMemoryChatStore(),
+            workingState: .inMemory,
+            providers: .scripted([apple]),
+            routing: .byTier(privateCloudCompute: .missingEntitlement),
+            callTimeout: CallTimeout(idle: .seconds(30), total: .seconds(60)),
+            localRunner: runner,
+            localGemmaModel: .gemma4E4B
+        )
+        let engine = try await ChatEngine.open(config)
+        let chat = try await engine.newChat()
+        try await engine.send("Show me the latest 3 tweets by Jeremy Howard.", label: .p2, in: chat.id)
+
+        // Wait until the streaming placeholder is in place.
+        let _: Bool = try await eventually(.seconds(2)) {
+            let messages = try await engine.messages(in: chat.id)
+            return messages.last?.status == .streaming ? true : nil
+        }
+
+        let stopFinished = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                try? await engine.stop(in: chat.id)
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(1))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+
+        #expect(stopFinished, "stop(in:) hung while local Gemma stream was stalled")
+        #expect(runner.terminated.withLock { $0 }, "local runner stream was never cancelled")
+        let messages = try await engine.messages(in: chat.id)
+        #expect(messages.last?.status == MessageStatus.stopped)
+        if stopFinished {
+            try await engine.close()
+        }
+    }
+
+    @Test func stalledLocalGemmaTimesOutAndFallsBack() async throws {
+        let runner = HangingLocalModelRunner()
+        let apple = ScriptedProvider.apple()
+        apple.script(.text("Fallback from Apple on-device."))
+        let config = ChatEngine.Configuration(
+            store: InMemoryChatStore(),
+            workingState: .inMemory,
+            providers: .scripted([apple]),
+            routing: .byTier(privateCloudCompute: .missingEntitlement),
+            callTimeout: CallTimeout(idle: .milliseconds(250), total: .seconds(2)),
+            localRunner: runner,
+            localGemmaModel: .gemma4E4B
+        )
+        let engine = try await ChatEngine.open(config)
+        let chat = try await engine.newChat()
+        try await engine.send("Show me the latest 3 tweets by Jeremy Howard.", label: .p2, in: chat.id)
+
+        let settled: ChatMessage = try await eventually(.seconds(2)) {
+            let messages = try await engine.messages(in: chat.id)
+            guard let last = messages.last, last.role == .assistant, last.status != .streaming else { return nil }
+            return last
+        }
+
+        #expect(runner.terminated.withLock { $0 }, "stalled local runner stream was never cancelled on timeout")
+        #expect(settled.status == .complete)
+        #expect(settled.author == .appleOnDevice)
+        #expect(settled.text == "Fallback from Apple on-device.")
         try await engine.close()
     }
 }
