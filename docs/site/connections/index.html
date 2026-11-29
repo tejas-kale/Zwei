@@ -19,9 +19,9 @@
   </nav>
 
   <main>
-    <h1>Connected Apps (Gmail &amp; X)</h1>
+    <h1>Connected Apps (Gmail, X &amp; GitHub)</h1>
     <p class="lead">
-      Connect read-only Gmail and X accounts using your own OAuth 2.0 native-app Client IDs. Tokens stay in Apple Keychain and sync across your devices via iCloud Keychain.
+      Connect read-only Gmail, X, and GitHub accounts using your own OAuth 2.0 native-app Client IDs or a GitHub Personal Access Token. Tokens stay in Apple Keychain and sync across your devices via iCloud Keychain.
     </p>
 
     <figure>
@@ -59,9 +59,26 @@
       <li>Optionally adjust <strong>Posts per request</strong> (default cap in Settings) to limit how many posts each search reads.</li>
     </ol>
 
+    <h2>GitHub (Read-only)</h2>
+    <p>
+      Zwei can list your recently updated repositories, search issues and pull requests, read issue/PR threads and comments, and check notifications. It is strictly read-only and never creates, edits, or comments on GitHub.
+    </p>
+
+    <ol>
+      <li>Open <a href="https://github.com/settings/personal-access-tokens/new">GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens</a>.</li>
+      <li>Select the repositories you want Zwei to read (either all repositories or only selected ones).</li>
+      <li>Under <strong>Repository permissions</strong>, grant <strong>Read-only</strong> access to <strong>Metadata</strong>, <strong>Issues</strong>, and <strong>Pull requests</strong>.</li>
+      <li>Generate the token and copy it (<code>github_pat_…</code>).</li>
+      <li>Paste it into <strong>Settings → Connections → GitHub</strong> in Zwei and tap <strong>Save</strong>.</li>
+    </ol>
+
+    <div class="callout">
+      <strong>Notifications:</strong> GitHub’s notifications endpoint does not yet support fine-grained tokens. If you also want Zwei to read your GitHub notifications, create a <a href="https://github.com/settings/tokens/new">Classic Personal Access Token</a> (<code>ghp_…</code>) with the <code>notifications</code> scope (plus <code>repo</code> for private repositories or <code>public_repo</code> for public ones).
+    </div>
+
     <h2>Disconnecting</h2>
     <p>
-      Tap <strong>Disconnect Gmail</strong> or <strong>Disconnect X</strong> in Settings at any time to revoke and remove the tokens from Keychain.
+      Tap <strong>Disconnect</strong> under Gmail, X, or GitHub in Settings at any time to revoke and remove the credentials from Keychain.
     </p>
   </main>
 

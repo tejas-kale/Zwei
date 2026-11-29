@@ -6,6 +6,7 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     let chat: ChatID
     @State private var draft = ""
+    @FocusState private var isComposerFocused: Bool
 
     var body: some View {
         let messages = model.messages(in: chat)
@@ -49,6 +50,10 @@ struct ChatView: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 24)
                 }
+                .scrollDismissesKeyboard(.interactively)
+                #if os(iOS)
+                    .onTapGesture { isComposerFocused = false }
+                #endif
                 .onChange(of: messages.last?.text) {
                     if let last = messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
@@ -88,6 +93,7 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 10) {
             TextField(composerPlaceholder, text: $draft, axis: .vertical)
+                .focused($isComposerFocused)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
                 .font(.body)
@@ -168,6 +174,9 @@ struct ChatView: View {
         // Not yet labelled: send as P2 (fail closed).
         model.send(text, label: model.draftLabel(for: text, in: chat)?.label ?? .p2, in: chat)
         draft = ""
+        #if os(iOS)
+            isComposerFocused = false
+        #endif
     }
 }
 

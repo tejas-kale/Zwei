@@ -460,7 +460,7 @@ struct SettingsView: View {
         } header: {
             Text("X")
         } footer: {
-            Link("Connections setup guide ↗", destination: AppModel.connectionsDocsURL)
+            Text("Read-only access. Tokens stay in your iCloud Keychain.")
         }
     }
 
@@ -499,7 +499,10 @@ struct SettingsView: View {
         } header: {
             Text("GitHub")
         } footer: {
-            Text("Read-only Personal Access Token synced through your iCloud Keychain.")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Read-only Personal Access Token synced through your iCloud Keychain.")
+                Link("Connections setup guide ↗", destination: AppModel.connectionsDocsURL)
+            }
         }
     }
 }
