@@ -125,6 +125,22 @@ public enum ReplyFailure: Hashable, Codable, Sendable {
     case spendingLimit(String)
     /// Routing had no model this message may go to (for example no PCC entitlement and no OpenRouter models).
     case noModelAvailable
+    /// The user denied sending this P2 chat to OpenRouter, so nothing was sent and there is no answer.
+    case approvalDenied
+
+    /// What the reply shows in place of an answer.
+    public var message: String {
+        switch self {
+        case .timedOut: "The model took too long to answer"
+        case .providerError(let detail): "Failed: \(detail)"
+        case .interrupted: "Interrupted when Zwei closed"
+        case .zeroRetentionRequired: "Not sent: OpenRouter must require zero data retention"
+        case .spendingLimit(let detail): "OpenRouter spending limit reached, not retried: \(detail)"
+        case .noModelAvailable: "No model this message may go to is set up"
+        case .approvalDenied:
+            "Not sent: you denied sending this sensitive chat to OpenRouter, and no on-device or private model could answer"
+        }
+    }
 }
 
 public enum MessageStatus: Hashable, Codable, Sendable {

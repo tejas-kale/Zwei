@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import ZweiDomain
 
 /// One scripted answer from a ``ScriptedOpenRouter``.
 public enum ScriptedOpenRouterReply: Sendable, Hashable {
@@ -72,6 +73,8 @@ public struct OpenRouterRequest: Sendable, Hashable {
     public var apiKey: String?
     /// The last user message's text.
     public var prompt: String
+    /// The user and assistant messages the request carried, in order.
+    public var transcript: [ScriptedRequest.Turn]
 }
 
 final class ScriptedOpenRouterProtocol: URLProtocol, @unchecked Sendable {
@@ -101,7 +104,11 @@ final class ScriptedOpenRouterProtocol: URLProtocol, @unchecked Sendable {
             requiresZeroRetention: provider?["zdr"] as? Bool ?? false,
             dataCollection: provider?["data_collection"] as? String,
             apiKey: request.value(forHTTPHeaderField: "Authorization").map { String($0.trimmingPrefix("Bearer ")) },
-            prompt: prompt)
+            prompt: prompt,
+            transcript: messages.compactMap { message in
+                guard let role = (message["role"] as? String).flatMap(Role.init(rawValue:)) else { return nil }
+                return ScriptedRequest.Turn(role: role, text: Self.text(of: message))
+            })
         let (status, chunks) = Self.response(to: fake?.answer(recorded), model: recorded.model)
         let contentType = status == 200 ? "text/event-stream" : "application/json"
         let http = HTTPURLResponse(

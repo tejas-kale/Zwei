@@ -109,6 +109,17 @@ public actor ChatEngine {
     private var chatsByID: [ChatID: StoredChat]
     private var replies: [ChatID: Reply] = [:]
     private var subscribers: [UUID: AsyncStream<ChatEvent>.Continuation] = [:]
+    /// Approval requests waiting for the user, each with the reply that waits on it.
+    private var approvals: [ApprovalID: PendingApproval] = [:]
+
+    private struct PendingApproval {
+        let request: ApprovalRequest
+        let continuation: CheckedContinuation<ApprovalAnswer, Never>
+    }
+
+    private enum ApprovalAnswer {
+        case approved, denied, stopped
+    }
 
     private final class Reply: Sendable {
         let messageID: MessageID
@@ -383,6 +394,8 @@ public actor ChatEngine {
     public func stop(in chat: ChatID) async throws {
         guard let reply = replies[chat] else { return }
         reply.stopRequested.withLock { $0 = true }
+        // A reply waiting for approval stops without sending anything.
+        for (id, pending) in approvals where pending.request.chatID == chat { answer(id, with: .stopped) }
         if let conversation = reply.conversation.withLock({ $0 }) {
             // The kit's abort returns once the provider call ends, which a hung provider may never do; the watchdog
             // bounds the wait below instead.
@@ -420,6 +433,33 @@ public actor ChatEngine {
             throw ChatEngineError.noStrongerModel(chat)
         }
         try await startReply(in: chat, prompt: prompt, replacing: last, action: .askStronger)
+    }
+
+    /// Approves the one call an approval card asked about. The waiting reply makes that call, and only that one: a
+    /// later call to OpenRouter in this chat asks again.
+    ///
+    /// - Throws: ``ChatEngineError/noPendingApproval(_:)`` when no reply waits for it (answered already, or stopped).
+    public func approve(_ approval: ApprovalID) throws {
+        guard approvals[approval] != nil else { throw ChatEngineError.noPendingApproval(approval) }
+        answer(approval, with: .approved)
+    }
+
+    /// Denies the call an approval card asked about. Nothing is sent; the reply ends as
+    /// ``ReplyFailure/approvalDenied``.
+    ///
+    /// - Throws: ``ChatEngineError/noPendingApproval(_:)`` when no reply waits for it (answered already, or stopped).
+    public func deny(_ approval: ApprovalID) throws {
+        guard approvals[approval] != nil else { throw ChatEngineError.noPendingApproval(approval) }
+        answer(approval, with: .denied)
+    }
+
+    /// The approval requests waiting for an answer, for a view that subscribes late.
+    public func pendingApprovals() -> [ApprovalRequest] { approvals.values.map(\.request) }
+
+    private func answer(_ approval: ApprovalID, with answer: ApprovalAnswer) {
+        guard let pending = approvals.removeValue(forKey: approval) else { return }
+        emit(.approvalEnded(approval))
+        pending.continuation.resume(returning: answer)
     }
 
     /// What is not set up, and so how routing falls back. Empty when everything routing can use is there.
@@ -540,7 +580,21 @@ public actor ChatEngine {
                     outcome = .refused(.spendingLimit(detail))
                 }
                 failures.append(Router.Failure(model: model, reason: reason))
-                if case .call(let next) = route(in: chat, after: failures, action: action) {
+                var route = route(in: chat, after: failures, action: action)
+                if case .requestApproval(let candidate) = route {
+                    switch await askApproval(of: candidate, for: prompt, in: chat, reply: reply) {
+                    case .approved:
+                        // The approval covers this one call: once made, the model is among the failures or the
+                        // reply has settled.
+                        route = self.route(in: chat, after: failures, action: action, approved: candidate)
+                    case .denied:
+                        outcome = .refused(.approvalDenied)
+                        route = .stop
+                    case .stopped:
+                        route = .stop
+                    }
+                }
+                if case .call(let next) = route {
                     if case .timedOut = outcome, let abandoned = reply.conversation.withLock({ $0 }) {
                         Task { try? await abandoned.abort() }
                     }
@@ -552,6 +606,21 @@ public actor ChatEngine {
             }
             await settle(chat, reply: reply, outcome: outcome)
             return
+        }
+    }
+
+    /// Shows the approval card for a call to `model` and waits for the user's answer, or for the reply to stop.
+    private func askApproval(
+        of model: ModelID, for prompt: ChatMessage, in chat: ChatID, reply: Reply
+    ) async -> ApprovalAnswer {
+        guard !reply.stopRequested.withLock({ $0 }), let stored = chatsByID[chat] else { return .stopped }
+        let transcript = Self.answeredTurns(before: stored.messages).map { ApprovalRequest.Turn(role: $0.role, text: $0.text) }
+            + [ApprovalRequest.Turn(role: .user, text: prompt.text)]
+        let request = ApprovalRequest(
+            chatID: chat, messageID: reply.messageID, model: model, transcript: transcript)
+        return await withCheckedContinuation { continuation in
+            approvals[request.id] = PendingApproval(request: request, continuation: continuation)
+            emit(.approvalRequested(request))
         }
     }
 
@@ -793,19 +862,26 @@ public actor ChatEngine {
         return conversation
     }
 
-    /// The kit entries that replay a chat's answered turns before its last user message (the prompt about to be
-    /// sent). Replies that never answered are left out.
-    private static func history(before messages: [ChatMessage]) -> [EntryDraft] {
+    /// A chat's answered turns before its last user message (the prompt about to be sent): what a model is sent
+    /// before the prompt. Replies that never answered are left out.
+    private static func answeredTurns(before messages: [ChatMessage]) -> [ChatMessage] {
         guard let prompt = messages.lastIndex(where: { $0.role == .user }) else { return [] }
-        return messages[..<prompt].compactMap { message in
+        return messages[..<prompt].filter { message in
+            switch message.role {
+            case .user: true
+            case .assistant: message.status == .complete || (message.status == .stopped && !message.text.isEmpty)
+            }
+        }
+    }
+
+    /// The kit entries that replay ``answeredTurns(before:)``.
+    private static func history(before messages: [ChatMessage]) -> [EntryDraft] {
+        answeredTurns(before: messages).map { message in
             switch message.role {
             case .user:
                 let user = UserMessage(content: [.text(message.text)], timestamp: message.createdAt)
                 return EntryDraft(kind: .user, model: [.user(user)])
             case .assistant:
-                guard message.status == .complete || (message.status == .stopped && !message.text.isEmpty) else {
-                    return nil
-                }
                 let assistant = AssistantMessage(
                     content: [.text(message.text)], provider: ProviderID(message.author?.provider ?? ""),
                     model: message.author?.model ?? "", timestamp: message.createdAt)

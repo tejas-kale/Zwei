@@ -103,6 +103,19 @@ final class EngineHarness: Sendable {
         }
     }
 
+    /// Waits for the n-th (1-based) approval request in `chat`.
+    func approvalRequest(number n: Int = 1, in chat: ChatID, timeout: Duration = .seconds(10)) async throws
+        -> ApprovalRequest
+    {
+        try await eventually(timeout) {
+            let requests = self.events.compactMap { event -> ApprovalRequest? in
+                if case .approvalRequested(let request) = event, request.chatID == chat { return request }
+                return nil
+            }
+            return requests.count >= n ? requests[n - 1] : nil
+        }
+    }
+
     /// Waits until the engine has emitted `event`.
     func waitFor(_ event: ChatEvent, timeout: Duration = .seconds(5)) async throws {
         _ = try await eventually(timeout) { self.events.contains(event) ? true : nil }
