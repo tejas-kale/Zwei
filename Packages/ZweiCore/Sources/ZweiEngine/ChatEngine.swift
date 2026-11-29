@@ -487,11 +487,37 @@ public actor ChatEngine {
                 conversation = try await existing.fork(at: entries[lastUser - 1].id, agent: agent)
             }
         } else {
-            conversation = try await harness.createConversation(agent: agent)
+            // No working state on this device yet (a chat synced from another device, or one whose history another
+            // device changed): start one from the chat's history before the prompt.
+            let history = Self.history(before: stored.messages)
+            conversation = try await harness.createConversation(agent: agent) { tx, id in
+                for message in history { try await tx.append(message, to: id) }
+            }
         }
         stored.workingState = String(conversation.id.rawValue)
         try await save(stored)
         return conversation
+    }
+
+    /// The kit entries that replay a chat's answered turns before its last user message (the prompt about to be
+    /// sent). Replies that never answered are left out.
+    private static func history(before messages: [ChatMessage]) -> [EntryDraft] {
+        guard let prompt = messages.lastIndex(where: { $0.role == .user }) else { return [] }
+        return messages[..<prompt].compactMap { message in
+            switch message.role {
+            case .user:
+                let user = UserMessage(content: [.text(message.text)], timestamp: message.createdAt)
+                return EntryDraft(kind: .user, model: [.user(user)])
+            case .assistant:
+                guard message.status == .complete || (message.status == .stopped && !message.text.isEmpty) else {
+                    return nil
+                }
+                let assistant = AssistantMessage(
+                    content: [.text(message.text)], provider: ProviderID(message.author?.provider ?? ""),
+                    model: message.author?.model ?? "", timestamp: message.createdAt)
+                return EntryDraft(kind: .assistant, model: [.assistant(assistant)])
+            }
+        }
     }
 
     private static func conversation(_ workingState: String?, in harness: Harness) async throws -> Conversation? {

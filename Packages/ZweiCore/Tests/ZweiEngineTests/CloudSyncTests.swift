@@ -25,6 +25,23 @@ import ZweiEngine
         #expect(messages.map(\.status) == [.complete, .complete])
     }
 
+    @Test func theMacContinuesAPhoneChatWithItsWholeHistory() async throws {
+        let phone = try await device(replies: .text("Noted: blue."))
+        let chat = try await phone.engine.newChat()
+        try await phone.engine.send("My bike is blue", label: .p1, in: chat.id)
+        _ = try await phone.settledReply(in: chat.id)
+
+        let macModel = ScriptedProvider(id: "apple", models: ["on-device"])
+        let mac = try await device(macModel, replies: [.text("Blue.")])
+        try await mac.engine.send("What colour is my bike?", label: .p1, in: chat.id)
+        _ = try await mac.settledReply(in: chat.id)
+
+        // The Mac's own working state starts from the synced history; the phone's never left the phone.
+        #expect(
+            macModel.requests.last?.transcript.map(\.text)
+                == ["My bike is blue", "Noted: blue.", "What colour is my bike?"])
+    }
+
     // MARK: Helpers
 
     /// A device: its own engine, local store and in-memory working state, syncing through the shared cloud.
