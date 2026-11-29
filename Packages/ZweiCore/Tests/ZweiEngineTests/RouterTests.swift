@@ -8,12 +8,12 @@ import ZweiEngine
 
     static func next(
         _ tier: Tier, _ failures: [(ModelID, Router.Failure.Reason)] = [], action: Router.Action = .send,
-        availability: Router.Availability = everything
+        availability: Router.Availability = everything, approved: ModelID? = nil
     ) -> Router.Route {
         Router.next(
             Router.Request(
                 tier: tier, failures: failures.map { Router.Failure(model: $0.0, reason: $0.1) }, action: action,
-                availability: availability))
+                availability: availability, approved: approved))
     }
 
     @Test func p0AndP1TryPCCThenEachOpenRouterModelOnRateLimits() {
@@ -47,9 +47,62 @@ import ZweiEngine
             Self.next(.p1, availability: Router.Availability(privateCloudCompute: false, openRouterModels: [])) == .stop)
     }
 
-    @Test func p2StaysOnDeviceAndNeverReachesOpenRouter() {
+    @Test func p2GoesOnDeviceThenPCCOnAnyFailure() {
         #expect(Self.next(.p2) == .call(.appleOnDevice))
-        #expect(Self.next(.p2, [(.appleOnDevice, .contextOverflow)]) == .stop)
+        for reason in [Router.Failure.Reason.contextOverflow, .error, .timedOut] {
+            #expect(Self.next(.p2, [(.appleOnDevice, reason)]) == .call(.applePrivateCloudCompute))
+        }
+    }
+
+    @Test func p2ReachesOpenRouterOnlyThroughAnApprovalOfThatOneModel() {
+        let failed: [(ModelID, Router.Failure.Reason)] = [
+            (.appleOnDevice, .contextOverflow), (.applePrivateCloudCompute, .error),
+        ]
+        #expect(Self.next(.p2, failed) == .requestApproval(.openRouter("a/one")))
+        #expect(Self.next(.p2, failed, approved: .openRouter("a/one")) == .call(.openRouter("a/one")))
+        // Approving one model does not approve another.
+        #expect(Self.next(.p2, failed, approved: .openRouter("b/two")) == .requestApproval(.openRouter("a/one")))
+        // A rate limit moves on to the next model, which needs its own approval.
+        let rateLimited = failed + [(.openRouter("a/one"), .rateLimited)]
+        #expect(Self.next(.p2, rateLimited, approved: .openRouter("a/one")) == .requestApproval(.openRouter("b/two")))
+        #expect(Self.next(.p2, failed + [(.openRouter("a/one"), .spendingLimit)]) == .stop)
+    }
+
+    @Test func withoutPCCP2AsksToUseOpenRouterAfterOnDevice() {
+        let noPCC = Router.Availability(privateCloudCompute: false, openRouterModels: ["a/one"])
+        #expect(Self.next(.p2, [(.appleOnDevice, .error)], availability: noPCC) == .requestApproval(.openRouter("a/one")))
+        let nothing = Router.Availability(privateCloudCompute: false, openRouterModels: [])
+        #expect(Self.next(.p2, [(.appleOnDevice, .error)], availability: nothing) == .stop)
+    }
+
+    /// A P1 call to OpenRouter that a P2 tool result cut off starts again at P2: on-device first.
+    @Test func aCallCutOffWhenTheChatBecameP2MovesOnToOnDevice() {
+        #expect(Self.next(.p2, [(.openRouter("a/one"), .tierRose)]) == .call(.appleOnDevice))
+    }
+
+    @Test func p2HasNoStrongerModel() {
         #expect(Self.next(.p2, action: .askStronger) == .stop)
+    }
+
+    /// Whatever failed before, every call a P2 request routes to is on-device or PCC: OpenRouter only ever comes as
+    /// an approval request.
+    @Test func p2NeverCallsOpenRouterUnapproved() {
+        let models: [ModelID] = [.appleOnDevice, .applePrivateCloudCompute, .openRouter("a/one"), .openRouter("b/two")]
+        let reasons: [Router.Failure.Reason] = [
+            .quotaReached, .contextOverflow, .rateLimited, .spendingLimit, .timedOut, .error, .tierRose,
+        ]
+        var histories: [[(ModelID, Router.Failure.Reason)]] = [[]]
+        for _ in 0..<3 {
+            histories = histories.flatMap { history in
+                [history] + models.flatMap { model in reasons.map { history + [(model, $0)] } }
+            }
+        }
+        for history in histories {
+            for action in [Router.Action.send, .askStronger] {
+                if case .call(let model) = Self.next(.p2, history, action: action) {
+                    #expect(model.provider != ModelID.openRouterProvider, "\(history)")
+                }
+            }
+        }
     }
 }

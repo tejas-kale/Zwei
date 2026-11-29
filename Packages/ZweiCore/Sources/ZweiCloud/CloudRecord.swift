@@ -42,7 +42,7 @@ public enum PlainField: String, Sendable, Hashable, CaseIterable {
     case authorModel
     /// How a message settled: `complete`, `stopped`, `failed.timedOut`, `failed.providerError` or `failed.interrupted`.
     case status
-    /// Reserved for the chat's tier (P0, P1 or P2), which a later ticket stores with the chat. It only ever rises.
+    /// The chat's tier (`P0`, `P1` or `P2`): its taint, which only ever rises. Devices merge it by taking the higher.
     case tier
 }
 

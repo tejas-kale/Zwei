@@ -13,6 +13,9 @@ public enum ScriptedReply: Sendable, Hashable {
     /// Sends nothing for this long, as a stalled connection would, then fails. The kit cannot cancel a fake's
     /// wait, so the call stays busy for the whole duration even after the engine gives up on it.
     case stall(for: Duration)
+    /// Asks to call a tool with these string arguments. The kit runs the tool and calls the model again with its
+    /// result, which takes the next scripted reply.
+    case toolCall(String, [String: String])
 }
 
 /// A fake model provider for tests and SwiftUI previews.
@@ -75,6 +78,8 @@ public final class ScriptedProvider: Sendable {
             switch next {
             case .text(let text): return .text(text)
             case .failure(let message): return .error(message)
+            case .toolCall(let name, let arguments):
+                return FauxResponse([.toolCall(name, arguments.mapValues(JSONValue.string))])
             case .stall(let duration):
                 try? await Task.sleep(for: duration)
                 return .error("Stalled call ended")

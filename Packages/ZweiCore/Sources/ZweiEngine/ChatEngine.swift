@@ -50,6 +50,8 @@ public actor ChatEngine {
         public var credentials: Credentials
         /// Where every model call the engine makes is recorded.
         public var auditLog: any AuditLog
+        /// The tools the model may call. Each declares the tier of what it returns, which taints the chat.
+        public var tools: [ChatTool]
 
         /// Where the engine keeps provider API keys (the OpenRouter key).
         public enum Credentials: Sendable {
@@ -78,7 +80,8 @@ public actor ChatEngine {
         public init(
             store: any ChatStore, workingState: WorkingState, providers: Providers, routing: Routing,
             callTimeout: CallTimeout = .standard, labelling: Labelling = .none, openRouter: OpenRouter? = nil,
-            credentials: Credentials = .inMemory, auditLog: any AuditLog = InMemoryAuditLog()
+            credentials: Credentials = .inMemory, auditLog: any AuditLog = InMemoryAuditLog(),
+            tools: [ChatTool] = []
         ) {
             self.store = store
             self.workingState = workingState
@@ -89,6 +92,7 @@ public actor ChatEngine {
             self.openRouter = openRouter
             self.credentials = credentials
             self.auditLog = auditLog
+            self.tools = tools
         }
     }
 
@@ -104,11 +108,23 @@ public actor ChatEngine {
     private let credentials: any CredentialStore
     private let gate: ZeroRetentionGate
     private let recorder: AuditRecorder
+    private let callGuard: CallGuard
     private let lockedPath: String?
     let labeller: Labeller
     private var chatsByID: [ChatID: StoredChat]
     private var replies: [ChatID: Reply] = [:]
     private var subscribers: [UUID: AsyncStream<ChatEvent>.Continuation] = [:]
+    /// Approval requests waiting for the user, each with the reply that waits on it.
+    private var approvals: [ApprovalID: PendingApproval] = [:]
+
+    private struct PendingApproval {
+        let request: ApprovalRequest
+        let continuation: CheckedContinuation<ApprovalAnswer, Never>
+    }
+
+    private enum ApprovalAnswer {
+        case approved, denied, stopped
+    }
 
     private final class Reply: Sendable {
         let messageID: MessageID
@@ -160,35 +176,43 @@ public actor ChatEngine {
                 case .sqlite(let url): .sqlite(at: url)
                 }
             // The engine owns retrying and falling back, so the kit must surface a failed call at once.
-            // Partial replies commit (and so stream to views) every 50 ms. A PCC context overflow must fail the call,
-            // so the router escalates to a bigger model, rather than have the kit compact the history away.
+            // Partial replies commit (and so stream to views) every 50 ms. An on-device (8K) or PCC (32K) context
+            // overflow must fail the call, so the router escalates to a bigger model, rather than have the kit compact
+            // the history away.
+            let noCompaction = Settings.Compaction(enabled: false)
             let settings = Settings(
                 stream: Settings.Stream(maxRetries: 0), retry: Settings.Retry(enabled: false),
-                compaction: Settings.Compaction(modelOverrides: [.applePrivateCloudCompute: Settings.Compaction(enabled: false)]),
+                compaction: Settings.Compaction(
+                    modelOverrides: [.appleOnDevice: noCompaction, .applePrivateCloudCompute: noCompaction]),
                 progress: Settings.Progress(partialInterval: .milliseconds(50)))
             let gate = ZeroRetentionGate(registered: openRouter)
             let recorder = AuditRecorder(log: configuration.auditLog, gate: gate)
+            let callGuard = CallGuard()
+            var extensions = [recorder.extension]
+            if !configuration.tools.isEmpty {
+                extensions.append(Extension("zwei-tools", tools: configuration.tools.map { $0.kitTool(guard: callGuard) }))
+            }
             let harness = try await Harness.open(
-                storage, models: models, extensions: [recorder.extension], settings: settings)
+                storage, models: models, extensions: extensions, settings: settings)
 
             var chats: [ChatID: StoredChat] = [:]
             for var chat in try await configuration.store.loadChats() {
+                // A chat stored without its taint (by an older build) takes its messages' labels.
+                let tainted = chat.summary.raiseTier(to: Self.tier(of: chat.messages))
                 var interrupted = false
                 for index in chat.messages.indices where chat.messages[index].status == .streaming {
                     chat.messages[index].status = .failed(.interrupted)
                     interrupted = true
                 }
-                if interrupted {
-                    try await configuration.store.save(chat)
-                    if let conversation = try await Self.conversation(chat.workingState, in: harness) {
-                        try? await conversation.abort()
-                    }
+                if interrupted || tainted { try await configuration.store.save(chat) }
+                if interrupted, let conversation = try await Self.conversation(chat.workingState, in: harness) {
+                    try? await conversation.abort()
                 }
                 chats[chat.summary.id] = chat
             }
             return ChatEngine(
                 configuration: configuration, harness: harness, models: models, credentials: credentials,
-                gate: gate, recorder: recorder, chats: chats, lockedPath: lockedPath)
+                gate: gate, recorder: recorder, callGuard: callGuard, chats: chats, lockedPath: lockedPath)
         } catch {
             WorkingStateLock.release(lockedPath)
             throw error
@@ -197,7 +221,7 @@ public actor ChatEngine {
 
     private init(
         configuration: Configuration, harness: Harness, models: Models, credentials: any CredentialStore,
-        gate: ZeroRetentionGate, recorder: AuditRecorder,
+        gate: ZeroRetentionGate, recorder: AuditRecorder, callGuard: CallGuard,
         chats: [ChatID: StoredChat], lockedPath: String?
     ) {
         self.configuration = configuration
@@ -206,6 +230,8 @@ public actor ChatEngine {
         self.credentials = credentials
         self.gate = gate
         self.recorder = recorder
+        self.callGuard = callGuard
+        for chat in chats.values { callGuard.raise(chat.summary.id, to: chat.summary.tier) }
         chatsByID = chats
         self.lockedPath = lockedPath
         // Every classifier call also lands in the audit log.
@@ -216,6 +242,7 @@ public actor ChatEngine {
             await report(call)
         }
         labeller = Labeller(labelling)
+        callGuard.setOnTaint { [weak self] chat, tier in await self?.taint(chat, to: tier) }
     }
 
     /// Stores the OpenRouter API key in the engine's credential store (the synced Keychain in the app), or removes
@@ -291,9 +318,16 @@ public actor ChatEngine {
                     chat.messages.append(writing)
                 }
             }
+            // Nothing from the store lowers a chat's tier: it keeps the highest of this copy, the store's copy and
+            // the labels of its messages.
+            chat.summary.raiseTier(to: max(current?.summary.tier ?? .p0, Self.tier(of: chat.messages)))
             guard chat != current else { continue }
             chatsByID[id] = chat
+            callGuard.raise(id, to: chat.summary.tier)
             changed = true
+            if let current, chat.summary.tier > current.summary.tier {
+                emit(.chatTierRaised(id, chat.summary.tier))
+            }
             let before = Dictionary(uniqueKeysWithValues: (current?.messages ?? []).map { ($0.id, $0) })
             for message in chat.messages {
                 switch before[message.id] {
@@ -356,11 +390,14 @@ public actor ChatEngine {
             id: id, chatID: chat, role: .user, text: text, label: label, status: .complete, createdAt: now)
         stored.messages.append(message)
         stored.summary.updatedAt = now
+        // The label already holds the rules' hits; a P2 message taints the chat for good.
+        let tainted = stored.summary.raiseTier(to: label)
         if stored.summary.title == Self.untitled, stored.messages.count == 1 {
             stored.summary.title = Self.title(from: text)
         }
         try await save(stored)
         emit(.messageAdded(message))
+        if tainted { emit(.chatTierRaised(chat, stored.summary.tier)) }
         emit(.chatListChanged(chats()))
         try await startReply(in: chat, prompt: message, replacing: nil, action: .send)
         return message
@@ -371,6 +408,8 @@ public actor ChatEngine {
     public func stop(in chat: ChatID) async throws {
         guard let reply = replies[chat] else { return }
         reply.stopRequested.withLock { $0 = true }
+        // A reply waiting for approval stops without sending anything.
+        for (id, pending) in approvals where pending.request.chatID == chat { answer(id, with: .stopped) }
         if let conversation = reply.conversation.withLock({ $0 }) {
             // The kit's abort returns once the provider call ends, which a hung provider may never do; the watchdog
             // bounds the wait below instead.
@@ -404,10 +443,37 @@ public actor ChatEngine {
         guard let last = stored.messages.last, last.role == .assistant, last.status != .streaming,
             let prompt = stored.messages.last(where: { $0.role == .user })
         else { throw ChatEngineError.nothingToAskAgain(chat) }
-        guard case .call = route(for: prompt, after: [], action: .askStronger) else {
+        guard case .call = route(in: chat, after: [], action: .askStronger) else {
             throw ChatEngineError.noStrongerModel(chat)
         }
         try await startReply(in: chat, prompt: prompt, replacing: last, action: .askStronger)
+    }
+
+    /// Approves the one call an approval card asked about. The waiting reply makes that call, and only that one: a
+    /// later call to OpenRouter in this chat asks again.
+    ///
+    /// - Throws: ``ChatEngineError/noPendingApproval(_:)`` when no reply waits for it (answered already, or stopped).
+    public func approve(_ approval: ApprovalID) throws {
+        guard approvals[approval] != nil else { throw ChatEngineError.noPendingApproval(approval) }
+        answer(approval, with: .approved)
+    }
+
+    /// Denies the call an approval card asked about. Nothing is sent; the reply ends as
+    /// ``ReplyFailure/approvalDenied``.
+    ///
+    /// - Throws: ``ChatEngineError/noPendingApproval(_:)`` when no reply waits for it (answered already, or stopped).
+    public func deny(_ approval: ApprovalID) throws {
+        guard approvals[approval] != nil else { throw ChatEngineError.noPendingApproval(approval) }
+        answer(approval, with: .denied)
+    }
+
+    /// The approval requests waiting for an answer, for a view that subscribes late.
+    public func pendingApprovals() -> [ApprovalRequest] { approvals.values.map(\.request) }
+
+    private func answer(_ approval: ApprovalID, with answer: ApprovalAnswer) {
+        guard let pending = approvals.removeValue(forKey: approval) else { return }
+        emit(.approvalEnded(approval))
+        pending.continuation.resume(returning: answer)
     }
 
     /// What is not set up, and so how routing falls back. Empty when everything routing can use is there.
@@ -418,27 +484,38 @@ public actor ChatEngine {
 
     // MARK: Replies
 
-    /// The next model for a reply to `prompt`, given the calls that already failed.
-    private func route(for prompt: ChatMessage, after failures: [Router.Failure], action: Router.Action) -> Router.Route {
+    /// The next model for a reply in `chat`, given the calls that already failed and the model the user approved,
+    /// if any. Routing goes by the chat's tier, which already holds the prompt's label.
+    private func route(
+        in chat: ChatID, after failures: [Router.Failure], action: Router.Action, approved: ModelID? = nil
+    ) -> Router.Route {
         switch configuration.routing {
         case .pinned(let model):
             return failures.isEmpty ? .call(model) : .stop
         case .byTier(let access):
-            // An unlabelled prompt counts as the most private.
             return Router.next(
                 Router.Request(
-                    tier: prompt.label ?? .p2, failures: failures, action: action,
+                    tier: tier(of: chat), failures: failures, action: action,
                     availability: Router.Availability(
                         privateCloudCompute: access == .entitled,
-                        openRouterModels: configuration.openRouter?.models ?? [])))
+                        openRouterModels: configuration.openRouter?.models ?? []),
+                    approved: approved))
         }
+    }
+
+    /// The chat's tier; a chat the engine does not know counts as the most private.
+    private func tier(of chat: ChatID) -> Tier { chatsByID[chat]?.summary.tier ?? .p2 }
+
+    /// The highest label among a chat's messages. A user message without a label counts as the most private.
+    private static func tier(of messages: [ChatMessage]) -> Tier {
+        messages.filter { $0.role == .user }.map { $0.label ?? .p2 }.max() ?? .p0
     }
 
     private func startReply(
         in chat: ChatID, prompt: ChatMessage, replacing previous: ChatMessage?, action: Router.Action
     ) async throws {
         var stored = try stored(chat)
-        let first = route(for: prompt, after: [], action: action)
+        let first = route(in: chat, after: [], action: action)
         let model: ModelID? = if case .call(let model) = first { model } else { nil }
         var message: ChatMessage
         if var previous {
@@ -473,16 +550,23 @@ public actor ChatEngine {
     }
 
     /// Submits the reply's prompt to `model`, in the chat's working conversation or, with `freshConversation`, in a
-    /// fork without the last prompt (so it is never in the transcript twice).
+    /// fork without the last prompt (so it is never in the transcript twice). `approved` says the user approved
+    /// this one call (a P2 chat's call to OpenRouter).
     private func call(
-        _ model: ModelID, with prompt: ChatMessage, in chat: ChatID, freshConversation: Bool, for reply: Reply
+        _ model: ModelID, with prompt: ChatMessage, in chat: ChatID, freshConversation: Bool, for reply: Reply,
+        approved: Bool = false
     ) async -> Call {
         guard gate.permits(model) else { return .settled(.refused(.zeroRetentionRequired)) }
+        // The router never sends P2 to OpenRouter unapproved; this holds even if it did.
+        guard CallGuard.permits(model, tier: tier(of: chat), approved: approved) else {
+            return .settled(.refused(.approvalDenied))
+        }
         do {
             let conversation = try await workingConversation(for: chat, model: model, retrying: freshConversation)
             reply.conversation.withLock { $0 = conversation }
-            // An unlabelled prompt counts as the most private.
-            recorder.expect(conversation.id, tier: prompt.label ?? .p2, kind: .chat)
+            // The chat's tier, for the audit log: what the model is sent is as private as the whole chat.
+            recorder.expect(conversation.id, tier: tier(of: chat), kind: .chat)
+            callGuard.expect(conversation.id, chat: chat, model: model, approved: approved)
             let events = try await harness.watchEvents(conversation.id)
             return .submitted(try await conversation.submit(prompt.text, whenBusy: .reject), events)
         } catch {
@@ -501,6 +585,8 @@ public actor ChatEngine {
         var model = first
         var call = call
         var failures: [Router.Failure] = []
+        // The model the user approved for the next call; it covers that call only.
+        var approved: ModelID?
         while true {
             var outcome: Outcome
             switch call {
@@ -512,18 +598,39 @@ public actor ChatEngine {
                     submission, events: events, harness: harness, timeout: configuration.callTimeout
                 ) { text in await self.showProgress(text, of: messageID, in: chat) }
             }
+            if let conversation = reply.conversation.withLock({ $0 }), callGuard.takeCutOff(conversation.id) {
+                // A tool result made the chat too private for this model: route again at the new tier.
+                outcome = .failed(CallGuard.refusal)
+            }
             if let reason = Self.failureReason(outcome, of: model), !reply.stopRequested.withLock({ $0 }) {
                 if reason == .spendingLimit, case .failed(let detail) = outcome {
                     outcome = .refused(.spendingLimit(detail))
                 }
                 failures.append(Router.Failure(model: model, reason: reason))
-                if case .call(let next) = route(for: prompt, after: failures, action: action) {
+                approved = nil
+                var route = route(in: chat, after: failures, action: action)
+                if case .requestApproval(let candidate) = route {
+                    switch await askApproval(of: candidate, for: prompt, in: chat, reply: reply) {
+                    case .approved:
+                        // The approval covers this one call: once made, the model is among the failures or the
+                        // reply has settled.
+                        approved = candidate
+                        route = self.route(in: chat, after: failures, action: action, approved: candidate)
+                    case .denied:
+                        outcome = .refused(.approvalDenied)
+                        route = .stop
+                    case .stopped:
+                        route = .stop
+                    }
+                }
+                if case .call(let next) = route {
                     if case .timedOut = outcome, let abandoned = reply.conversation.withLock({ $0 }) {
                         Task { try? await abandoned.abort() }
                     }
                     model = next
                     showAuthor(next, of: reply.messageID, in: chat)
-                    call = await self.call(next, with: prompt, in: chat, freshConversation: true, for: reply)
+                    call = await self.call(
+                        next, with: prompt, in: chat, freshConversation: true, for: reply, approved: next == approved)
                     continue
                 }
             }
@@ -532,11 +639,36 @@ public actor ChatEngine {
         }
     }
 
+    /// A tool result raised the chat to `tier`: store it and tell views.
+    private func taint(_ chat: ChatID, to tier: Tier) async {
+        guard var stored = chatsByID[chat], stored.summary.raiseTier(to: tier) else { return }
+        try? await save(stored)
+        emit(.chatTierRaised(chat, stored.summary.tier))
+        emit(.chatListChanged(chats()))
+    }
+
+    /// Shows the approval card for a call to `model` and waits for the user's answer, or for the reply to stop.
+    private func askApproval(
+        of model: ModelID, for prompt: ChatMessage, in chat: ChatID, reply: Reply
+    ) async -> ApprovalAnswer {
+        guard !reply.stopRequested.withLock({ $0 }), let stored = chatsByID[chat] else { return .stopped }
+        let transcript =
+            Self.answeredTurns(before: stored.messages).map { ApprovalRequest.Turn(role: $0.role, text: $0.text) }
+            + [ApprovalRequest.Turn(role: .user, text: prompt.text)]
+        let request = ApprovalRequest(
+            chatID: chat, messageID: reply.messageID, model: model, transcript: transcript)
+        return await withCheckedContinuation { continuation in
+            approvals[request.id] = PendingApproval(request: request, continuation: continuation)
+            emit(.approvalRequested(request))
+        }
+    }
+
     /// How a call failed, for the router; `nil` when it answered or was refused before it was sent.
     private static func failureReason(_ outcome: Outcome, of model: ModelID) -> Router.Failure.Reason? {
         switch outcome {
         case .answered, .refused: return nil
         case .timedOut: return .timedOut
+        case .failed(let detail) where detail.contains(CallGuard.refusal): return .tierRose
         case .failed(let detail) where model.provider == ModelID.openRouterProvider:
             switch OpenRouter.classify(detail) {
             case .rateLimited: return .rateLimited
@@ -770,19 +902,26 @@ public actor ChatEngine {
         return conversation
     }
 
-    /// The kit entries that replay a chat's answered turns before its last user message (the prompt about to be
-    /// sent). Replies that never answered are left out.
-    private static func history(before messages: [ChatMessage]) -> [EntryDraft] {
+    /// A chat's answered turns before its last user message (the prompt about to be sent): what a model is sent
+    /// before the prompt. Replies that never answered are left out.
+    private static func answeredTurns(before messages: [ChatMessage]) -> [ChatMessage] {
         guard let prompt = messages.lastIndex(where: { $0.role == .user }) else { return [] }
-        return messages[..<prompt].compactMap { message in
+        return messages[..<prompt].filter { message in
+            switch message.role {
+            case .user: true
+            case .assistant: message.status == .complete || (message.status == .stopped && !message.text.isEmpty)
+            }
+        }
+    }
+
+    /// The kit entries that replay ``answeredTurns(before:)``.
+    private static func history(before messages: [ChatMessage]) -> [EntryDraft] {
+        answeredTurns(before: messages).map { message in
             switch message.role {
             case .user:
                 let user = UserMessage(content: [.text(message.text)], timestamp: message.createdAt)
                 return EntryDraft(kind: .user, model: [.user(user)])
             case .assistant:
-                guard message.status == .complete || (message.status == .stopped && !message.text.isEmpty) else {
-                    return nil
-                }
                 let assistant = AssistantMessage(
                     content: [.text(message.text)], provider: ProviderID(message.author?.provider ?? ""),
                     model: message.author?.model ?? "", timestamp: message.createdAt)
@@ -804,6 +943,7 @@ public actor ChatEngine {
     }
 
     private func save(_ chat: StoredChat) async throws {
+        callGuard.raise(chat.summary.id, to: chat.summary.tier)
         chatsByID[chat.summary.id] = chat
         try await configuration.store.save(chat)
     }

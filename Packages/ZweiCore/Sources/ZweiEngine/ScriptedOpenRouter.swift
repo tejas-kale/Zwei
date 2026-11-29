@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import ZweiDomain
 
 /// One scripted answer from a ``ScriptedOpenRouter``.
 public enum ScriptedOpenRouterReply: Sendable, Hashable {
@@ -11,6 +12,8 @@ public enum ScriptedOpenRouterReply: Sendable, Hashable {
     case outOfCredits
     /// HTTP 403, as OpenRouter answers when a key's budget limit is reached.
     case budgetLimitReached
+    /// Streams a call of this tool with these string arguments (`finish_reason: tool_calls`).
+    case toolCall(String, [String: String])
 }
 
 /// A fake OpenRouter for tests and previews, served on the wire.
@@ -72,6 +75,8 @@ public struct OpenRouterRequest: Sendable, Hashable {
     public var apiKey: String?
     /// The last user message's text.
     public var prompt: String
+    /// The user and assistant messages the request carried, in order.
+    public var transcript: [ScriptedRequest.Turn]
 }
 
 final class ScriptedOpenRouterProtocol: URLProtocol, @unchecked Sendable {
@@ -101,7 +106,11 @@ final class ScriptedOpenRouterProtocol: URLProtocol, @unchecked Sendable {
             requiresZeroRetention: provider?["zdr"] as? Bool ?? false,
             dataCollection: provider?["data_collection"] as? String,
             apiKey: request.value(forHTTPHeaderField: "Authorization").map { String($0.trimmingPrefix("Bearer ")) },
-            prompt: prompt)
+            prompt: prompt,
+            transcript: messages.compactMap { message in
+                guard let role = (message["role"] as? String).flatMap(Role.init(rawValue:)) else { return nil }
+                return ScriptedRequest.Turn(role: role, text: Self.text(of: message))
+            })
         let (status, chunks) = Self.response(to: fake?.answer(recorded), model: recorded.model)
         let contentType = status == 200 ? "text/event-stream" : "application/json"
         let http = HTTPURLResponse(
@@ -144,6 +153,20 @@ final class ScriptedOpenRouterProtocol: URLProtocol, @unchecked Sendable {
                 ]))
             chunks.append("data: [DONE]\n\n")
             return (200, chunks)
+        case .toolCall(let name, let arguments):
+            let encoded = String(decoding: try! JSONSerialization.data(withJSONObject: arguments), as: UTF8.self)
+            let call: [String: Any] = [
+                "index": 0, "id": "call_1", "type": "function", "function": ["name": name, "arguments": encoded],
+            ]
+            return (
+                200,
+                [
+                    sse([
+                        "id": "gen-1", "object": "chat.completion.chunk", "created": 1, "model": model,
+                        "choices": [["index": 0, "delta": ["tool_calls": [call]], "finish_reason": "tool_calls"]],
+                    ]),
+                    "data: [DONE]\n\n",
+                ])
         case .rateLimited:
             return error(429, "Rate limit exceeded: \(model) is temporarily rate-limited upstream")
         case .outOfCredits:

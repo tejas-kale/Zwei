@@ -16,7 +16,12 @@ struct ChatListView: View {
             ForEach(model.chats) { chat in
                 NavigationLink(value: chat.id) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(chat.title).lineLimit(1)
+                        HStack(spacing: 4) {
+                            if chat.tier == .p2 {
+                                Image(systemName: "lock.shield").foregroundStyle(.orange).accessibilityLabel("P2")
+                            }
+                            Text(chat.title).lineLimit(1)
+                        }
                         Text(chat.updatedAt, format: .relative(presentation: .named))
                             .font(.caption)
                             .foregroundStyle(.secondary)

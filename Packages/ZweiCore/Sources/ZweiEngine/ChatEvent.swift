@@ -23,6 +23,14 @@ public enum ChatEvent: Sendable, Hashable {
     /// The label of the message being typed in a chat changed: a fresh classification or the user's flip. The chip
     /// shows `label`.
     case draftLabelChanged(ChatID, DraftLabel)
+    /// The chat's tier rose (a P2 message or tool result tainted it). It never falls; the chat list's summaries carry
+    /// it too. A P2 chat shows the P2 banner.
+    case chatTierRaised(ChatID, Tier)
+    /// A P2 reply's next call would go to OpenRouter: show the approval card. The reply waits for
+    /// ``ChatEngine/approve(_:)`` or ``ChatEngine/deny(_:)``.
+    case approvalRequested(ApprovalRequest)
+    /// The approval request was answered, or its reply stopped: remove the card.
+    case approvalEnded(ApprovalID)
 }
 
 /// The engine's watchdog on every provider call (kit issue 4: the kit's own HTTP timeout is an hour, and Apple's
@@ -61,6 +69,8 @@ public enum ChatEngineError: Error, Hashable, Sendable {
     case nothingToAskAgain(ChatID)
     /// Routing has no stronger model for the chat's last message (a P2 message, or no OpenRouter models).
     case noStrongerModel(ChatID)
+    /// No reply waits for this approval: it was answered already, or its reply stopped. An approval covers one call.
+    case noPendingApproval(ApprovalID)
 }
 
 /// Something not set up that routing would use, as the app shows it.
@@ -78,7 +88,9 @@ public enum SetupGap: Sendable, Hashable {
     /// What routing does without it.
     public var fallback: String {
         switch self {
-        case .privateCloudComputeEntitlement: "P0 and P1 chats go straight to OpenRouter, with zero data retention."
+        case .privateCloudComputeEntitlement:
+            "P0 and P1 chats go straight to OpenRouter, with zero data retention. P2 chats stay on-device, "
+                + "and reach OpenRouter only when you approve each call."
         }
     }
 }

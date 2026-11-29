@@ -60,9 +60,17 @@ Keychain); the OpenRouter model list is in user defaults (`openRouterModels`).
 ## Routing
 
 `Router` (`ZweiEngine/Router.swift`) is a pure function from the chat's tier, the reply's failed calls so far, the
-user's action (send or "ask a stronger model") and what is available, to the next model or `stop`. P0 and P1 go to
-Private Cloud Compute, then down the OpenRouter list; P2 stays on-device for now. `RouterTests` test it alone;
-`RoutingTests` drive it through the engine with fakes.
+user's action (send or "ask a stronger model"), the model the user approved and what is available, to the next model,
+an approval request or `stop`. P0 and P1 go to Private Cloud Compute, then down the OpenRouter list. P2 goes
+on-device, then to PCC, then to OpenRouter only behind an approval card that covers one call (`ChatEngine.approve` /
+`deny`); ticket #8's Mac step is marked in `Router.Availability` and `nextForP2`. `RouterTests` test it alone;
+`RoutingTests`, `P2RoutingTests` and `ApprovalTests` drive it through the engine with fakes.
+
+The chat's tier (`ChatSummary.tier`, its taint) is what routes: the highest of its messages' labels (rules included)
+and its tool results' declared tiers (`ChatTool.outputTier`). It only rises, is stored with the chat and syncs in the
+plain `tier` field; devices merge it by taking the higher. A tool result that makes a chat P2 during an unapproved
+OpenRouter call is withheld and the reply routes again at P2 (`CallGuard` in `Tools.swift`). `TaintTests` and
+`ToolTaintTests` cover it.
 
 The PCC entitlement's key is unknown until Apple grants it, so the app reads it from a compilation condition: builds
 without `ZWEI_PCC` send P0 and P1 straight to OpenRouter, and Settings and each chat say so. Once the entitlement is

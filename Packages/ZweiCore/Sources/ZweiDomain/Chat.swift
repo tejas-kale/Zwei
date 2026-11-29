@@ -71,12 +71,38 @@ public struct ChatSummary: Hashable, Codable, Sendable, Identifiable {
     public let createdAt: Date
     /// When the chat last changed (a message was added or it was renamed). The list sorts by this, newest first.
     public var updatedAt: Date
+    /// The chat's taint: the highest tier of any message or tool result it has held. It only rises (through
+    /// ``raiseTier(to:)``); a new chat starts at P1.
+    public private(set) var tier: Tier
 
-    public init(id: ChatID = ChatID(), title: String, createdAt: Date, updatedAt: Date? = nil) {
+    public init(id: ChatID = ChatID(), title: String, createdAt: Date, updatedAt: Date? = nil, tier: Tier = .p1) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
         self.updatedAt = updatedAt ?? createdAt
+        self.tier = tier
+    }
+
+    /// Raises the chat's tier to `tier` if that is higher; never lowers it. Returns whether it rose.
+    @discardableResult
+    public mutating func raiseTier(to tier: Tier) -> Bool {
+        guard tier > self.tier else { return false }
+        self.tier = tier
+        return true
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, createdAt, updatedAt, tier
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(ChatID.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        // Chats saved before taint existed start at P1; the engine raises them to their messages' labels on load.
+        tier = try container.decodeIfPresent(Tier.self, forKey: .tier) ?? .p1
     }
 }
 
@@ -99,6 +125,22 @@ public enum ReplyFailure: Hashable, Codable, Sendable {
     case spendingLimit(String)
     /// Routing had no model this message may go to (for example no PCC entitlement and no OpenRouter models).
     case noModelAvailable
+    /// The user denied sending this P2 chat to OpenRouter, so nothing was sent and there is no answer.
+    case approvalDenied
+
+    /// What the reply shows in place of an answer.
+    public var message: String {
+        switch self {
+        case .timedOut: "The model took too long to answer"
+        case .providerError(let detail): "Failed: \(detail)"
+        case .interrupted: "Interrupted when Zwei closed"
+        case .zeroRetentionRequired: "Not sent: OpenRouter must require zero data retention"
+        case .spendingLimit(let detail): "OpenRouter spending limit reached, not retried: \(detail)"
+        case .noModelAvailable: "No model this message may go to is set up"
+        case .approvalDenied:
+            "Not sent: you denied sending this sensitive chat to OpenRouter, and no on-device or private model could answer"
+        }
+    }
 }
 
 public enum MessageStatus: Hashable, Codable, Sendable {

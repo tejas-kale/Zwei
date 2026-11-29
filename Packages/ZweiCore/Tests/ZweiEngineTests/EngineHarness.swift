@@ -34,7 +34,8 @@ final class EngineHarness: Sendable {
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
         labelling: Labelling = .none,
         openRouter: OpenRouter? = nil,
-        auditLog: any AuditLog = InMemoryAuditLog()
+        auditLog: any AuditLog = InMemoryAuditLog(),
+        tools: [ChatTool] = []
     ) async throws -> EngineHarness {
         let engine = try await ChatEngine.open(
             ChatEngine.Configuration(
@@ -45,7 +46,8 @@ final class EngineHarness: Sendable {
                 callTimeout: callTimeout,
                 labelling: labelling,
                 openRouter: openRouter,
-                auditLog: auditLog))
+                auditLog: auditLog,
+                tools: tools))
         return EngineHarness(engine: engine, stream: await engine.events())
     }
 
@@ -100,6 +102,19 @@ final class EngineHarness: Sendable {
     func waitForStreaming(in chat: ChatID, timeout: Duration = .seconds(10)) async throws {
         _ = try await eventually(timeout) {
             self.events.contains { if case .replyDelta(chat, _, _) = $0 { true } else { false } } ? true : nil
+        }
+    }
+
+    /// Waits for the n-th (1-based) approval request in `chat`.
+    func approvalRequest(number n: Int = 1, in chat: ChatID, timeout: Duration = .seconds(10)) async throws
+        -> ApprovalRequest
+    {
+        try await eventually(timeout) {
+            let requests = self.events.compactMap { event -> ApprovalRequest? in
+                if case .approvalRequested(let request) = event, request.chatID == chat { return request }
+                return nil
+            }
+            return requests.count >= n ? requests[n - 1] : nil
         }
     }
 
