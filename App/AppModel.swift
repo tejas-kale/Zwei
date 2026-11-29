@@ -16,6 +16,8 @@ final class AppModel {
     /// The last intent that failed, for an alert.
     var lastError: String?
     private(set) var isReady = false
+    /// What is not set up, and what routing falls back to without it.
+    private(set) var missingSetup: [SetupGap] = []
 
     private var engine: ChatEngine?
     private var listener: Task<Void, Never>?
@@ -30,6 +32,7 @@ final class AppModel {
             auditLog = configuration.auditLog
             let engine = try await ChatEngine.open(configuration)
             self.engine = engine
+            missingSetup = engine.missingSetup
             let events = await engine.events()
             for chat in await engine.chats() {
                 messages[chat.id] = try await engine.messages(in: chat.id)
@@ -109,6 +112,22 @@ final class AppModel {
 
     func retry(in chat: ChatID) {
         Task { await perform { try await $0.retry(in: chat) } }
+    }
+
+    /// Re-asks the chat's last question of a stronger model (OpenRouter), replacing the answer.
+    func askStronger(in chat: ChatID) {
+        Task { await perform { try await $0.askStronger(in: chat) } }
+    }
+
+    /// Whether the chat's last answer can be re-asked of a stronger model: a settled answer to a P0 or P1 message
+    /// that OpenRouter did not already write. The engine has the final say.
+    func canAskStronger(in chat: ChatID) -> Bool {
+        let messages = messages(in: chat)
+        guard let last = messages.last, last.role == .assistant, last.status != .streaming,
+            last.author?.provider != ModelID.openRouterProvider,
+            let prompt = messages.last(where: { $0.role == .user }), let label = prompt.label
+        else { return false }
+        return label < .p2
     }
 
     /// Picks up chats other devices changed.

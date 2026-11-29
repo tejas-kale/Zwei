@@ -10,13 +10,26 @@ struct ChatView: View {
     var body: some View {
         let messages = model.messages(in: chat)
         VStack(spacing: 0) {
+            ForEach(model.missingSetup, id: \.self) { gap in
+                Text("\(gap.title): \(gap.fallback)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(messages) { message in
-                            MessageRow(message: message, isLast: message.id == messages.last?.id) {
-                                model.retry(in: chat)
-                            }
+                            let isLast = message.id == messages.last?.id
+                            MessageRow(
+                                message: message, isLast: isLast,
+                                canAskStronger: isLast && model.canAskStronger(in: chat),
+                                retry: { model.retry(in: chat) },
+                                askStronger: { model.askStronger(in: chat) }
+                            )
                             .id(message.id)
                         }
                     }
@@ -144,7 +157,9 @@ struct LabelChip: View {
 struct MessageRow: View {
     let message: ChatMessage
     let isLast: Bool
+    let canAskStronger: Bool
     let retry: () -> Void
+    let askStronger: () -> Void
 
     var body: some View {
         HStack {
@@ -165,6 +180,9 @@ struct MessageRow: View {
                     Text(label.name).font(.caption2).foregroundStyle(.secondary)
                 }
                 status
+                if canAskStronger {
+                    Button("Ask a stronger model", systemImage: "sparkles", action: askStronger).font(.caption)
+                }
             }
             if message.role == .assistant { Spacer(minLength: 40) }
         }
