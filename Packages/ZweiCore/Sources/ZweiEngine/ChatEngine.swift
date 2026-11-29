@@ -54,6 +54,8 @@ public actor ChatEngine {
         public var auditLog: any AuditLog
         /// The tools the model may call. Each declares the tier of what it returns, which taints the chat.
         public var tools: [ChatTool]
+        /// Initial connection state of external read-only tools (Gmail, X), reflected in ``ChatEngine/missingSetup``.
+        public var connections: ConnectionStatus
 
         /// Where the engine keeps provider API keys (the OpenRouter key).
         public enum Credentials: Sendable {
@@ -83,7 +85,8 @@ public actor ChatEngine {
             store: any ChatStore, workingState: WorkingState, providers: Providers, routing: Routing,
             callTimeout: CallTimeout = .standard, labelling: Labelling = .none, openRouter: OpenRouter? = nil,
             lmStudio: LMStudio? = nil, credentials: Credentials = .inMemory,
-            auditLog: any AuditLog = InMemoryAuditLog(), tools: [ChatTool] = []
+            auditLog: any AuditLog = InMemoryAuditLog(), tools: [ChatTool] = [],
+            connections: ConnectionStatus = ConnectionStatus()
         ) {
             self.store = store
             self.workingState = workingState
@@ -96,6 +99,18 @@ public actor ChatEngine {
             self.credentials = credentials
             self.auditLog = auditLog
             self.tools = tools
+            self.connections = connections
+        }
+    }
+
+    /// Whether optional read-only tool accounts (Gmail, X) are connected.
+    public struct ConnectionStatus: Sendable, Hashable {
+        public var gmailConnected: Bool
+        public var xConnected: Bool
+
+        public init(gmailConnected: Bool = false, xConnected: Bool = false) {
+            self.gmailConnected = gmailConnected
+            self.xConnected = xConnected
         }
     }
 
@@ -115,6 +130,8 @@ public actor ChatEngine {
     private let lockedPath: String?
     private var lmStudio: LMStudio?
     private let hasLMStudio: Mutex<Bool>
+    private let hasOpenRouterKey: Mutex<Bool>
+    private let connectionStatus: Mutex<ConnectionStatus>
     private var macReachability: MacReachability
     let labeller: Labeller
     private var chatsByID: [ChatID: StoredChat]
@@ -158,9 +175,13 @@ public actor ChatEngine {
             // No built-in providers: the kit's own OpenRouter provider cannot carry the zero-retention routing.
             let models = Models(credentials: credentials, builtinProviders: false, catalog: nil, runtime: runtime)
             var openRouter: CustomProvider?
+            var hasOpenRouterKey = false
             if let settings = configuration.openRouter {
                 let key = try await credentials.credential(for: OpenRouter.providerID)?.apiKey
-                openRouter = settings.provider(apiKey: key)
+                let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effectiveKey = (trimmed?.isEmpty == false) ? trimmed : nil
+                hasOpenRouterKey = effectiveKey != nil && !settings.models.isEmpty
+                openRouter = settings.provider(apiKey: effectiveKey)
                 try await models.register(openRouter!)
             }
             if let lmStudio = configuration.lmStudio {
@@ -213,7 +234,8 @@ public actor ChatEngine {
             }
             return ChatEngine(
                 configuration: configuration, harness: harness, models: models, credentials: credentials,
-                gate: gate, recorder: recorder, callGuard: callGuard, chats: chats, lockedPath: lockedPath)
+                gate: gate, recorder: recorder, callGuard: callGuard, chats: chats,
+                hasOpenRouterKey: hasOpenRouterKey, lockedPath: lockedPath)
         } catch {
             WorkingStateLock.release(lockedPath)
             throw error
@@ -223,7 +245,7 @@ public actor ChatEngine {
     private init(
         configuration: Configuration, harness: Harness, models: Models, credentials: any CredentialStore,
         gate: ZeroRetentionGate, recorder: AuditRecorder, callGuard: CallGuard,
-        chats: [ChatID: StoredChat], lockedPath: String?
+        chats: [ChatID: StoredChat], hasOpenRouterKey: Bool, lockedPath: String?
     ) {
         self.configuration = configuration
         self.harness = harness
@@ -234,6 +256,8 @@ public actor ChatEngine {
         self.callGuard = callGuard
         lmStudio = configuration.lmStudio
         hasLMStudio = Mutex(configuration.lmStudio != nil)
+        self.hasOpenRouterKey = Mutex(hasOpenRouterKey)
+        connectionStatus = Mutex(configuration.connections)
         macReachability = configuration.lmStudio == nil ? .notConfigured : .checking
         for chat in chats.values { callGuard.raise(chat.summary.id, to: chat.summary.tier) }
         chatsByID = chats
@@ -252,10 +276,24 @@ public actor ChatEngine {
     /// Stores the OpenRouter API key in the engine's credential store (the synced Keychain in the app), or removes
     /// it when `nil`. The key is never kept anywhere else.
     public func setOpenRouterKey(_ key: String?) async throws {
-        try await credentials.setCredential(key.map(Credential.apiKey), for: OpenRouter.providerID)
-        guard let settings = configuration.openRouter else { return }
-        try await models.unregister(OpenRouter.providerID)
-        try await models.register(settings.provider(apiKey: key))
+        let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = (trimmed?.isEmpty == false) ? trimmed : nil
+        try await credentials.setCredential(effectiveKey.map(Credential.apiKey), for: OpenRouter.providerID)
+        let previousGaps = missingSetup
+        let hasKey = effectiveKey != nil && !(configuration.openRouter?.models.isEmpty ?? true)
+        hasOpenRouterKey.withLock { $0 = hasKey }
+        if let settings = configuration.openRouter {
+            try await models.unregister(OpenRouter.providerID)
+            try await models.register(settings.provider(apiKey: effectiveKey))
+        }
+        emitSetupStatusIfChanged(from: previousGaps)
+    }
+
+    /// Updates the connection status of optional read-only tools (Gmail, X) and emits a setup status change if needed.
+    public func updateConnections(_ status: ConnectionStatus) {
+        let previousGaps = missingSetup
+        connectionStatus.withLock { $0 = status }
+        emitSetupStatusIfChanged(from: previousGaps)
     }
 
     /// Probes the configured Mac LM Studio server and updates the reachability state.
@@ -273,6 +311,7 @@ public actor ChatEngine {
 
     /// Updates or clears the Mac LM Studio configuration live, re-registering the provider and probing reachability.
     public func configureLMStudio(_ settings: LMStudio?) async throws {
+        let previousGaps = missingSetup
         if lmStudio != nil {
             try? await models.unregister(LMStudio.providerID)
         }
@@ -282,7 +321,14 @@ public actor ChatEngine {
             try await models.register(settings.provider())
         }
         try? await harness.updateSettings(Self.kitSettings(lmStudio: settings))
+        emitSetupStatusIfChanged(from: previousGaps)
         _ = await checkMacReachability()
+    }
+
+    private func emitSetupStatusIfChanged(from previous: [SetupGap]) {
+        let current = missingSetup
+        guard current != previous else { return }
+        emit(.setupStatusChanged(current))
     }
 
     private func updateMacReachability(_ status: MacReachability) {
@@ -351,6 +397,7 @@ public actor ChatEngine {
         }
         continuation.yield(.chatListChanged(chats()))
         continuation.yield(.macReachabilityChanged(macReachability))
+        continuation.yield(.setupStatusChanged(missingSetup))
         return stream
     }
 
@@ -553,14 +600,24 @@ public actor ChatEngine {
         pending.continuation.resume(returning: answer)
     }
 
-    /// What is not set up, and so how routing falls back. Empty when everything routing can use is there.
+    /// What is not set up, and so how routing or tools fall back. Empty when everything is configured.
     public nonisolated var missingSetup: [SetupGap] {
         var gaps: [SetupGap] = []
         if case .byTier(.missingEntitlement) = configuration.routing {
-            gaps.append(.privateCloudComputeEntitlement)
+            gaps.append(.privateCloudComputeNotEntitled)
         }
         if case .byTier = configuration.routing, !hasLMStudio.withLock({ $0 }) {
             gaps.append(.macModelNotConfigured)
+        }
+        if case .byTier = configuration.routing, !hasOpenRouterKey.withLock({ $0 }) {
+            gaps.append(.openRouterKeyMissing)
+        }
+        let connections = connectionStatus.withLock { $0 }
+        if !connections.gmailConnected {
+            gaps.append(.gmailNotConnected)
+        }
+        if !connections.xConnected {
+            gaps.append(.xNotConnected)
         }
         return gaps
     }
@@ -577,13 +634,14 @@ public actor ChatEngine {
         case .pinned(let model):
             return failures.isEmpty ? .call(model) : .stop
         case .byTier(let access):
+            let openRouterModels = hasOpenRouterKey.withLock({ $0 }) ? (configuration.openRouter?.models ?? []) : []
             return Router.next(
                 Router.Request(
                     tier: tier(of: chat), failures: failures, action: action,
                     availability: Router.Availability(
                         privateCloudCompute: access == .entitled,
                         macModel: macModel,
-                        openRouterModels: configuration.openRouter?.models ?? []),
+                        openRouterModels: openRouterModels),
                     approved: approved))
         }
     }
