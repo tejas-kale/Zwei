@@ -54,8 +54,11 @@ final class AppModel {
             auditLog = configuration.auditLog
             let engine = try await ChatEngine.open(configuration)
             self.engine = engine
-            missingSetup = engine.missingSetup
             isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
+            isXConnected = (try? await KeychainXTokenStore().load()) != nil
+            await engine.updateConnections(
+                ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
+            missingSetup = engine.missingSetup
             let events = await engine.events()
             for chat in await engine.chats() {
                 messages[chat.id] = try await engine.messages(in: chat.id)
@@ -64,7 +67,6 @@ final class AppModel {
             listener = Task { [weak self] in
                 for await event in events { self?.apply(event) }
             }
-            await refreshXConnectionStatus()
             isReady = true
             Task { _ = await engine.checkMacReachability() }
         } catch {
@@ -97,6 +99,8 @@ final class AppModel {
             approvals = approvals.filter { $0.value.id != id }
         case .macReachabilityChanged(let status):
             macReachability = status
+        case .setupStatusChanged(let gaps):
+            missingSetup = gaps
         }
     }
 
@@ -178,11 +182,20 @@ final class AppModel {
         return tier(of: chat) < .p2
     }
 
-    /// Picks up chats other devices changed and refreshes Mac reachability.
+    /// Whether an OpenRouter API key is currently stored in the Keychain.
+    var isOpenRouterKeyConfigured: Bool { !missingSetup.contains(.openRouterKeyMissing) }
+
+    /// Picks up chats and audit records other devices changed, refreshes connection status and Mac reachability.
     func refresh() async {
         guard let engine else { return }
         // A failed refresh (offline, no iCloud account) is retried next time; it is not worth an alert.
         try? await engine.refresh()
+        if let syncedAudit = auditLog as? SyncedAuditLog {
+            await syncedAudit.refresh()
+        }
+        isGmailConnected = (try? await gmailOAuth.isConnected()) ?? isGmailConnected
+        isXConnected = (try? await KeychainXTokenStore().load()) != nil
+        await syncConnectionStatusToEngine()
         _ = await engine.checkMacReachability()
     }
 
@@ -203,16 +216,24 @@ final class AppModel {
         if let engine { missingSetup = engine.missingSetup }
     }
 
-    @discardableResult
     /// Saves the OpenRouter key to the Keychain (synced through iCloud Keychain), or removes it when empty.
     func setOpenRouterKey(_ key: String) async {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         await perform { try await $0.setOpenRouterKey(trimmed.isEmpty ? nil : trimmed) }
+        if let engine { missingSetup = engine.missingSetup }
     }
 
     /// Checks whether X tokens are currently stored in the Keychain.
     func refreshXConnectionStatus() async {
         isXConnected = (try? await KeychainXTokenStore().load()) != nil
+        await syncConnectionStatusToEngine()
+    }
+
+    private func syncConnectionStatusToEngine() async {
+        guard let engine else { return }
+        await engine.updateConnections(
+            ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
+        missingSetup = engine.missingSetup
     }
 
     /// Connects X using OAuth 2.0 with PKCE and read-only scopes; stores tokens only in the Keychain.
@@ -235,6 +256,7 @@ final class AppModel {
             )
             try await oauth.completeAuthorization(callbackURL: callbackURL, request: request)
             isXConnected = true
+            await syncConnectionStatusToEngine()
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
             // User dismissed the browser sheet; not an error.
         } catch is CancellationError {
@@ -253,6 +275,7 @@ final class AppModel {
                 try await KeychainXTokenStore().delete()
             }
             isXConnected = false
+            await syncConnectionStatusToEngine()
         } catch {
             lastError = "Could not disconnect X: \(error)"
         }
@@ -276,6 +299,7 @@ final class AppModel {
                 url: authRequest.url, callbackScheme: config.callbackScheme)
             _ = try await gmailOAuth.handleCallback(url: callbackURL, matching: authRequest)
             isGmailConnected = true
+            await syncConnectionStatusToEngine()
         } catch GmailError.authorizationCancelled {
             // User dismissed the sign-in sheet; no alert needed.
         } catch {
@@ -288,6 +312,7 @@ final class AppModel {
         do {
             try await gmailOAuth.disconnect()
             isGmailConnected = false
+            await syncConnectionStatusToEngine()
         } catch {
             lastError = error.localizedDescription
         }
@@ -329,11 +354,14 @@ extension AppModel {
         ).appendingPathComponent("Zwei", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         let local = JSONFileChatStore(directory: support.appendingPathComponent("Chats", isDirectory: true))
+        let localAudit = JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl"))
         #if ZWEI_CLOUDKIT
-            let store: any ChatStore = SyncedChatStore(
-                local: local, cloud: CloudKitDatabase(containerIdentifier: cloudKitContainer))
+            let cloud = CloudKitDatabase(containerIdentifier: Self.cloudKitContainer)
+            let store: any ChatStore = SyncedChatStore(local: local, cloud: cloud)
+            let auditLog: any AuditLog = SyncedAuditLog(local: localAudit, cloud: cloud)
         #else
             let store: any ChatStore = local
+            let auditLog: any AuditLog = localAudit
         #endif
         return ChatEngine.Configuration(
             store: store,
@@ -348,12 +376,13 @@ extension AppModel {
             lmStudio: Self.lmStudioConfiguration,
             // The OpenRouter key: Keychain only, synced through iCloud Keychain.
             credentials: .keychain(service: "com.tejaskale.zwei.models"),
-            auditLog: JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl")),
+            auditLog: auditLog,
             tools: GmailTools.tools(client: gmailClient)
                 + XTools.make(
                     client: LiveXClient(oauthProvider: { AppModel.xOAuth }),
                     postsReadCap: { AppModel.xPostsReadCap }
-                ))
+                ),
+            connections: ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
     }
 
     /// Whether this build holds Apple's Private Cloud Compute entitlement. Its key is not known until Apple grants it,

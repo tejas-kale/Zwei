@@ -19,5 +19,14 @@ struct ZweiApp: App {
                     }
                 }
         }
+        #if os(macOS)
+            Settings {
+                NavigationStack {
+                    SettingsView()
+                }
+                .environment(model)
+                .frame(minWidth: 520, minHeight: 560)
+            }
+        #endif
     }
 }

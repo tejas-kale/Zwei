@@ -1,7 +1,8 @@
 import SwiftUI
 import ZweiEngine
 
-/// Connections (Gmail, X), OpenRouter's key and model list, Mac LM Studio configuration, and the audit log.
+/// Unified settings screen for both platforms: setup status and routing fallbacks, connections (Gmail, X), model
+/// choices (Mac LM Studio, OpenRouter key and ordered model list), the X posts-read cap, and the audit log.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AppModel.openRouterModelsKey) private var openRouterModels = ""
@@ -17,61 +18,168 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            if !model.missingSetup.isEmpty {
-                Section("Not set up") {
-                    ForEach(model.missingSetup, id: \.self) { gap in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(gap.title)
-                            Text(gap.fallback).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
+            setupStatusSection
+            gmailSection
+            xSection
             MacLMStudioSettingsSection(
                 address: $lmStudioAddress, modelName: $lmStudioModel, saved: $savedMac)
-            Section {
-                if model.isGmailConnected {
-                    Label("Connected (read-only)", systemImage: "checkmark.circle.fill")
+            openRouterSection
+            auditLogSection
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Settings")
+    }
+
+    // MARK: Setup status
+
+    private var setupStatusSection: some View {
+        Section {
+            if model.missingSetup.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Everything is set up", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
-                    Button("Disconnect Gmail", role: .destructive) {
-                        Task { await model.disconnectGmail() }
-                    }
-                } else {
-                    TextField("Google OAuth Client ID", text: $gmailClientID)
-                        .autocorrectionDisabled()
-                    Button {
-                        Task { await model.connectGmail(clientID: gmailClientID) }
-                    } label: {
-                        if model.isConnectingGmail {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Connect Gmail")
+                    Text("All routing tiers and tool connections are configured.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(model.missingSetup, id: \.self) { gap in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: gap.affectsRouting ? "exclamationmark.triangle.fill" : "link.badge.plus")
+                            .foregroundStyle(gap.affectsRouting ? .orange : .secondary)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(gap.title)
+                            Text(gap.fallback)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(
-                        model.isConnectingGmail
-                            || gmailClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            } header: {
-                Text("Gmail")
-            } footer: {
-                Text(
-                    "Read-only access (gmail.readonly). Tokens are kept only in the Keychain and sync through iCloud Keychain. Reading email marks the chat P2."
-                )
             }
-            Section {
-                SecureField("API key", text: $key)
-                Button("Save key") {
-                    Task {
-                        await model.setOpenRouterKey(key)
-                        key = ""
-                        savedKey = true
+        } header: {
+            Text("Setup status")
+        } footer: {
+            if !model.missingSetup.isEmpty {
+                Text("Zwei continues to work predictably with what is configured.")
+            }
+        }
+    }
+
+    // MARK: Connections
+
+    private var gmailSection: some View {
+        Section {
+            HStack {
+                Text("Status")
+                Spacer()
+                Text(model.isGmailConnected ? "Connected (read-only)" : "Not connected")
+                    .foregroundStyle(model.isGmailConnected ? .green : .secondary)
+            }
+            if model.isGmailConnected {
+                Button("Disconnect Gmail", role: .destructive) {
+                    Task { await model.disconnectGmail() }
+                }
+            } else {
+                TextField("Google OAuth Client ID", text: $gmailClientID)
+                    .autocorrectionDisabled()
+                Button {
+                    Task { await model.connectGmail(clientID: gmailClientID) }
+                } label: {
+                    if model.isConnectingGmail {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("Connect Gmail")
                     }
                 }
-                .disabled(!model.isReady)
-                if savedKey { Text("Saved to the Keychain.").foregroundStyle(.secondary) }
+                .disabled(
+                    model.isConnectingGmail
+                        || gmailClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        } header: {
+            Text("Connections · Gmail (read-only)")
+        } footer: {
+            Text(
+                "Read-only access (gmail.readonly). Tokens are kept only in the Keychain and sync through iCloud Keychain. Reading email marks the chat P2."
+            )
+        }
+    }
+
+    private var xSection: some View {
+        Section {
+            HStack {
+                Text("Status")
+                Spacer()
+                Text(model.isXConnected ? "Connected (read-only)" : "Not connected")
+                    .foregroundStyle(model.isXConnected ? .green : .secondary)
+            }
+            TextField("OAuth 2.0 client ID", text: $xClientID)
+                .autocorrectionDisabled()
+            if model.isXConnected {
+                Button("Disconnect X", role: .destructive) {
+                    Task { await model.disconnectX() }
+                }
+            } else {
+                Button(isConnectingX ? "Connecting…" : "Connect X") {
+                    Task {
+                        isConnectingX = true
+                        await model.connectX(clientID: xClientID)
+                        isConnectingX = false
+                    }
+                }
+                .disabled(isConnectingX || xClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            Stepper(
+                "Posts read per request: \(xPostsReadCap)",
+                value: $xPostsReadCap,
+                in: 5...100,
+                step: 5
+            )
+        } header: {
+            Text("Connections · X (read-only)")
+        } footer: {
+            Text(
+                "Read-only access for recent search, user posts, bookmarks and lists. Zwei cannot post, reply or like. "
+                    + "Tokens are kept only in the Keychain and sync through iCloud Keychain."
+            )
+        }
+    }
+
+    // MARK: Models — OpenRouter
+
+    private var openRouterSection: some View {
+        Group {
+            Section {
+                HStack {
+                    Text("API key")
+                    Spacer()
+                    Text(model.isOpenRouterKeyConfigured ? "Saved in Keychain" : "Not set")
+                        .foregroundStyle(model.isOpenRouterKeyConfigured ? .green : .secondary)
+                }
+                SecureField("API key", text: $key)
+                HStack {
+                    Button("Save key") {
+                        Task {
+                            await model.setOpenRouterKey(key)
+                            key = ""
+                            savedKey = true
+                        }
+                    }
+                    .disabled(!model.isReady || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if model.isOpenRouterKeyConfigured {
+                        Spacer()
+                        Button("Remove key", role: .destructive) {
+                            Task {
+                                await model.setOpenRouterKey("")
+                                savedKey = false
+                            }
+                        }
+                        .disabled(!model.isReady)
+                    }
+                }
+                if savedKey { Text("Saved to the Keychain.").font(.caption).foregroundStyle(.secondary) }
             } header: {
-                Text("OpenRouter")
+                Text("Models · OpenRouter")
             } footer: {
                 Text(
                     "The key is kept only in the Keychain and syncs through iCloud Keychain. Every request requires zero data retention."
@@ -86,49 +194,21 @@ struct SettingsView: View {
             } footer: {
                 Text("One per line, most preferred first. A rate-limited model falls back to the next. Applies after relaunch.")
             }
-            Section {
-                TextField("OAuth 2.0 client ID", text: $xClientID)
-                    .autocorrectionDisabled()
-                HStack {
-                    Text("Status")
-                    Spacer()
-                    Text(model.isXConnected ? "Connected" : "Not connected")
-                        .foregroundStyle(model.isXConnected ? .green : .secondary)
-                }
-                if model.isXConnected {
-                    Button("Disconnect X", role: .destructive) {
-                        Task { await model.disconnectX() }
-                    }
-                } else {
-                    Button(isConnectingX ? "Connecting…" : "Connect X") {
-                        Task {
-                            isConnectingX = true
-                            await model.connectX(clientID: xClientID)
-                            isConnectingX = false
-                        }
-                    }
-                    .disabled(isConnectingX || xClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                Stepper(
-                    "Posts read per request: \(xPostsReadCap)",
-                    value: $xPostsReadCap,
-                    in: 5...100,
-                    step: 5
-                )
-            } header: {
-                Text("X (read-only)")
-            } footer: {
-                Text(
-                    "Read-only access for recent search, user posts, bookmarks and lists. Zwei cannot post, reply or like. "
-                        + "Tokens are kept only in the Keychain and sync through iCloud Keychain."
-                )
-            }
-            Section {
-                NavigationLink("Audit log") { AuditLogView() }
-            }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Settings")
+    }
+
+    // MARK: Audit log
+
+    private var auditLogSection: some View {
+        Section {
+            NavigationLink("Audit log") { AuditLogView() }
+        } header: {
+            Text("Audit log")
+        } footer: {
+            Text(
+                "Every model call (classify, chat and summarise) is recorded with tier, provider, zero-retention flag and token counts, with no content. Synced across devices via iCloud."
+            )
+        }
     }
 }
 
@@ -167,9 +247,9 @@ struct MacLMStudioSettingsSection: View {
                 }
             }
             .disabled(!model.isReady)
-            if saved { Text("Saved and checked.").foregroundStyle(.secondary) }
+            if saved { Text("Saved and checked.").font(.caption).foregroundStyle(.secondary) }
         } header: {
-            Text("Mac (LM Studio)")
+            Text("Models · Mac (LM Studio)")
         } footer: {
             #if os(macOS)
                 Text(
