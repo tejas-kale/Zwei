@@ -84,6 +84,7 @@ public enum ChatRecords {
         case .failed(.providerError(let detail)): ("failed.providerError", detail)
         case .failed(.zeroRetentionRequired): ("failed.zeroRetentionRequired", nil)
         case .failed(.spendingLimit(let detail)): ("failed.spendingLimit", detail)
+        case .failed(.noModelAvailable): ("failed.noModelAvailable", nil)
         }
     }
 
@@ -96,6 +97,7 @@ public enum ChatRecords {
         case "failed.providerError": .failed(.providerError(detail ?? ""))
         case "failed.zeroRetentionRequired": .failed(.zeroRetentionRequired)
         case "failed.spendingLimit": .failed(.spendingLimit(detail ?? ""))
+        case "failed.noModelAvailable": .failed(.noModelAvailable)
         default: nil
         }
     }

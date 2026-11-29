@@ -171,7 +171,7 @@ extension AppModel {
             store: store,
             workingState: .sqlite(support.appendingPathComponent("working-state.sqlite")),
             providers: .apple,
-            model: .appleOnDevice,
+            routing: .byTier(privateCloudCompute: privateCloudCompute),
             labelling: Labelling(
                 classifier: OnDeviceClassifier(),
                 // Training examples hold message text: device-local, never synced.
@@ -180,6 +180,17 @@ extension AppModel {
             // The OpenRouter key: Keychain only, synced through iCloud Keychain.
             credentials: .keychain(service: "com.tejaskale.zwei.models"),
             auditLog: JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl")))
+    }
+
+    /// Whether this build holds Apple's Private Cloud Compute entitlement. Its key is not known until Apple grants it,
+    /// so builds declare it with the `ZWEI_PCC` compilation condition (see docs/dev.md); without it P0 and P1 go to
+    /// OpenRouter and Settings says so.
+    static var privateCloudCompute: ChatEngine.Configuration.PrivateCloudComputeAccess {
+        #if ZWEI_PCC
+            .entitled
+        #else
+            .missingEntitlement
+        #endif
     }
 
     /// The OpenRouter models, most preferred first, as set in Settings. Read when the engine opens.
@@ -195,13 +206,13 @@ extension AppModel {
     /// A model on a scripted fake, for previews.
     static func preview() -> AppModel {
         let model = AppModel()
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"], tokensPerSecond: 30)
-        apple.script(.text("Here is a streamed answer from the fake on-device model."))
+        let apple = ScriptedProvider(id: "apple", models: ["on-device", "private-cloud-compute"], tokensPerSecond: 30)
+        apple.script(.text("Here is a streamed answer from the fake Private Cloud Compute model."))
         Task {
             await model.start {
                 ChatEngine.Configuration(
                     store: InMemoryChatStore(), workingState: .inMemory, providers: .scripted([apple]),
-                    model: .appleOnDevice)
+                    routing: .byTier(privateCloudCompute: .entitled))
             }
             if let chat = await model.newChat() { model.send("Hello, Zwei", label: .p1, in: chat) }
         }

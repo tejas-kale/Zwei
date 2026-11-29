@@ -49,11 +49,11 @@ final class CallRecorder: Sendable {
     let calls = CallRecorder()
 
     func harness(_ classifier: FakeClassifier?, timeout: Duration = .milliseconds(300)) async throws -> EngineHarness {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         apple.script(.text("Noted."), .text("Noted again."))
         let calls = calls
         return try await EngineHarness.make(
-            providers: [apple], model: .appleOnDevice,
+            providers: [apple],
             labelling: Labelling(
                 classifier: classifier, examples: examples, timeout: timeout, minimumConfidence: 0.7,
                 report: { calls.record($0) }))

@@ -190,6 +190,7 @@ struct MessageRow: View {
         case .failed(.providerError(let detail)): "Failed: \(detail)"
         case .failed(.zeroRetentionRequired): "Not sent: OpenRouter must require zero data retention"
         case .failed(.spendingLimit(let detail)): "OpenRouter spending limit reached, not retried: \(detail)"
+        case .failed(.noModelAvailable): "No model this message may go to is set up"
         case .streaming, .complete: ""
         }
     }

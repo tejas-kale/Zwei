@@ -21,7 +21,7 @@ import ZweiEngine
         let messages = try await mac.engine.messages(in: chat.id)
         #expect(messages.map(\.text) == ["My bike is blue", "Noted: blue."])
         #expect(messages.map(\.label) == [.p1, nil])
-        #expect(messages.map(\.author) == [nil, .appleOnDevice])
+        #expect(messages.map(\.author) == [nil, .applePrivateCloudCompute])
         #expect(messages.map(\.status) == [.complete, .complete])
     }
 
@@ -31,7 +31,7 @@ import ZweiEngine
         try await phone.engine.send("My bike is blue", label: .p1, in: chat.id)
         _ = try await phone.settledReply(in: chat.id)
 
-        let macModel = ScriptedProvider(id: "apple", models: ["on-device"])
+        let macModel = ScriptedProvider.apple()
         let mac = try await device(macModel, replies: [.text("Blue.")])
         try await mac.engine.send("What colour is my bike?", label: .p1, in: chat.id)
         _ = try await mac.settledReply(in: chat.id)
@@ -128,7 +128,7 @@ import ZweiEngine
         let messages = await cloud.current.filter { $0.id.type == "Message" }
             .sorted { ($0[plain: .createdAt]?.date ?? .distantPast) < ($1[plain: .createdAt]?.date ?? .distantPast) }
         #expect(messages.map { $0[plain: .label]?.string } == ["P2", nil, "P1", nil])
-        #expect(messages.map { $0[plain: .authorModel]?.string } == [nil, "on-device", nil, "on-device"])
+        #expect(messages.map { $0[plain: .authorModel]?.string } == [nil, "on-device", nil, "private-cloud-compute"])
         #expect(messages.map { $0[plain: .status]?.string } == ["complete", "complete", "complete", "failed.providerError"])
 
         let mac = try await device()
@@ -139,7 +139,7 @@ import ZweiEngine
         let openRouter = ScriptedOpenRouter()
         openRouter.script(.outOfCredits)
         let phone = try await EngineHarness.make(
-            providers: [], model: .openRouter("openai/gpt-5"),
+            providers: [], routing: .byTier(privateCloudCompute: .missingEntitlement),
             store: SyncedChatStore(local: InMemoryChatStore(), cloud: cloud),
             openRouter: .scripted(openRouter, models: ["openai/gpt-5"]))
         let chat = try await phone.engine.newChat()
@@ -158,7 +158,7 @@ import ZweiEngine
     }
 
     @Test func aReplyBeingWrittenSyncsOnlyOnceItSettles() async throws {
-        let slow = ScriptedProvider(id: "apple", models: ["on-device"], tokensPerSecond: 20)
+        let slow = ScriptedProvider.apple(tokensPerSecond: 20)
         let phone = try await device(slow, replies: [.text("A long and slowly streamed reply that takes a while.")])
         let chat = try await phone.engine.newChat()
         try await phone.engine.send("Tell me something", label: .p1, in: chat.id)
@@ -173,7 +173,7 @@ import ZweiEngine
     }
 
     @Test func thePhoneSeesTurnsTheMacAddedWhenItContinues() async throws {
-        let phoneModel = ScriptedProvider(id: "apple", models: ["on-device"])
+        let phoneModel = ScriptedProvider.apple()
         let phone = try await device(phoneModel, replies: [.text("Noted: blue."), .text("Red now.")])
         let chat = try await phone.engine.newChat()
         try await phone.engine.send("My bike is blue", label: .p1, in: chat.id)
@@ -210,13 +210,13 @@ import ZweiEngine
 
     /// A device: its own engine, local store and in-memory working state, syncing through the shared cloud.
     func device(replies: ScriptedReply...) async throws -> EngineHarness {
-        try await device(ScriptedProvider(id: "apple", models: ["on-device"]), replies: replies)
+        try await device(ScriptedProvider.apple(), replies: replies)
     }
 
     func device(_ apple: ScriptedProvider, replies: [ScriptedReply] = []) async throws -> EngineHarness {
         for reply in replies { apple.script(reply) }
         return try await EngineHarness.make(
-            providers: [apple], model: .appleOnDevice,
+            providers: [apple],
             store: SyncedChatStore(local: InMemoryChatStore(), cloud: cloud))
     }
 }

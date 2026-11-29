@@ -10,7 +10,7 @@ import ZweiEngine
         openRouter.script(.rateLimited, .text("Second model here.", tokensIn: 42, tokensOut: 7))
         let audit = InMemoryAuditLog()
         let harness = try await EngineHarness.make(
-            providers: [], model: .openRouter(OpenRouterTests.sonnet),
+            providers: [], routing: .byTier(privateCloudCompute: .missingEntitlement),
             openRouter: .scripted(openRouter, models: [OpenRouterTests.sonnet, OpenRouterTests.gpt]), auditLog: audit)
         let chat = try await harness.engine.newChat()
 
@@ -32,10 +32,10 @@ import ZweiEngine
     }
 
     @Test func appleCallsAreRecordedWithTheMessagesTier() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         apple.script(.text("Private answer."))
         let audit = InMemoryAuditLog()
-        let harness = try await EngineHarness.make(providers: [apple], model: .appleOnDevice, auditLog: audit)
+        let harness = try await EngineHarness.make(providers: [apple], auditLog: audit)
         let chat = try await harness.engine.newChat()
 
         try await harness.engine.send("Something sensitive", label: .p2, in: chat.id)
@@ -53,7 +53,7 @@ import ZweiEngine
         let plain = ScriptedProvider(id: "openrouter", models: ["m"])
         let audit = InMemoryAuditLog()
         let harness = try await EngineHarness.make(
-            providers: [plain], model: ModelID(provider: "openrouter", model: "m"), auditLog: audit)
+            providers: [plain], routing: .pinned(ModelID(provider: "openrouter", model: "m")), auditLog: audit)
         let chat = try await harness.engine.newChat()
 
         try await harness.engine.send("Hi", label: .p0, in: chat.id)
@@ -63,12 +63,12 @@ import ZweiEngine
     }
 
     @Test func classifierCallsAreRecordedWithoutTextOrTokens() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         let audit = InMemoryAuditLog()
         let classifier = FakeClassifier(.label(.p1, confidence: 0.9), .failure)
         let reported = CallRecorder()
         let harness = try await EngineHarness.make(
-            providers: [apple], model: .appleOnDevice,
+            providers: [apple],
             labelling: Labelling(classifier: classifier, report: { reported.record($0) }), auditLog: audit)
         let chat = try await harness.engine.newChat()
 
@@ -90,10 +90,10 @@ import ZweiEngine
     }
 
     @Test func recordsHoldNoContent() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         apple.script(.text("The answer is swordfish."))
         let audit = InMemoryAuditLog()
-        let harness = try await EngineHarness.make(providers: [apple], model: .appleOnDevice, auditLog: audit)
+        let harness = try await EngineHarness.make(providers: [apple], auditLog: audit)
         let chat = try await harness.engine.newChat(title: "Passwords")
 
         try await harness.engine.send("What is the password?", label: .p2, in: chat.id)

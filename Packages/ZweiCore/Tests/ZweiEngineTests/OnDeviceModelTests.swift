@@ -14,7 +14,7 @@
         @Test func theOnDeviceModelAnswersAndIsNamed() async throws {
             let engine = try await ChatEngine.open(
                 ChatEngine.Configuration(
-                    store: InMemoryChatStore(), workingState: .inMemory, providers: .apple, model: .appleOnDevice,
+                    store: InMemoryChatStore(), workingState: .inMemory, providers: .apple, routing: .pinned(.appleOnDevice),
                     callTimeout: CallTimeout(idle: .seconds(30), total: .seconds(90))))
             let events = await engine.events()
             let chat = try await engine.newChat()

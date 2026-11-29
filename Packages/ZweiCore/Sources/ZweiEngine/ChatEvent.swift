@@ -57,4 +57,28 @@ public enum ChatEngineError: Error, Hashable, Sendable {
     case labelForcedByRules(ChatID)
     /// The chat has no labelled draft to flip; label it first.
     case noDraftLabel(ChatID)
+    /// Asking a stronger model needs the chat to end with a settled reply.
+    case nothingToAskAgain(ChatID)
+    /// Routing has no stronger model for the chat's last message (a P2 message, or no OpenRouter models).
+    case noStrongerModel(ChatID)
+}
+
+/// Something not set up that routing would use, as the app shows it.
+public enum SetupGap: Sendable, Hashable {
+    /// The app lacks Apple's Private Cloud Compute entitlement.
+    case privateCloudComputeEntitlement
+
+    /// What is missing.
+    public var title: String {
+        switch self {
+        case .privateCloudComputeEntitlement: "No Private Cloud Compute entitlement"
+        }
+    }
+
+    /// What routing does without it.
+    public var fallback: String {
+        switch self {
+        case .privateCloudComputeEntitlement: "P0 and P1 chats go straight to OpenRouter, with zero data retention."
+        }
+    }
 }

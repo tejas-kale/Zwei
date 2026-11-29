@@ -11,14 +11,15 @@ import ZweiDomain
 /// Zwei talks to PiDurableKit.
 ///
 /// Intents: ``newChat(title:)``, ``rename(_:to:)``, ``delete(_:)``, ``send(_:label:in:)``, ``stop(in:)`` and
-/// ``retry(in:)``, plus ``refresh()`` to pick up other devices' changes. Reads: ``chats()`` and ``messages(in:)``.
-/// Changes arrive on ``events()``.
+/// ``retry(in:)``, ``askStronger(in:)``, plus ``refresh()`` to pick up other devices' changes. Reads: ``chats()``,
+/// ``messages(in:)`` and ``missingSetup``. Changes arrive on ``events()``.
 ///
 /// Each chat has at most one reply in flight. A reply runs on the kit's durable agent loop, under a per-call
-/// watchdog (``CallTimeout``), and settles as complete, stopped or failed.
+/// watchdog (``CallTimeout``), and settles as complete, stopped or failed. ``Router`` picks the model for each of
+/// its calls.
 ///
-/// Extension points for later tickets: the model choice (`Configuration.model`, to be replaced by the router), the
-/// providers (`Configuration.Providers`), and new ``ChatEvent`` cases.
+/// Extension points for later tickets: ``Router`` (new routes and availability), the providers
+/// (`Configuration.Providers`), and new ``ChatEvent`` cases.
 public actor ChatEngine {
     public struct Configuration: Sendable {
         /// Where the kit keeps its per-device working state (its agent transcripts). Never synced (kit issue 5).
@@ -38,8 +39,8 @@ public actor ChatEngine {
         public var store: any ChatStore
         public var workingState: WorkingState
         public var providers: Providers
-        /// The model every reply asks. The router replaces this with a per-message choice.
-        public var model: ModelID
+        /// How the engine picks the model for each call.
+        public var routing: Routing
         public var callTimeout: CallTimeout
         /// The privacy classifier, its limits and the training-example store.
         public var labelling: Labelling
@@ -58,15 +59,31 @@ public actor ChatEngine {
             case keychain(service: String)
         }
 
+        /// How the engine picks the model for each call.
+        public enum Routing: Sendable, Hashable {
+            /// ``Router`` decides from each message's tier, the failures so far and what is available.
+            case byTier(privateCloudCompute: PrivateCloudComputeAccess)
+            /// Every call goes to this one model, with no fallback. For previews, and for tests that must reach a model
+            /// the router never picks (such as the zero-retention gate's).
+            case pinned(ModelID)
+        }
+
+        /// Whether the app may call Private Cloud Compute, which needs Apple's managed entitlement.
+        public enum PrivateCloudComputeAccess: Sendable, Hashable {
+            case entitled
+            /// P0 and P1 go to OpenRouter instead, and ``ChatEngine/missingSetup`` says so.
+            case missingEntitlement
+        }
+
         public init(
-            store: any ChatStore, workingState: WorkingState, providers: Providers, model: ModelID,
+            store: any ChatStore, workingState: WorkingState, providers: Providers, routing: Routing,
             callTimeout: CallTimeout = .standard, labelling: Labelling = .none, openRouter: OpenRouter? = nil,
             credentials: Credentials = .inMemory, auditLog: any AuditLog = InMemoryAuditLog()
         ) {
             self.store = store
             self.workingState = workingState
             self.providers = providers
-            self.model = model
+            self.routing = routing
             self.callTimeout = callTimeout
             self.labelling = labelling
             self.openRouter = openRouter
@@ -143,9 +160,11 @@ public actor ChatEngine {
                 case .sqlite(let url): .sqlite(at: url)
                 }
             // The engine owns retrying and falling back, so the kit must surface a failed call at once.
-            // Partial replies commit (and so stream to views) every 50 ms.
+            // Partial replies commit (and so stream to views) every 50 ms. A PCC context overflow must fail the call,
+            // so the router escalates to a bigger model, rather than have the kit compact the history away.
             let settings = Settings(
                 stream: Settings.Stream(maxRetries: 0), retry: Settings.Retry(enabled: false),
+                compaction: Settings.Compaction(modelOverrides: [.applePrivateCloudCompute: Settings.Compaction(enabled: false)]),
                 progress: Settings.Progress(partialInterval: .milliseconds(50)))
             let gate = ZeroRetentionGate(registered: openRouter)
             let recorder = AuditRecorder(log: configuration.auditLog, gate: gate)
@@ -343,7 +362,7 @@ public actor ChatEngine {
         try await save(stored)
         emit(.messageAdded(message))
         emit(.chatListChanged(chats()))
-        try await startReply(in: chat, prompt: message, retrying: nil)
+        try await startReply(in: chat, prompt: message, replacing: nil, action: .send)
         return message
     }
 
@@ -370,35 +389,81 @@ public actor ChatEngine {
         guard let last = stored.messages.last, last.role == .assistant, last.status.isRetryable,
             let prompt = stored.messages.last(where: { $0.role == .user })
         else { throw ChatEngineError.nothingToRetry(chat) }
-        try await startReply(in: chat, prompt: prompt, retrying: last)
+        try await startReply(in: chat, prompt: prompt, replacing: last, action: .send)
+    }
+
+    /// Asks the chat's last user message again of a stronger model (OpenRouter, for P0 and P1), replacing the
+    /// chat's last answer. The new reply's author shows which model answered.
+    ///
+    /// - Throws: ``ChatEngineError/nothingToAskAgain(_:)`` unless the chat ends with a settled reply, and
+    ///   ``ChatEngineError/noStrongerModel(_:)`` when routing has no stronger model for it (a P2 message, or no
+    ///   OpenRouter models); the answer is then left as it was.
+    public func askStronger(in chat: ChatID) async throws {
+        let stored = try stored(chat)
+        guard replies[chat] == nil else { throw ChatEngineError.replyInProgress(chat) }
+        guard let last = stored.messages.last, last.role == .assistant, last.status != .streaming,
+            let prompt = stored.messages.last(where: { $0.role == .user })
+        else { throw ChatEngineError.nothingToAskAgain(chat) }
+        guard case .call = route(for: prompt, after: [], action: .askStronger) else {
+            throw ChatEngineError.noStrongerModel(chat)
+        }
+        try await startReply(in: chat, prompt: prompt, replacing: last, action: .askStronger)
+    }
+
+    /// What is not set up, and so how routing falls back. Empty when everything routing can use is there.
+    public nonisolated var missingSetup: [SetupGap] {
+        if case .byTier(.missingEntitlement) = configuration.routing { return [.privateCloudComputeEntitlement] }
+        return []
     }
 
     // MARK: Replies
 
-    private func startReply(in chat: ChatID, prompt: ChatMessage, retrying failed: ChatMessage?) async throws {
+    /// The next model for a reply to `prompt`, given the calls that already failed.
+    private func route(for prompt: ChatMessage, after failures: [Router.Failure], action: Router.Action) -> Router.Route {
+        switch configuration.routing {
+        case .pinned(let model):
+            return failures.isEmpty ? .call(model) : .stop
+        case .byTier(let access):
+            // An unlabelled prompt counts as the most private.
+            return Router.next(
+                Router.Request(
+                    tier: prompt.label ?? .p2, failures: failures, action: action,
+                    availability: Router.Availability(
+                        privateCloudCompute: access == .entitled,
+                        openRouterModels: configuration.openRouter?.models ?? [])))
+        }
+    }
+
+    private func startReply(
+        in chat: ChatID, prompt: ChatMessage, replacing previous: ChatMessage?, action: Router.Action
+    ) async throws {
         var stored = try stored(chat)
+        let first = route(for: prompt, after: [], action: action)
+        let model: ModelID? = if case .call(let model) = first { model } else { nil }
         var message: ChatMessage
-        if var failed {
-            failed.text = ""
-            failed.status = .streaming
-            failed.author = configuration.model
-            message = failed
+        if var previous {
+            previous.text = ""
+            previous.status = .streaming
+            previous.author = model
+            message = previous
             stored.messages[stored.messages.count - 1] = message
         } else {
             message = ChatMessage(
-                chatID: chat, role: .assistant, text: "", author: configuration.model, status: .streaming,
-                createdAt: Date())
+                chatID: chat, role: .assistant, text: "", author: model, status: .streaming, createdAt: Date())
             stored.messages.append(message)
         }
         let reply = Reply(messageID: message.id)
         replies[chat] = reply
         try await save(stored)
-        if failed == nil { emit(.messageAdded(message)) } else { emit(.messageUpdated(message)) }
+        if previous == nil { emit(.messageAdded(message)) } else { emit(.messageUpdated(message)) }
 
+        guard let model else {
+            await settle(chat, reply: reply, outcome: .refused(.noModelAvailable))
+            return
+        }
         // The first call is submitted before this returns; the reply then streams, and settles, in the background.
-        let model = configuration.model
-        let first = await call(model, with: prompt, in: chat, freshConversation: failed != nil, for: reply)
-        Task { await self.finish(chat, reply: reply, prompt: prompt, model: model, first: first) }
+        let call = await call(model, with: prompt, in: chat, freshConversation: previous != nil, for: reply)
+        Task { await self.finish(chat, reply: reply, prompt: prompt, action: action, model: model, first: call) }
     }
 
     /// One model call for a reply: submitted, or refused or failed before anything was sent.
@@ -427,11 +492,15 @@ public actor ChatEngine {
 
     /// Streams the reply's calls until one settles it, then settles the reply.
     ///
-    /// On OpenRouter, a rate-limited model hands the prompt to the next model on the list (``OpenRouter/models``),
-    /// and a spending-limit refusal ends the reply at once.
-    private func finish(_ chat: ChatID, reply: Reply, prompt: ChatMessage, model first: ModelID, first call: Call) async {
+    /// After each failed call the router picks the next model (PCC's failures escalate to OpenRouter, a rate-limited
+    /// OpenRouter model hands over to the next on the list); a spending-limit refusal ends the reply at once.
+    private func finish(
+        _ chat: ChatID, reply: Reply, prompt: ChatMessage, action: Router.Action, model first: ModelID,
+        first call: Call
+    ) async {
         var model = first
         var call = call
+        var failures: [Router.Failure] = []
         while true {
             var outcome: Outcome
             switch call {
@@ -443,23 +512,42 @@ public actor ChatEngine {
                     submission, events: events, harness: harness, timeout: configuration.callTimeout
                 ) { text in await self.showProgress(text, of: messageID, in: chat) }
             }
-            if case .failed(let detail) = outcome, model.provider == ModelID.openRouterProvider {
-                switch OpenRouter.classify(detail) {
-                case .spendingLimit:
+            if let reason = Self.failureReason(outcome, of: model), !reply.stopRequested.withLock({ $0 }) {
+                if reason == .spendingLimit, case .failed(let detail) = outcome {
                     outcome = .refused(.spendingLimit(detail))
-                case .rateLimited:
-                    if !reply.stopRequested.withLock({ $0 }), let next = configuration.openRouter?.model(after: model) {
-                        model = next
-                        showAuthor(next, of: reply.messageID, in: chat)
-                        call = await self.call(next, with: prompt, in: chat, freshConversation: true, for: reply)
-                        continue
+                }
+                failures.append(Router.Failure(model: model, reason: reason))
+                if case .call(let next) = route(for: prompt, after: failures, action: action) {
+                    if case .timedOut = outcome, let abandoned = reply.conversation.withLock({ $0 }) {
+                        Task { try? await abandoned.abort() }
                     }
-                case .other:
-                    break
+                    model = next
+                    showAuthor(next, of: reply.messageID, in: chat)
+                    call = await self.call(next, with: prompt, in: chat, freshConversation: true, for: reply)
+                    continue
                 }
             }
             await settle(chat, reply: reply, outcome: outcome)
             return
+        }
+    }
+
+    /// How a call failed, for the router; `nil` when it answered or was refused before it was sent.
+    private static func failureReason(_ outcome: Outcome, of model: ModelID) -> Router.Failure.Reason? {
+        switch outcome {
+        case .answered, .refused: return nil
+        case .timedOut: return .timedOut
+        case .failed(let detail) where model.provider == ModelID.openRouterProvider:
+            switch OpenRouter.classify(detail) {
+            case .rateLimited: return .rateLimited
+            case .spendingLimit: return .spendingLimit
+            case .other: return .error
+            }
+        case .failed(let detail):
+            // The kit's wording for Apple's errors (FoundationModelsProvider's `message(for:)`).
+            if detail.localizedCaseInsensitiveContains("quota limit reached") { return .quotaReached }
+            if detail.localizedCaseInsensitiveContains("exceeds the context window") { return .contextOverflow }
+            return .error
         }
     }
 

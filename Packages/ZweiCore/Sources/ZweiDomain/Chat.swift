@@ -97,6 +97,8 @@ public enum ReplyFailure: Hashable, Codable, Sendable {
     /// OpenRouter refused the call for a spending limit (no credits left, or a key's budget reached). Not retried
     /// automatically; the text is OpenRouter's message.
     case spendingLimit(String)
+    /// Routing had no model this message may go to (for example no PCC entitlement and no OpenRouter models).
+    case noModelAvailable
 }
 
 public enum MessageStatus: Hashable, Codable, Sendable {

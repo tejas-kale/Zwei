@@ -28,7 +28,7 @@ final class EngineHarness: Sendable {
 
     static func make(
         providers: [ScriptedProvider],
-        model: ModelID,
+        routing: ChatEngine.Configuration.Routing = .byTier(privateCloudCompute: .entitled),
         store: (any ChatStore)? = nil,
         workingState: ChatEngine.Configuration.WorkingState = .inMemory,
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
@@ -41,7 +41,7 @@ final class EngineHarness: Sendable {
                 store: store ?? InMemoryChatStore(),
                 workingState: workingState,
                 providers: .scripted(providers),
-                model: model,
+                routing: routing,
                 callTimeout: callTimeout,
                 labelling: labelling,
                 openRouter: openRouter,
@@ -106,6 +106,14 @@ final class EngineHarness: Sendable {
     /// Waits until the engine has emitted `event`.
     func waitFor(_ event: ChatEvent, timeout: Duration = .seconds(5)) async throws {
         _ = try await eventually(timeout) { self.events.contains(event) ? true : nil }
+    }
+}
+
+extension ScriptedProvider {
+    /// A fake of Apple's provider, answering for both its models (on-device and Private Cloud Compute) from one
+    /// script. Which model a call went to shows in the reply's author and the audit log.
+    static func apple(tokensPerSecond: Double? = 200) -> ScriptedProvider {
+        ScriptedProvider(id: "apple", models: ["on-device", "private-cloud-compute"], tokensPerSecond: tokensPerSecond)
     }
 }
 

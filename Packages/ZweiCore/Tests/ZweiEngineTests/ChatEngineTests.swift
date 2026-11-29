@@ -5,17 +5,17 @@ import ZweiEngine
 
 @Suite struct ChatEngineTests {
     @Test func aSentMessageGetsAStreamedReplyNamingTheModel() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"], tokensPerSecond: 60)
-        apple.script(.text("Hello from the fake on-device model, which streams this reply a few words at a time so the view can show it growing."))
-        let harness = try await EngineHarness.make(providers: [apple], model: ModelID(provider: "apple", model: "on-device"))
+        let apple = ScriptedProvider.apple(tokensPerSecond: 60)
+        apple.script(.text("Hello from the fake model, which streams this reply a few words at a time so the view can show it growing."))
+        let harness = try await EngineHarness.make(providers: [apple])
 
         let chat = try await harness.engine.newChat()
         try await harness.engine.send("Hi", label: .p1, in: chat.id)
         let reply = try await harness.settledReply(in: chat.id)
 
-        #expect(reply.text == "Hello from the fake on-device model, which streams this reply a few words at a time so the view can show it growing.")
+        #expect(reply.text == "Hello from the fake model, which streams this reply a few words at a time so the view can show it growing.")
         #expect(reply.status == .complete)
-        #expect(reply.author == ModelID(provider: "apple", model: "on-device"))
+        #expect(reply.author == .applePrivateCloudCompute)
         // A view folding the events sees the reply grow, then settle with the whole text.
         let shown = harness.textAsShown(of: reply.id)
         #expect(shown.contains { !$0.isEmpty && $0 != reply.text })
@@ -29,9 +29,9 @@ import ZweiEngine
     }
 
     @Test func theChatListIsNewestFirstAndFollowsRenamesAndDeletes() async throws {
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         apple.script(.text("Noted."))
-        let harness = try await EngineHarness.make(providers: [apple], model: .appleOnDevice)
+        let harness = try await EngineHarness.make(providers: [apple])
         let engine = harness.engine
 
         let first = try await engine.newChat()
@@ -56,15 +56,15 @@ import ZweiEngine
 
     @Test func chatsSurviveReopeningTheEngine() async throws {
         let store = InMemoryChatStore()
-        let apple = ScriptedProvider(id: "apple", models: ["on-device"])
+        let apple = ScriptedProvider.apple()
         apple.script(.text("Stored."))
-        let first = try await EngineHarness.make(providers: [apple], model: .appleOnDevice, store: store)
+        let first = try await EngineHarness.make(providers: [apple], store: store)
         let chat = try await first.engine.newChat(title: "Keep me")
         try await first.engine.send("Remember this", label: .p2, in: chat.id)
         _ = try await first.settledReply(in: chat.id)
         try await first.engine.close()
 
-        let second = try await EngineHarness.make(providers: [ScriptedProvider(id: "apple", models: ["on-device"])], model: .appleOnDevice, store: store)
+        let second = try await EngineHarness.make(providers: [ScriptedProvider.apple()], store: store)
         #expect(await second.engine.chats().map(\.title) == ["Keep me"])
         let messages = try await second.engine.messages(in: chat.id)
         #expect(messages.map(\.text) == ["Remember this", "Stored."])
