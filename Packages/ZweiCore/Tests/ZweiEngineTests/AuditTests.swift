@@ -89,6 +89,25 @@ import ZweiEngine
         #expect(!encoded.contains("Dinner"))
     }
 
+    @Test func lowConfidenceClassifierFailClosedIsAuditedAsP2() async throws {
+        let apple = ScriptedProvider.apple()
+        let audit = InMemoryAuditLog()
+        let classifier = FakeClassifier(.label(.p1, confidence: 0.4))
+        let harness = try await EngineHarness.make(
+            providers: [apple],
+            labelling: Labelling(classifier: classifier), auditLog: audit)
+        let chat = try await harness.engine.newChat()
+
+        let draft = await harness.engine.labelDraft("Lunch plans", in: chat.id)
+        #expect(draft?.label == .p2)
+
+        let records = await audit.records()
+        #expect(records.count == 1)
+        #expect(records.first?.kind == .classify)
+        #expect(records.first?.tier == .p2)
+        #expect(records.first?.succeeded == false)
+    }
+
     @Test func recordsHoldNoContent() async throws {
         let apple = ScriptedProvider.apple()
         apple.script(.text("The answer is swordfish."))

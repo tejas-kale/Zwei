@@ -99,18 +99,24 @@ actor Labeller {
         let startedAt = Date()
         let clock = ContinuousClock()
         let started = clock.now
-        let outcome = await Self.classify(text, with: classifier, timeout: labelling.timeout)
+        let rawOutcome = await Self.classify(text, with: classifier, timeout: labelling.timeout)
+        let outcome: ClassifierCall.Outcome
+        let result: (Tier, LabelReason)
+        switch rawOutcome {
+        case .labelled(let classification) where classification.confidence < labelling.minimumConfidence:
+            outcome = .failed(.lowConfidence(classification.confidence))
+            result = (.p2, .failedClosed(.lowConfidence(classification.confidence)))
+        case .labelled(let classification):
+            outcome = .labelled(classification)
+            result = (classification.tier, .classifier(confidence: classification.confidence))
+        case .failed(let failure):
+            outcome = .failed(failure)
+            result = (.p2, .failedClosed(failure))
+        }
         await labelling.report(
             ClassifierCall(
                 model: classifier.model, startedAt: startedAt, duration: clock.now - started, outcome: outcome))
-        switch outcome {
-        case .labelled(let result) where result.confidence < labelling.minimumConfidence:
-            return (.p2, .failedClosed(.lowConfidence(result.confidence)))
-        case .labelled(let result):
-            return (result.tier, .classifier(confidence: result.confidence))
-        case .failed(let failure):
-            return (.p2, .failedClosed(failure))
-        }
+        return result
     }
 
     private static func classify(_ text: String, with classifier: any PrivacyClassifier, timeout: Duration) async
