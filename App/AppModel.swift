@@ -36,7 +36,7 @@ final class AppModel {
 
     private var engine: ChatEngine?
     private var listener: Task<Void, Never>?
-    private let xAuthSession = XAuthSession()
+    private let webAuthSession = WebAuthSession()
     /// The audit log the engine writes to, for the audit log screen.
     private(set) var auditLog: (any AuditLog)?
     /// Local-only store for email summary comparison ratings (no email content).
@@ -300,7 +300,7 @@ final class AppModel {
         )
         let request = oauth.beginAuthorization()
         do {
-            let callbackURL = try await xAuthSession.authenticate(
+            let callbackURL = try await webAuthSession.authenticate(
                 url: request.authorizationURL,
                 callbackScheme: Self.xRedirectURI.scheme ?? "zwei"
             )
@@ -346,11 +346,15 @@ final class AppModel {
             let config = GmailOAuthConfiguration(clientID: trimmed)
             await gmailOAuth.updateConfiguration(config)
             let authRequest = GmailOAuth.makeAuthorizationRequest(configuration: config)
-            let callbackURL = try await GmailAuthSession().authenticate(
+            let callbackURL = try await webAuthSession.authenticate(
                 url: authRequest.url, callbackScheme: config.callbackScheme)
             _ = try await gmailOAuth.handleCallback(url: callbackURL, matching: authRequest)
             isGmailConnected = true
             await syncConnectionStatusToEngine()
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            // User dismissed the sign-in sheet; no alert needed.
+        } catch is CancellationError {
+            // Cancelled.
         } catch GmailError.authorizationCancelled {
             // User dismissed the sign-in sheet; no alert needed.
         } catch {
