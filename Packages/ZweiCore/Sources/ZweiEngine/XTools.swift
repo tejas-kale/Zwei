@@ -88,6 +88,10 @@ public enum XTools {
                     }
                 } catch XClientError.notConnected, XOAuthError.notConnected {
                     return notConnectedMessage
+                } catch let error as XOAuthError {
+                    return "X error: \(error.localizedDescription)"
+                } catch let error as XClientError {
+                    return "X error: \(error.localizedDescription)"
                 }
             },
         ]
@@ -113,6 +117,12 @@ public enum XTools {
         } catch XClientError.notConnected, XOAuthError.notConnected {
             budget.refund(reserved, for: requestID)
             return notConnectedMessage
+        } catch let error as XOAuthError {
+            budget.refund(reserved, for: requestID)
+            return "X error: \(error.localizedDescription)"
+        } catch let error as XClientError {
+            budget.refund(reserved, for: requestID)
+            return "X error: \(error.localizedDescription)"
         } catch {
             budget.refund(reserved, for: requestID)
             throw error

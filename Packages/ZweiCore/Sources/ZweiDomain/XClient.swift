@@ -45,12 +45,27 @@ public struct XList: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-public enum XClientError: Error, Equatable, Sendable {
+public enum XClientError: Error, Equatable, Sendable, LocalizedError {
     case notConnected
     case userNotFound(String)
     case listNotFound(String)
     case httpError(statusCode: Int, detail: String)
     case invalidResponse
+
+    public var errorDescription: String? {
+        switch self {
+        case .notConnected:
+            "X is not connected."
+        case .userNotFound(let handle):
+            "No X user found with handle '@\(handle)'."
+        case .listNotFound(let list):
+            "No X list found matching '\(list)'."
+        case .httpError(let statusCode, let detail):
+            detail.isEmpty ? "X API HTTP \(statusCode)" : "X API HTTP \(statusCode): \(detail)"
+        case .invalidResponse:
+            "Invalid response from X API."
+        }
+    }
 }
 
 /// Strictly read-only client for X API v2. Exposes no posting, replying, liking, or other write operations.
@@ -100,10 +115,13 @@ public struct LiveXClient: XClient, Sendable {
 
     public func userPosts(username: String, maxResults: Int) async throws -> [XPost] {
         guard maxResults > 0 else { return [] }
-        let cleaned = username.trimmingCharacters(in: CharacterSet(charactersIn: "@ \n\t"))
+        let cleaned = username
+            .trimmingCharacters(in: CharacterSet(charactersIn: "@ \n\t"))
+            .filter { !$0.isWhitespace }
         guard !cleaned.isEmpty else { throw XClientError.userNotFound(username) }
+        let encodedHandle = cleaned.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleaned
         let user: SingleUserResponse = try await get(
-            path: "users/by/username/\(cleaned)",
+            path: "users/by/username/\(encodedHandle)",
             queryItems: [URLQueryItem(name: "user.fields", value: "username,name")]
         )
         guard let author = user.data else { throw XClientError.userNotFound(cleaned) }

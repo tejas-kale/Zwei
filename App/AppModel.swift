@@ -25,6 +25,8 @@ final class AppModel {
     private(set) var macReachability: MacReachability = .notConfigured
     /// Whether X OAuth tokens are currently stored in the Keychain.
     private(set) var isXConnected = false
+    /// Whether a GitHub Personal Access Token is currently stored in the Keychain.
+    private(set) var isGitHubConnected = false
 
     /// Settings state owned by `AppModel` and persisted to `UserDefaults`.
     private(set) var openRouterModelsText: String
@@ -91,6 +93,7 @@ final class AppModel {
             await backfillSyncedClientIDs()
             isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
             isXConnected = (try? await KeychainXTokenStore().load()) != nil
+            isGitHubConnected = (try? await KeychainGitHubTokenStore().load()) != nil
             await engine.updateConnections(
                 ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
             missingSetup = engine.missingSetup
@@ -250,6 +253,7 @@ final class AppModel {
         }
         isGmailConnected = (try? await gmailOAuth.isConnected()) ?? isGmailConnected
         isXConnected = (try? await KeychainXTokenStore().load()) != nil
+        isGitHubConnected = (try? await KeychainGitHubTokenStore().load()) != nil
         await syncConnectionStatusToEngine()
         _ = await engine.checkMacReachability()
     }
@@ -502,6 +506,27 @@ final class AppModel {
         }
     }
 
+    /// Saves a GitHub Personal Access Token to the iCloud-synced Keychain, or removes it when empty.
+    func setGitHubToken(_ token: String) async {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            if trimmed.isEmpty {
+                try await KeychainGitHubTokenStore().delete()
+                isGitHubConnected = false
+            } else {
+                try await KeychainGitHubTokenStore().save(trimmed)
+                isGitHubConnected = true
+            }
+        } catch {
+            lastError = "Could not save GitHub token: \(error.localizedDescription)"
+        }
+    }
+
+    /// Disconnects GitHub and removes its token from the Keychain.
+    func disconnectGitHub() async {
+        await setGitHubToken("")
+    }
+
     /// Disconnects Gmail and removes its tokens from the Keychain.
     func disconnectGmail() async {
         do {
@@ -618,7 +643,8 @@ extension AppModel {
                 + XTools.make(
                     client: LiveXClient(oauthProvider: { AppModel.xOAuth }),
                     postsReadCap: { AppModel.xPostsReadCap }
-                ),
+                )
+                + GitHubTools.make(client: LiveGitHubClient()),
             connections: ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
     }
 

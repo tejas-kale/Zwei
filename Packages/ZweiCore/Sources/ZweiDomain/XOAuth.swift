@@ -167,8 +167,9 @@ public struct KeychainXTokenStore: XTokenStore, Sendable {
     }
 }
 
-public enum XOAuthError: Error, Equatable, Sendable {
+public enum XOAuthError: Error, Equatable, Sendable, LocalizedError {
     case notConnected
+    case missingClientID
     case stateMismatch
     case missingAuthorizationCode
     case authorizationDenied(String)
@@ -176,6 +177,29 @@ public enum XOAuthError: Error, Equatable, Sendable {
     case invalidResponse
     case httpError(statusCode: Int, detail: String)
     case keychainError(OSStatus)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notConnected:
+            "X is not connected."
+        case .missingClientID:
+            "X token expired and cannot refresh because the X Client ID has not synced to this device yet. Open Zwei on your Mac or reconnect X in Settings."
+        case .stateMismatch:
+            "X OAuth state mismatch."
+        case .missingAuthorizationCode:
+            "Missing X authorization code."
+        case .authorizationDenied(let detail):
+            "X authorization denied: \(detail)"
+        case .missingRefreshToken:
+            "X session expired with no refresh token. Reconnect X in Settings."
+        case .invalidResponse:
+            "Invalid response from X."
+        case .httpError(let statusCode, let detail):
+            detail.isEmpty ? "X OAuth HTTP \(statusCode)" : "X OAuth HTTP \(statusCode): \(detail)"
+        case .keychainError(let status):
+            "X Keychain error (\(status))."
+        }
+    }
 }
 
 /// X OAuth 2.0 with PKCE, strictly limited to read-only scopes.
@@ -283,6 +307,9 @@ public struct XOAuth: Sendable {
             throw XOAuthError.missingRefreshToken
         }
         let clientID = effectiveClientID(stored: stored)
+        guard !clientID.isEmpty else {
+            throw XOAuthError.missingClientID
+        }
         let refreshed = try await requestTokens(
             form: [
                 ("grant_type", "refresh_token"),

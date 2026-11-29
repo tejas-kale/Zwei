@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var isConnectingX = false
     @State private var openRouterSearch = ""
     @State private var showingKeyField = false
+    @State private var githubToken = ""
     #if DEBUG && os(macOS)
         @State private var showingSummaryCompare = false
     #endif
@@ -51,6 +52,7 @@ struct SettingsView: View {
                     Form {
                         gmailSection
                         xSection
+                        githubSection
                     }
                     .formStyle(.grouped)
                 }
@@ -92,6 +94,7 @@ struct SettingsView: View {
                 openRouterSection
                 gmailSection
                 xSection
+                githubSection
                 Section("Privacy & Audit") {
                     NavigationLink("Audit log") {
                         AuditLogView()
@@ -458,6 +461,45 @@ struct SettingsView: View {
             Text("X")
         } footer: {
             Link("Connections setup guide ↗", destination: AppModel.connectionsDocsURL)
+        }
+    }
+
+    private var githubSection: some View {
+        Section {
+            LabeledContent("Status") {
+                HStack(spacing: 10) {
+                    if model.isGitHubConnected {
+                        Text("Connected")
+                            .foregroundStyle(ZweiTheme.green)
+                        Button("Disconnect", role: .destructive) {
+                            Task { await model.disconnectGitHub() }
+                        }
+                        .controlSize(.small)
+                    } else {
+                        Text("Not connected")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if !model.isGitHubConnected {
+                HStack(spacing: 8) {
+                    SecureField(
+                        "Personal Access Token", text: $githubToken, prompt: Text("github_pat_… or ghp_…"))
+                    Button("Save") {
+                        let token = githubToken
+                        githubToken = ""
+                        Task { await model.setGitHubToken(token) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(githubToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        } header: {
+            Text("GitHub")
+        } footer: {
+            Text("Read-only Personal Access Token synced through your iCloud Keychain.")
         }
     }
 }

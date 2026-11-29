@@ -217,6 +217,9 @@ public actor ChatEngine {
                 if configuration.tools.contains(where: { $0.name.contains("_x_") }) {
                     sections.append(PromptSection("x-citations", tag: false, text: XTools.citationGuidance))
                 }
+                if configuration.tools.contains(where: { $0.name.hasPrefix("github_") }) {
+                    sections.append(PromptSection("github-citations", tag: false, text: GitHubTools.citationGuidance))
+                }
                 extensions.append(Extension("zwei-tools", tools: kitTools, sections: sections))
             }
             let harness = try await Harness.open(
