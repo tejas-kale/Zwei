@@ -11,7 +11,8 @@ import ZweiDomain
 /// Zwei talks to PiDurableKit.
 ///
 /// Intents: ``newChat(title:)``, ``rename(_:to:)``, ``delete(_:)``, ``send(_:label:in:)``, ``stop(in:)`` and
-/// ``retry(in:)``. Reads: ``chats()`` and ``messages(in:)``. Changes arrive on ``events()``.
+/// ``retry(in:)``, plus ``refresh()`` to pick up other devices' changes. Reads: ``chats()`` and ``messages(in:)``.
+/// Changes arrive on ``events()``.
 ///
 /// Each chat has at most one reply in flight. A reply runs on the kit's durable agent loop, under a per-call
 /// watchdog (``CallTimeout``), and settles as complete, stopped or failed.
