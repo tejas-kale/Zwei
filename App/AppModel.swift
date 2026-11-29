@@ -88,6 +88,7 @@ final class AppModel {
             auditLog = configuration.auditLog
             let engine = try await ChatEngine.open(configuration)
             self.engine = engine
+            await backfillSyncedClientIDs()
             isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
             isXConnected = (try? await KeychainXTokenStore().load()) != nil
             await engine.updateConnections(
@@ -441,15 +442,32 @@ final class AppModel {
     /// Disconnects X and removes its tokens from the Keychain.
     func disconnectX() async {
         do {
-            if let oauth = Self.xOAuth {
-                try await oauth.disconnect()
-            } else {
-                try await KeychainXTokenStore().delete()
-            }
+            try await Self.xOAuth.disconnect()
             isXConnected = false
             await syncConnectionStatusToEngine()
         } catch {
             lastError = "Could not disconnect X: \(error)"
+        }
+    }
+
+    /// Backfills the local OAuth client ID into existing iCloud-synced Keychain tokens created before client IDs were
+    /// stored alongside tokens, so companion devices can refresh without re-entering them in Settings.
+    private func backfillSyncedClientIDs() async {
+        let localXClientID = xClientIDText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !localXClientID.isEmpty {
+            let xStore = KeychainXTokenStore()
+            if var tokens = try? await xStore.load(), tokens.clientID == nil {
+                tokens.clientID = localXClientID
+                try? await xStore.save(tokens)
+            }
+        }
+        let localGmailClientID = gmailClientIDText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !localGmailClientID.isEmpty {
+            let gmailStore = KeychainGmailTokenStore(service: "com.tejaskale.zwei.gmail", synchronizable: true)
+            if var tokens = try? await gmailStore.load(), tokens.clientID == nil {
+                tokens.clientID = localGmailClientID
+                try? await gmailStore.save(tokens)
+            }
         }
     }
 
@@ -663,11 +681,13 @@ extension AppModel {
         return saved > 0 ? saved : XTools.defaultPostsReadCap
     }
 
-    /// Live X OAuth client when a client ID is configured in Settings. Tokens live only in the Keychain.
-    nonisolated static var xOAuth: XOAuth? {
+    /// Live X OAuth client backed by the iCloud-synced Keychain token store.
+    ///
+    /// Uses the local `xClientID` setting when present, and falls back to the client ID synced alongside the tokens
+    /// in the Keychain so companion devices work without re-entering the client ID in Settings.
+    nonisolated static var xOAuth: XOAuth {
         let clientID = (UserDefaults.standard.string(forKey: xClientIDKey) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clientID.isEmpty else { return nil }
         return XOAuth(
             configuration: XOAuthConfiguration(clientID: clientID, redirectURI: xRedirectURI),
             tokenStore: KeychainXTokenStore()

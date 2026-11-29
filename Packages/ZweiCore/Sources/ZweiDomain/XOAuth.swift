@@ -46,12 +46,22 @@ public struct XTokens: Codable, Sendable, Hashable {
     public var refreshToken: String?
     public var expiresAt: Date
     public var scope: String?
+    /// Public OAuth 2.0 client ID stored alongside tokens so iCloud Keychain-synced devices can refresh tokens
+    /// without re-entering the client ID in Settings.
+    public var clientID: String?
 
-    public init(accessToken: String, refreshToken: String?, expiresAt: Date, scope: String? = nil) {
+    public init(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAt: Date,
+        scope: String? = nil,
+        clientID: String? = nil
+    ) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
         self.expiresAt = expiresAt
         self.scope = scope
+        self.clientID = clientID
     }
 
     /// Whether the access token is expired or within a 60-second safety margin.
@@ -247,13 +257,16 @@ public struct XOAuth: Sendable {
             throw XOAuthError.missingAuthorizationCode
         }
 
-        let tokens = try await requestTokens(form: [
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("client_id", configuration.clientID),
-            ("redirect_uri", configuration.redirectURI.absoluteString),
-            ("code_verifier", request.codeVerifier),
-        ])
+        let tokens = try await requestTokens(
+            form: [
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("client_id", configuration.clientID),
+                ("redirect_uri", configuration.redirectURI.absoluteString),
+                ("code_verifier", request.codeVerifier),
+            ],
+            clientID: configuration.clientID
+        )
         try await tokenStore.save(tokens)
         return tokens
     }
@@ -269,13 +282,15 @@ public struct XOAuth: Sendable {
         guard let refreshToken = stored.refreshToken, !refreshToken.isEmpty else {
             throw XOAuthError.missingRefreshToken
         }
+        let clientID = effectiveClientID(stored: stored)
         let refreshed = try await requestTokens(
             form: [
                 ("grant_type", "refresh_token"),
                 ("refresh_token", refreshToken),
-                ("client_id", configuration.clientID),
+                ("client_id", clientID),
             ],
             fallbackRefreshToken: refreshToken,
+            clientID: clientID,
             now: now
         )
         try await tokenStore.save(refreshed)
@@ -287,19 +302,28 @@ public struct XOAuth: Sendable {
         let existing = try await tokenStore.load()
         try await tokenStore.delete()
         guard let token = existing?.refreshToken ?? existing?.accessToken else { return }
+        let clientID = effectiveClientID(stored: existing)
+        guard !clientID.isEmpty else { return }
         var request = URLRequest(url: Self.revokeEndpoint)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Self.formEncode([
             ("token", token),
-            ("client_id", configuration.clientID),
+            ("client_id", clientID),
         ])
         _ = try? await transport(request)
+    }
+
+    private func effectiveClientID(stored: XTokens?) -> String {
+        let configured = configuration.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !configured.isEmpty { return configured }
+        return (stored?.clientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func requestTokens(
         form: [(String, String)],
         fallbackRefreshToken: String? = nil,
+        clientID: String? = nil,
         now: Date = Date()
     ) async throws -> XTokens {
         var request = URLRequest(url: Self.tokenEndpoint)
@@ -313,11 +337,13 @@ public struct XOAuth: Sendable {
             throw XOAuthError.httpError(statusCode: response.statusCode, detail: detail)
         }
         let payload = try JSONDecoder().decode(TokenResponse.self, from: data)
+        let trimmedClientID = clientID?.trimmingCharacters(in: .whitespacesAndNewlines)
         return XTokens(
             accessToken: payload.accessToken,
             refreshToken: payload.refreshToken ?? fallbackRefreshToken,
             expiresAt: now.addingTimeInterval(TimeInterval(payload.expiresIn ?? 7200)),
-            scope: payload.scope
+            scope: payload.scope,
+            clientID: trimmedClientID?.isEmpty == false ? trimmedClientID : nil
         )
     }
 

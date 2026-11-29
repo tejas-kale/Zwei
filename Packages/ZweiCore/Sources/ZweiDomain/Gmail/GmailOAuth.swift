@@ -121,12 +121,22 @@ public struct GmailTokens: Hashable, Codable, Sendable {
     public var refreshToken: String?
     public var expiresAt: Date
     public var scope: String
+    /// Public OAuth 2.0 client ID stored alongside tokens so iCloud Keychain-synced devices can refresh tokens
+    /// without re-entering the client ID in Settings.
+    public var clientID: String?
 
-    public init(accessToken: String, refreshToken: String?, expiresAt: Date, scope: String = GmailOAuth.readOnlyScope) {
+    public init(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAt: Date,
+        scope: String = GmailOAuth.readOnlyScope,
+        clientID: String? = nil
+    ) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
         self.expiresAt = expiresAt
         self.scope = scope
+        self.clientID = clientID
     }
 
     /// Whether the access token is expired or within `leeway` seconds of expiring.
@@ -259,11 +269,13 @@ public actor GmailOAuthClient {
         let (data, status) = try await postForm(body, to: configuration.tokenEndpoint)
         guard (200..<300).contains(status) else { throw GmailError.tokenExchangeFailed(status) }
         let payload = try JSONDecoder().decode(TokenResponse.self, from: data)
+        let trimmedClientID = configuration.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         let tokens = GmailTokens(
             accessToken: payload.accessToken,
             refreshToken: payload.refreshToken,
             expiresAt: now.addingTimeInterval(TimeInterval(payload.expiresIn ?? 3600)),
-            scope: payload.scope ?? GmailOAuth.readOnlyScope)
+            scope: payload.scope ?? GmailOAuth.readOnlyScope,
+            clientID: trimmedClientID.isEmpty ? nil : trimmedClientID)
         try await tokenStore.save(tokens)
         return tokens
     }
@@ -275,8 +287,13 @@ public actor GmailOAuthClient {
         guard let refreshToken = tokens.refreshToken, !refreshToken.isEmpty else {
             throw GmailError.sessionExpired
         }
+        let configuredClientID = configuration.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveClientID =
+            configuredClientID.isEmpty
+            ? (tokens.clientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            : configuredClientID
         let body = Self.formEncode([
-            ("client_id", configuration.clientID),
+            ("client_id", effectiveClientID),
             ("grant_type", "refresh_token"),
             ("refresh_token", refreshToken),
         ])
@@ -287,7 +304,8 @@ public actor GmailOAuthClient {
             accessToken: payload.accessToken,
             refreshToken: payload.refreshToken ?? refreshToken,
             expiresAt: now.addingTimeInterval(TimeInterval(payload.expiresIn ?? 3600)),
-            scope: payload.scope ?? tokens.scope)
+            scope: payload.scope ?? tokens.scope,
+            clientID: effectiveClientID.isEmpty ? nil : effectiveClientID)
         try await tokenStore.save(refreshed)
         return refreshed.accessToken
     }

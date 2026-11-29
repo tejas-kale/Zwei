@@ -122,6 +122,36 @@ import ZweiDomain
         }
         #expect(try await store.load() == nil)
     }
+
+    @Test func syncedTokenRefreshesWithoutLocalClientID() async throws {
+        let mock = MockOAuthServer()
+        mock.enqueue(
+            status: 200,
+            json: [
+                "access_token": "ya29.synced-fresh",
+                "expires_in": 3600,
+                "scope": "https://www.googleapis.com/auth/gmail.readonly",
+                "token_type": "Bearer",
+            ])
+        let store = InMemoryGmailTokenStore()
+        try await store.save(
+            GmailTokens(
+                accessToken: "ya29.synced-expired",
+                refreshToken: "1//synced-refresh",
+                expiresAt: Date().addingTimeInterval(-120),
+                scope: GmailOAuth.readOnlyScope,
+                clientID: Self.clientID))
+
+        let companionConfig = GmailOAuthConfiguration(clientID: "")
+        let client = GmailOAuthClient(configuration: companionConfig, tokenStore: store, session: mock.session)
+
+        let token = try await client.validAccessToken()
+        #expect(token == "ya29.synced-fresh")
+        #expect(try await store.load()?.clientID == Self.clientID)
+
+        let body = try #require(mock.recordedBodies.first)
+        #expect(body.contains("client_id=\(Self.clientID)"))
+    }
 }
 
 /// Minimal URLProtocol mock for OAuth token endpoint tests.

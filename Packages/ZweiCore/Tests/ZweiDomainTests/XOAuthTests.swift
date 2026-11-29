@@ -72,6 +72,7 @@ import ZweiDomain
 
         #expect(tokens.accessToken == "x-access-1")
         #expect(tokens.refreshToken == "x-refresh-1")
+        #expect(tokens.clientID == "test-x-client-id")
         #expect(try await store.load() == tokens)
 
         let req = try #require(recorded.withLock { $0.first })
@@ -158,6 +159,43 @@ import ZweiDomain
 
         try await oauth.disconnect()
         #expect(try await store.load() == nil)
+    }
+
+    @Test func syncedTokenWorksAndRefreshesWithoutLocalClientID() async throws {
+        let store = InMemoryXTokenStore()
+        try await store.save(
+            XTokens(
+                accessToken: "synced-expired",
+                refreshToken: "synced-refresh",
+                expiresAt: Date().addingTimeInterval(-60),
+                scope: "tweet.read",
+                clientID: "synced-x-client-id"
+            ))
+
+        let recorded = Mutex<[URLRequest]>([])
+        let companionConfig = XOAuthConfiguration(clientID: "", redirectURI: URL(string: "zwei://oauth/x")!)
+        let oauth = XOAuth(configuration: companionConfig, tokenStore: store) { request in
+            recorded.withLock { $0.append(request) }
+            let json = """
+                {
+                  "token_type": "bearer",
+                  "expires_in": 7200,
+                  "access_token": "synced-fresh",
+                  "scope": "tweet.read",
+                  "refresh_token": "synced-refresh-2"
+                }
+                """
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (Data(json.utf8), response)
+        }
+
+        let token = try await oauth.validAccessToken()
+        #expect(token == "synced-fresh")
+        #expect(try await store.load()?.clientID == "synced-x-client-id")
+
+        let req = try #require(recorded.withLock { $0.first })
+        let form = Self.parseFormBody(req.httpBody)
+        #expect(form["client_id"] == "synced-x-client-id")
     }
 
     private static func parseFormBody(_ data: Data?) -> [String: String] {
