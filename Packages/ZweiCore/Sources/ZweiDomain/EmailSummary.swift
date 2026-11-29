@@ -32,6 +32,56 @@ public enum SummaryOutcomeKind: String, Codable, Sendable, Hashable {
     case failed
 }
 
+/// The full status of an in-memory email summary result (for display on the comparison screen, never persisted).
+public enum EmailSummaryStatus: Hashable, Sendable {
+    case summarised(String)
+    case tooLongForContext
+    case failed(String)
+
+    public var outcomeKind: SummaryOutcomeKind {
+        switch self {
+        case .summarised: .summarised
+        case .tooLongForContext: .tooLongForContext
+        case .failed: .failed
+        }
+    }
+}
+
+/// The result of summarising one email on one Apple model. Kept in memory for the comparison UI, never written to
+/// the rating store or audit log.
+public struct EmailSummaryResult: Hashable, Sendable {
+    public var target: SummaryTarget
+    public var model: ModelID
+    public var status: EmailSummaryStatus
+    public var durationMs: Int
+    public var estimatedInputTokens: Int
+
+    public init(
+        target: SummaryTarget,
+        model: ModelID? = nil,
+        status: EmailSummaryStatus,
+        durationMs: Int,
+        estimatedInputTokens: Int = 0
+    ) {
+        self.target = target
+        self.model = model ?? target.model
+        self.status = status
+        self.durationMs = max(0, durationMs)
+        self.estimatedInputTokens = max(0, estimatedInputTokens)
+    }
+}
+
+/// Side-by-side summary results for one email across both Apple models.
+public struct EmailSummaryComparison: Hashable, Sendable {
+    public var onDevice: EmailSummaryResult
+    public var privateCloudCompute: EmailSummaryResult
+
+    public init(onDevice: EmailSummaryResult, privateCloudCompute: EmailSummaryResult) {
+        self.onDevice = onDevice
+        self.privateCloudCompute = privateCloudCompute
+    }
+}
+
 /// The owner's quality rating for one email summary.
 public enum SummaryRatingValue: String, Codable, Sendable, Hashable, CaseIterable {
     case good
