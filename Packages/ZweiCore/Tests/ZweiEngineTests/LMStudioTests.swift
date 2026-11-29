@@ -13,10 +13,40 @@ import ZweiEngine
         #expect(LMStudio.normalizedBaseURL(from: "http://mac.ts.net:1234")?.absoluteString == "http://mac.ts.net:1234/v1")
         #expect(LMStudio.normalizedBaseURL(from: "http://mac.ts.net:1234/v1")?.absoluteString == "http://mac.ts.net:1234/v1")
         #expect(LMStudio.normalizedBaseURL(from: "http://mac.ts.net:1234/v1/")?.absoluteString == "http://mac.ts.net:1234/v1")
-        #expect(LMStudio.normalizedBaseURL(from: "127.0.0.1:1234")?.absoluteString == "http://127.0.0.1:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "127.0.0.1:1234", allowLoopback: true)?.absoluteString == "http://127.0.0.1:1234/v1")
         #expect(LMStudio.normalizedBaseURL(from: "  https://mac.ts.net:1234  ")?.absoluteString == "https://mac.ts.net:1234/v1")
         #expect(LMStudio.normalizedBaseURL(from: "") == nil)
         #expect(LMStudio.normalizedBaseURL(from: "   ") == nil)
+    }
+
+    @Test func addressNormalisationAllowsOnlyTailscaleAndMacOSLoopback() {
+        // Tailscale MagicDNS hostnames
+        #expect(LMStudio.normalizedBaseURL(from: "mac.ts.net:1234", allowLoopback: false)?.absoluteString == "http://mac.ts.net:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "https://my-mac.tail1234.ts.net:1234", allowLoopback: false)?.absoluteString == "https://my-mac.tail1234.ts.net:1234/v1")
+        // Tailscale CGNAT IPv4 (100.64.0.0/10)
+        #expect(LMStudio.normalizedBaseURL(from: "100.64.0.1:1234", allowLoopback: false)?.absoluteString == "http://100.64.0.1:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "100.100.10.5:1234", allowLoopback: false)?.absoluteString == "http://100.100.10.5:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "100.127.255.254:1234", allowLoopback: false)?.absoluteString == "http://100.127.255.254:1234/v1")
+        // Tailscale IPv6 (fd7a:115c:a1e0::/48)
+        #expect(LMStudio.normalizedBaseURL(from: "http://[fd7a:115c:a1e0::1]:1234", allowLoopback: false)?.absoluteString == "http://[fd7a:115c:a1e0::1]:1234/v1")
+
+        // Loopback allowed on macOS (allowLoopback: true), rejected on iOS (allowLoopback: false)
+        #expect(LMStudio.normalizedBaseURL(from: "localhost:1234", allowLoopback: true)?.absoluteString == "http://localhost:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "127.0.0.1:1234", allowLoopback: true)?.absoluteString == "http://127.0.0.1:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "http://[::1]:1234", allowLoopback: true)?.absoluteString == "http://[::1]:1234/v1")
+        #expect(LMStudio.normalizedBaseURL(from: "localhost:1234", allowLoopback: false) == nil)
+        #expect(LMStudio.normalizedBaseURL(from: "127.0.0.1:1234", allowLoopback: false) == nil)
+        #expect(LMStudio.normalizedBaseURL(from: "http://[::1]:1234", allowLoopback: false) == nil)
+
+        // Arbitrary public, LAN, and non-CGNAT hosts are always rejected
+        #expect(LMStudio.normalizedBaseURL(from: "http://example.com:1234", allowLoopback: true) == nil)
+        #expect(LMStudio.normalizedBaseURL(from: "http://192.168.1.5:1234", allowLoopback: true) == nil)
+        #expect(LMStudio.normalizedBaseURL(from: "http://10.0.0.2:1234", allowLoopback: true) == nil)
+        #expect(LMStudio.normalizedBaseURL(from: "http://100.63.255.255:1234", allowLoopback: true) == nil)
+        #expect(LMStudio.normalizedBaseURL(from: "http://100.128.0.1:1234", allowLoopback: true) == nil)
+        #expect(LMStudio.normalizedBaseURL(from: "http://ts.net:1234", allowLoopback: true) == nil)
+        #expect(LMStudio.normalizedBaseURL(from: "http://evil-ts.net:1234", allowLoopback: true) == nil)
+        #expect(LMStudio.normalizedBaseURL(from: "http://[fd00::1]:1234", allowLoopback: true) == nil)
     }
 
     @Test func p2OnDeviceFailureRoutesToReachableMacAndAuditsCall() async throws {

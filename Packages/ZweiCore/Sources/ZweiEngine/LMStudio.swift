@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PiDurableKit
 import ZweiDomain
@@ -73,10 +74,23 @@ public struct LMStudio: Sendable {
         self.fake = fake
     }
 
-    /// Normalises a user-entered LM Studio address into a `/v1` base URL, or `nil` if empty or invalid.
+    #if os(macOS)
+    /// Whether loopback addresses (`localhost`, `127.0.0.1`, `::1`) are allowed by default on this platform.
+    public static let defaultAllowLoopback = true
+    #else
+    /// Whether loopback addresses (`localhost`, `127.0.0.1`, `::1`) are allowed by default on this platform.
+    public static let defaultAllowLoopback = false
+    #endif
+
+    /// Normalises a user-entered LM Studio address into a `/v1` base URL, or `nil` if empty, invalid, or on a
+    /// disallowed host.
     ///
     /// Accepts bare `host:port` (adds `http://`), `http://host:1234` (appends `/v1`), and `http://host:1234/v1/`.
-    public static func normalizedBaseURL(from address: String) -> URL? {
+    /// Only Tailscale hosts (`*.ts.net`, CGNAT IPv4 `100.64.0.0/10`, Tailscale IPv6 `fd7a:115c:a1e0::/48`) are
+    /// permitted, plus loopback (`localhost`, `127.0.0.1`, `::1`) when `allowLoopback` is `true` (default on macOS).
+    public static func normalizedBaseURL(
+        from address: String, allowLoopback: Bool = defaultAllowLoopback
+    ) -> URL? {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let withScheme: String
@@ -87,13 +101,60 @@ public struct LMStudio: Sendable {
         }
         guard var components = URLComponents(string: withScheme),
             let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
-            let host = components.host, !host.isEmpty
+            let host = components.host, !host.isEmpty,
+            isAllowedHost(host, allowLoopback: allowLoopback)
         else { return nil }
         var path = components.path
         while path.hasSuffix("/") { path.removeLast() }
         if !path.hasSuffix("/v1") { path += "/v1" }
         components.path = path
         return components.url
+    }
+
+    private static func isAllowedHost(_ rawHost: String, allowLoopback: Bool) -> Bool {
+        var host = rawHost.lowercased()
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        if host.hasSuffix(".") {
+            host.removeLast()
+        }
+        guard !host.isEmpty else { return false }
+
+        if allowLoopback, host == "localhost" { return true }
+
+        // Tailscale MagicDNS hostname (*.ts.net with a non-empty label before .ts.net)
+        if host.hasSuffix(".ts.net"), host.count > ".ts.net".count {
+            return true
+        }
+
+        // IPv4: Tailscale CGNAT 100.64.0.0/10 (100.64.0.0 - 100.127.255.255), or 127.0.0.1 when loopback is allowed.
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, host, &addr4) == 1 {
+            let ip = UInt32(bigEndian: addr4.s_addr)
+            if (ip & 0xFFC0_0000) == 0x6440_0000 { return true }
+            if allowLoopback, ip == 0x7F00_0001 { return true }
+            return false
+        }
+
+        // IPv6: Tailscale ULA fd7a:115c:a1e0::/48, or ::1 when loopback is allowed.
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, host, &addr6) == 1 {
+            let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
+            if bytes.count == 16 {
+                if bytes[0] == 0xFD, bytes[1] == 0x7A, bytes[2] == 0x11,
+                    bytes[3] == 0x5C, bytes[4] == 0xA1, bytes[5] == 0xE0
+                {
+                    return true
+                }
+                if allowLoopback, bytes[0..<15].allSatisfy({ $0 == 0 }), bytes[15] == 1 {
+                    return true
+                }
+            }
+            return false
+        }
+
+        return false
     }
 
     static let providerID = ProviderID(ModelID.lmStudioProvider)
