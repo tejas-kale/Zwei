@@ -2,7 +2,7 @@ import SwiftUI
 import ZweiDomain
 import ZweiEngine
 
-/// Warm Claude-inspired sidebar: prominent New Chat button, clean Recent list, and a compact Setup + Mac footer.
+/// Warm Claude-inspired sidebar: clean Recent list and a compact Setup + Mac footer.
 struct ChatListView: View {
     @Environment(AppModel.self) private var model
     #if os(macOS)
@@ -18,35 +18,6 @@ struct ChatListView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button {
-                Task { if let chat = await model.newChat() { selection = chat } }
-            } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .background(ZweiTheme.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    Text("New chat")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Spacer()
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(ZweiTheme.borderStrong, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("n", modifiers: .command)
-            .disabled(!model.isReady)
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
-
             List(selection: $selection) {
                 if !model.chats.isEmpty {
                     Section {
@@ -128,6 +99,7 @@ struct ChatListView: View {
                     Button("New Chat", systemImage: "square.and.pencil") {
                         Task { if let chat = await model.newChat() { selection = chat } }
                     }
+                    .keyboardShortcut("n", modifiers: .command)
                     .disabled(!model.isReady)
                     .help("New Chat")
                 }
@@ -138,6 +110,7 @@ struct ChatListView: View {
                     Button("New Chat", systemImage: "square.and.pencil") {
                         Task { if let chat = await model.newChat() { selection = chat } }
                     }
+                    .keyboardShortcut("n", modifiers: .command)
                     .disabled(!model.isReady)
                 }
                 ToolbarItem(placement: .secondaryAction) {
