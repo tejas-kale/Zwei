@@ -91,4 +91,28 @@ import ZweiEngine
         #expect(reply.author == .appleOnDevice)
         #expect(await harness.engine.chats().first?.tier == .p2)
     }
+
+    /// Even when the user approved an OpenRouter call for a P2 chat, a newly fetched P2 tool result was not in the
+    /// approval card and must be withheld so it is never sent to OpenRouter under the prior approval.
+    @Test func anApprovedOpenRouterCallNeverReceivesNewlyFetchedP2ToolResults() async throws {
+        let gmail = FakeTool(name: "read_email", tier: .p2, output: "From: landlord. Rent goes up in May.")
+        let apple = ScriptedProvider.apple()
+        apple.script(.failure("Prompt exceeds the context window"))
+        let openRouter = ScriptedOpenRouter()
+        openRouter.script(.toolCall("read_email", ["query": "landlord"]), .text("Must never be asked."))
+        let harness = try await EngineHarness.make(
+            providers: [apple], routing: .byTier(privateCloudCompute: .missingEntitlement),
+            openRouter: .scripted(openRouter, models: [Self.sonnet]), tools: [gmail.tool])
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.send("My diagnosis, and check what my landlord sent.", label: .p2, in: chat.id)
+        let approval = try await harness.approvalRequest(in: chat.id)
+        try await harness.engine.approve(approval.id)
+        let reply = try await harness.settledReply(in: chat.id)
+
+        #expect(gmail.calls.count == 1)
+        #expect(openRouter.requests.count == 1)
+        #expect(!openRouter.requests.contains { $0.transcript.contains { $0.text.contains("Rent goes up") } })
+        #expect(reply.status != .complete)
+    }
 }

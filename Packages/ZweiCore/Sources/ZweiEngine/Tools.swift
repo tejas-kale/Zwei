@@ -190,7 +190,13 @@ final class CallGuard: Sendable {
                 return (nil, false)
             }
             state.tiers[call.chat] = max(state.tiers[call.chat] ?? .p0, tier)
-            let permitted = Self.permits(call.model, tier: state.tiers[call.chat]!, approved: call.approved)
+            // A newly fetched P2 tool result was never shown in any prior approval card, so even an approved
+            // OpenRouter call must not receive it.
+            let newlyFetchedP2OnOpenRouter =
+                tier >= .p2 && ZeroRetentionGate.isOpenRouter(call.model.provider)
+            let permitted =
+                !newlyFetchedP2OnOpenRouter
+                && Self.permits(call.model, tier: state.tiers[call.chat]!, approved: call.approved)
             if !permitted { state.cutOff.insert(conversation) }
             return (call.chat, permitted)
         }
