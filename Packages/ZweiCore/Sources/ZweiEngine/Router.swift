@@ -87,6 +87,9 @@ public enum Router {
             case timedOut
             /// Any other provider error.
             case error
+            /// A tool result raised the chat's tier during the call, and the engine cut the call off before the
+            /// tainted text could reach a model it may not go to (OpenRouter, unapproved, for P2).
+            case tierRose
         }
     }
 
@@ -114,8 +117,11 @@ public enum Router {
             [ModelID.appleOnDevice] + (availability.privateCloudCompute ? [.applePrivateCloudCompute] : [])
             + availability.openRouterModels.map(ModelID.openRouter)
         if let last = request.failures.last {
-            // Every failure off OpenRouter moves on; on OpenRouter only a rate limit does.
-            let movesOn = last.model.provider != ModelID.openRouterProvider || last.reason == .rateLimited
+            // Every failure off OpenRouter moves on; on OpenRouter only a rate limit, or a call cut off when the chat
+            // became P2, does.
+            let movesOn =
+                last.model.provider != ModelID.openRouterProvider || last.reason == .rateLimited
+                || last.reason == .tierRose
             guard movesOn else { return .stop }
         }
         let tried = Set(request.failures.map(\.model))

@@ -34,7 +34,8 @@ final class EngineHarness: Sendable {
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
         labelling: Labelling = .none,
         openRouter: OpenRouter? = nil,
-        auditLog: any AuditLog = InMemoryAuditLog()
+        auditLog: any AuditLog = InMemoryAuditLog(),
+        tools: [ChatTool] = []
     ) async throws -> EngineHarness {
         let engine = try await ChatEngine.open(
             ChatEngine.Configuration(
@@ -45,7 +46,8 @@ final class EngineHarness: Sendable {
                 callTimeout: callTimeout,
                 labelling: labelling,
                 openRouter: openRouter,
-                auditLog: auditLog))
+                auditLog: auditLog,
+                tools: tools))
         return EngineHarness(engine: engine, stream: await engine.events())
     }
 

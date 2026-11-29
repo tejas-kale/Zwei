@@ -75,6 +75,11 @@ import ZweiEngine
         #expect(Self.next(.p2, [(.appleOnDevice, .error)], availability: nothing) == .stop)
     }
 
+    /// A P1 call to OpenRouter that a P2 tool result cut off starts again at P2: on-device first.
+    @Test func aCallCutOffWhenTheChatBecameP2MovesOnToOnDevice() {
+        #expect(Self.next(.p2, [(.openRouter("a/one"), .tierRose)]) == .call(.appleOnDevice))
+    }
+
     @Test func p2HasNoStrongerModel() {
         #expect(Self.next(.p2, action: .askStronger) == .stop)
     }
@@ -83,7 +88,9 @@ import ZweiEngine
     /// an approval request.
     @Test func p2NeverCallsOpenRouterUnapproved() {
         let models: [ModelID] = [.appleOnDevice, .applePrivateCloudCompute, .openRouter("a/one"), .openRouter("b/two")]
-        let reasons: [Router.Failure.Reason] = [.quotaReached, .contextOverflow, .rateLimited, .spendingLimit, .timedOut, .error]
+        let reasons: [Router.Failure.Reason] = [
+            .quotaReached, .contextOverflow, .rateLimited, .spendingLimit, .timedOut, .error, .tierRose,
+        ]
         var histories: [[(ModelID, Router.Failure.Reason)]] = [[]]
         for _ in 0..<3 {
             histories = histories.flatMap { history in

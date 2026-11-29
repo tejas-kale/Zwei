@@ -12,6 +12,8 @@ public enum ScriptedOpenRouterReply: Sendable, Hashable {
     case outOfCredits
     /// HTTP 403, as OpenRouter answers when a key's budget limit is reached.
     case budgetLimitReached
+    /// Streams a call of this tool with these string arguments (`finish_reason: tool_calls`).
+    case toolCall(String, [String: String])
 }
 
 /// A fake OpenRouter for tests and previews, served on the wire.
@@ -151,6 +153,20 @@ final class ScriptedOpenRouterProtocol: URLProtocol, @unchecked Sendable {
                 ]))
             chunks.append("data: [DONE]\n\n")
             return (200, chunks)
+        case .toolCall(let name, let arguments):
+            let encoded = String(decoding: try! JSONSerialization.data(withJSONObject: arguments), as: UTF8.self)
+            let call: [String: Any] = [
+                "index": 0, "id": "call_1", "type": "function", "function": ["name": name, "arguments": encoded],
+            ]
+            return (
+                200,
+                [
+                    sse([
+                        "id": "gen-1", "object": "chat.completion.chunk", "created": 1, "model": model,
+                        "choices": [["index": 0, "delta": ["tool_calls": [call]], "finish_reason": "tool_calls"]],
+                    ]),
+                    "data: [DONE]\n\n",
+                ])
         case .rateLimited:
             return error(429, "Rate limit exceeded: \(model) is temporarily rate-limited upstream")
         case .outOfCredits:

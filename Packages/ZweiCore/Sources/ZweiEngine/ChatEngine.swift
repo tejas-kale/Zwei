@@ -50,6 +50,8 @@ public actor ChatEngine {
         public var credentials: Credentials
         /// Where every model call the engine makes is recorded.
         public var auditLog: any AuditLog
+        /// The tools the model may call. Each declares the tier of what it returns, which taints the chat.
+        public var tools: [ChatTool]
 
         /// Where the engine keeps provider API keys (the OpenRouter key).
         public enum Credentials: Sendable {
@@ -78,7 +80,8 @@ public actor ChatEngine {
         public init(
             store: any ChatStore, workingState: WorkingState, providers: Providers, routing: Routing,
             callTimeout: CallTimeout = .standard, labelling: Labelling = .none, openRouter: OpenRouter? = nil,
-            credentials: Credentials = .inMemory, auditLog: any AuditLog = InMemoryAuditLog()
+            credentials: Credentials = .inMemory, auditLog: any AuditLog = InMemoryAuditLog(),
+            tools: [ChatTool] = []
         ) {
             self.store = store
             self.workingState = workingState
@@ -89,6 +92,7 @@ public actor ChatEngine {
             self.openRouter = openRouter
             self.credentials = credentials
             self.auditLog = auditLog
+            self.tools = tools
         }
     }
 
@@ -104,6 +108,7 @@ public actor ChatEngine {
     private let credentials: any CredentialStore
     private let gate: ZeroRetentionGate
     private let recorder: AuditRecorder
+    private let callGuard: CallGuard
     private let lockedPath: String?
     let labeller: Labeller
     private var chatsByID: [ChatID: StoredChat]
@@ -182,8 +187,13 @@ public actor ChatEngine {
                 progress: Settings.Progress(partialInterval: .milliseconds(50)))
             let gate = ZeroRetentionGate(registered: openRouter)
             let recorder = AuditRecorder(log: configuration.auditLog, gate: gate)
+            let callGuard = CallGuard()
+            var extensions = [recorder.extension]
+            if !configuration.tools.isEmpty {
+                extensions.append(Extension("zwei-tools", tools: configuration.tools.map { $0.kitTool(guard: callGuard) }))
+            }
             let harness = try await Harness.open(
-                storage, models: models, extensions: [recorder.extension], settings: settings)
+                storage, models: models, extensions: extensions, settings: settings)
 
             var chats: [ChatID: StoredChat] = [:]
             for var chat in try await configuration.store.loadChats() {
@@ -202,7 +212,7 @@ public actor ChatEngine {
             }
             return ChatEngine(
                 configuration: configuration, harness: harness, models: models, credentials: credentials,
-                gate: gate, recorder: recorder, chats: chats, lockedPath: lockedPath)
+                gate: gate, recorder: recorder, callGuard: callGuard, chats: chats, lockedPath: lockedPath)
         } catch {
             WorkingStateLock.release(lockedPath)
             throw error
@@ -211,7 +221,7 @@ public actor ChatEngine {
 
     private init(
         configuration: Configuration, harness: Harness, models: Models, credentials: any CredentialStore,
-        gate: ZeroRetentionGate, recorder: AuditRecorder,
+        gate: ZeroRetentionGate, recorder: AuditRecorder, callGuard: CallGuard,
         chats: [ChatID: StoredChat], lockedPath: String?
     ) {
         self.configuration = configuration
@@ -220,6 +230,8 @@ public actor ChatEngine {
         self.credentials = credentials
         self.gate = gate
         self.recorder = recorder
+        self.callGuard = callGuard
+        for chat in chats.values { callGuard.raise(chat.summary.id, to: chat.summary.tier) }
         chatsByID = chats
         self.lockedPath = lockedPath
         // Every classifier call also lands in the audit log.
@@ -230,6 +242,7 @@ public actor ChatEngine {
             await report(call)
         }
         labeller = Labeller(labelling)
+        callGuard.setOnTaint { [weak self] chat, tier in await self?.taint(chat, to: tier) }
     }
 
     /// Stores the OpenRouter API key in the engine's credential store (the synced Keychain in the app), or removes
@@ -310,6 +323,7 @@ public actor ChatEngine {
             chat.summary.raiseTier(to: max(current?.summary.tier ?? .p0, Self.tier(of: chat.messages)))
             guard chat != current else { continue }
             chatsByID[id] = chat
+            callGuard.raise(id, to: chat.summary.tier)
             changed = true
             if let current, chat.summary.tier > current.summary.tier {
                 emit(.chatTierRaised(id, chat.summary.tier))
@@ -536,16 +550,23 @@ public actor ChatEngine {
     }
 
     /// Submits the reply's prompt to `model`, in the chat's working conversation or, with `freshConversation`, in a
-    /// fork without the last prompt (so it is never in the transcript twice).
+    /// fork without the last prompt (so it is never in the transcript twice). `approved` says the user approved
+    /// this one call (a P2 chat's call to OpenRouter).
     private func call(
-        _ model: ModelID, with prompt: ChatMessage, in chat: ChatID, freshConversation: Bool, for reply: Reply
+        _ model: ModelID, with prompt: ChatMessage, in chat: ChatID, freshConversation: Bool, for reply: Reply,
+        approved: Bool = false
     ) async -> Call {
         guard gate.permits(model) else { return .settled(.refused(.zeroRetentionRequired)) }
+        // The router never sends P2 to OpenRouter unapproved; this holds even if it did.
+        guard CallGuard.permits(model, tier: tier(of: chat), approved: approved) else {
+            return .settled(.refused(.approvalDenied))
+        }
         do {
             let conversation = try await workingConversation(for: chat, model: model, retrying: freshConversation)
             reply.conversation.withLock { $0 = conversation }
             // The chat's tier, for the audit log: what the model is sent is as private as the whole chat.
             recorder.expect(conversation.id, tier: tier(of: chat), kind: .chat)
+            callGuard.expect(conversation.id, chat: chat, model: model, approved: approved)
             let events = try await harness.watchEvents(conversation.id)
             return .submitted(try await conversation.submit(prompt.text, whenBusy: .reject), events)
         } catch {
@@ -564,6 +585,8 @@ public actor ChatEngine {
         var model = first
         var call = call
         var failures: [Router.Failure] = []
+        // The model the user approved for the next call; it covers that call only.
+        var approved: ModelID?
         while true {
             var outcome: Outcome
             switch call {
@@ -575,17 +598,23 @@ public actor ChatEngine {
                     submission, events: events, harness: harness, timeout: configuration.callTimeout
                 ) { text in await self.showProgress(text, of: messageID, in: chat) }
             }
+            if let conversation = reply.conversation.withLock({ $0 }), callGuard.takeCutOff(conversation.id) {
+                // A tool result made the chat too private for this model: route again at the new tier.
+                outcome = .failed(CallGuard.refusal)
+            }
             if let reason = Self.failureReason(outcome, of: model), !reply.stopRequested.withLock({ $0 }) {
                 if reason == .spendingLimit, case .failed(let detail) = outcome {
                     outcome = .refused(.spendingLimit(detail))
                 }
                 failures.append(Router.Failure(model: model, reason: reason))
+                approved = nil
                 var route = route(in: chat, after: failures, action: action)
                 if case .requestApproval(let candidate) = route {
                     switch await askApproval(of: candidate, for: prompt, in: chat, reply: reply) {
                     case .approved:
                         // The approval covers this one call: once made, the model is among the failures or the
                         // reply has settled.
+                        approved = candidate
                         route = self.route(in: chat, after: failures, action: action, approved: candidate)
                     case .denied:
                         outcome = .refused(.approvalDenied)
@@ -600,7 +629,8 @@ public actor ChatEngine {
                     }
                     model = next
                     showAuthor(next, of: reply.messageID, in: chat)
-                    call = await self.call(next, with: prompt, in: chat, freshConversation: true, for: reply)
+                    call = await self.call(
+                        next, with: prompt, in: chat, freshConversation: true, for: reply, approved: next == approved)
                     continue
                 }
             }
@@ -609,12 +639,21 @@ public actor ChatEngine {
         }
     }
 
+    /// A tool result raised the chat to `tier`: store it and tell views.
+    private func taint(_ chat: ChatID, to tier: Tier) async {
+        guard var stored = chatsByID[chat], stored.summary.raiseTier(to: tier) else { return }
+        try? await save(stored)
+        emit(.chatTierRaised(chat, stored.summary.tier))
+        emit(.chatListChanged(chats()))
+    }
+
     /// Shows the approval card for a call to `model` and waits for the user's answer, or for the reply to stop.
     private func askApproval(
         of model: ModelID, for prompt: ChatMessage, in chat: ChatID, reply: Reply
     ) async -> ApprovalAnswer {
         guard !reply.stopRequested.withLock({ $0 }), let stored = chatsByID[chat] else { return .stopped }
-        let transcript = Self.answeredTurns(before: stored.messages).map { ApprovalRequest.Turn(role: $0.role, text: $0.text) }
+        let transcript =
+            Self.answeredTurns(before: stored.messages).map { ApprovalRequest.Turn(role: $0.role, text: $0.text) }
             + [ApprovalRequest.Turn(role: .user, text: prompt.text)]
         let request = ApprovalRequest(
             chatID: chat, messageID: reply.messageID, model: model, transcript: transcript)
@@ -629,6 +668,7 @@ public actor ChatEngine {
         switch outcome {
         case .answered, .refused: return nil
         case .timedOut: return .timedOut
+        case .failed(let detail) where detail.contains(CallGuard.refusal): return .tierRose
         case .failed(let detail) where model.provider == ModelID.openRouterProvider:
             switch OpenRouter.classify(detail) {
             case .rateLimited: return .rateLimited
@@ -903,6 +943,7 @@ public actor ChatEngine {
     }
 
     private func save(_ chat: StoredChat) async throws {
+        callGuard.raise(chat.summary.id, to: chat.summary.tier)
         chatsByID[chat.summary.id] = chat
         try await configuration.store.save(chat)
     }

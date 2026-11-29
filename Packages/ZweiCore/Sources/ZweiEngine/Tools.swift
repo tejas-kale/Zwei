@@ -1,0 +1,118 @@
+import Foundation
+import PiDurableKit
+import Synchronization
+import ZweiDomain
+
+/// A tool the model may call, in Zwei's own terms (nothing outside the engine sees the kit's tools).
+///
+/// Every tool declares the tier of what it returns: Gmail's tools P2, X's public search and user posts P0, X
+/// bookmarks and lists P1. A result taints its chat to that tier the moment it arrives, before any model sees it.
+public struct ChatTool: Sendable {
+    public var name: String
+    public var description: String
+    /// The tool's arguments, all strings, by name, with a description of each for the model. All required.
+    public var parameters: [String: String]
+    /// The tier of what the tool returns.
+    public var outputTier: Tier
+    /// Runs the tool. Its result goes to the model as text; throwing gives the model an error result.
+    public var run: @Sendable (_ arguments: [String: String]) async throws -> String
+
+    public init(
+        name: String, description: String, parameters: [String: String] = [:], outputTier: Tier,
+        run: @escaping @Sendable (_ arguments: [String: String]) async throws -> String
+    ) {
+        self.name = name
+        self.description = description
+        self.parameters = parameters
+        self.outputTier = outputTier
+        self.run = run
+    }
+
+    /// The kit tool: it runs ``run`` and taints the chat before the result is recorded. When the result makes the
+    /// chat too private for the model of the call in progress, the result is withheld and the run ends there, so the
+    /// engine can route the reply again at the chat's new tier.
+    func kitTool(guard callGuard: CallGuard) -> Tool {
+        let properties = JSONObject(
+            uniqueKeysWithValues: parameters.map { ($0.key, JSONValue.object(JSONSchema.string($0.value).json)) })
+        var schema: JSONObject = ["type": "object", "properties": .object(properties)]
+        if !parameters.isEmpty { schema["required"] = .array(parameters.keys.sorted().map(JSONValue.string)) }
+        let run = run
+        let tier = outputTier
+        return Tool(name, description: description, parameters: JSONSchema(schema), replay: .safe) {
+            (arguments: [String: String], context: ToolCallContext) async throws -> ToolResult in
+            let output = try await run(arguments)
+            guard await callGuard.taint(context.conversationId, to: tier) else {
+                return ToolResult.text(CallGuard.refusal).terminating()
+            }
+            return ToolResult.text(output)
+        }
+    }
+}
+
+/// Which model each kit conversation's calls go to, so a tool result that taints a chat mid-call cannot reach a
+/// model the chat may no longer use (an unapproved OpenRouter model, once the chat is P2).
+///
+/// The engine declares each call (its chat, model and whether the user approved it) and mirrors every chat's tier
+/// here.
+final class CallGuard: Sendable {
+    /// What a withheld tool result says, and the failure the cut-off call ends with.
+    static let refusal = "Withheld: this result is P2, and the model of this call may not see P2 text"
+
+    private struct Call {
+        var chat: ChatID
+        var model: ModelID
+        var approved: Bool
+    }
+
+    private struct State {
+        var calls: [ConversationID: Call] = [:]
+        var tiers: [ChatID: Tier] = [:]
+        var cutOff: Set<ConversationID> = []
+    }
+
+    private let state = Mutex(State())
+    /// Tells the engine a tool result raised a chat's tier, so it stores and announces it.
+    private let onTaint = Mutex<(@Sendable (ChatID, Tier) async -> Void)?>(nil)
+
+    func setOnTaint(_ handler: @escaping @Sendable (ChatID, Tier) async -> Void) {
+        onTaint.withLock { $0 = handler }
+    }
+
+    /// Declares the next calls in `conversation`.
+    func expect(_ conversation: ConversationID, chat: ChatID, model: ModelID, approved: Bool) {
+        state.withLock { $0.calls[conversation] = Call(chat: chat, model: model, approved: approved) }
+    }
+
+    /// Mirrors a chat's tier. It only rises.
+    func raise(_ chat: ChatID, to tier: Tier) {
+        state.withLock { $0.tiers[chat] = max($0.tiers[chat] ?? .p0, tier) }
+    }
+
+    /// Whether a chat of `tier` may send text to `model`: never P2 to OpenRouter without the user's approval.
+    static func permits(_ model: ModelID, tier: Tier, approved: Bool) -> Bool {
+        tier < .p2 || approved || !ZeroRetentionGate.isOpenRouter(model.provider)
+    }
+
+    /// A tool result of `tier` arrived in `conversation`: raises its chat's tier and tells the engine. Returns whether
+    /// the call may go on; when it may not, the conversation is marked cut off.
+    func taint(_ conversation: ConversationID, to tier: Tier) async -> Bool {
+        let (chat, permitted) = state.withLock { state -> (ChatID?, Bool) in
+            // A call the engine did not declare counts as unapproved, to OpenRouter.
+            guard let call = state.calls[conversation] else {
+                state.cutOff.insert(conversation)
+                return (nil, false)
+            }
+            state.tiers[call.chat] = max(state.tiers[call.chat] ?? .p0, tier)
+            let permitted = Self.permits(call.model, tier: state.tiers[call.chat]!, approved: call.approved)
+            if !permitted { state.cutOff.insert(conversation) }
+            return (call.chat, permitted)
+        }
+        if let chat { await onTaint.withLock({ $0 })?(chat, tier) }
+        return permitted
+    }
+
+    /// Whether `conversation`'s call was cut off by a tool result; clears the mark.
+    func takeCutOff(_ conversation: ConversationID) -> Bool {
+        state.withLock { $0.cutOff.remove(conversation) != nil }
+    }
+}
