@@ -32,6 +32,36 @@ public struct OpenRouter: Sendable {
         self.fake = fake
     }
 
+    /// The model to try after `model` is rate limited: the next one on the list, if any. Never anything else, so a
+    /// fallback stays under zero retention.
+    func model(after model: ModelID) -> ModelID? {
+        guard model.provider == ModelID.openRouterProvider, let index = models.firstIndex(of: model.model),
+            index + 1 < models.count
+        else { return nil }
+        return .openRouter(models[index + 1])
+    }
+
+    /// How an OpenRouter error reads, from the kit's error text (`<HTTP status>: <OpenRouter's error body>`).
+    enum Failure: Equatable {
+        /// 429: try the next model.
+        case rateLimited
+        /// 402 (no credits left), or 403 for a key's budget limit: terminal, never retried.
+        case spendingLimit
+        case other
+    }
+
+    static func classify(_ detail: String) -> Failure {
+        let text = detail.trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix("429") || text.localizedCaseInsensitiveContains("rate limit") { return .rateLimited }
+        if text.hasPrefix("402") { return .spendingLimit }
+        if text.hasPrefix("403"),
+            ["limit", "budget", "credit"].contains(where: { text.localizedCaseInsensitiveContains($0) })
+        {
+            return .spendingLimit
+        }
+        return .other
+    }
+
     static let baseURL = URL(string: "https://openrouter.ai/api/v1")!
 
     /// OpenRouter's provider routing that every request carries. `zdr` limits routing to zero-data-retention

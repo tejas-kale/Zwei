@@ -139,7 +139,7 @@ public actor ChatEngine {
             // The engine owns retrying and falling back, so the kit must surface a failed call at once.
             // Partial replies commit (and so stream to views) every 50 ms.
             let settings = Settings(
-                retry: Settings.Retry(enabled: false), progress: Settings.Progress(partialInterval: .milliseconds(50)))
+                stream: Settings.Stream(maxRetries: 0), retry: Settings.Retry(enabled: false), progress: Settings.Progress(partialInterval: .milliseconds(50)))
             let harness = try await Harness.open(storage, models: models, settings: settings)
 
             var chats: [ChatID: StoredChat] = [:]
@@ -332,8 +332,9 @@ public actor ChatEngine {
         if failed == nil { emit(.messageAdded(message)) } else { emit(.messageUpdated(message)) }
 
         // The first call is submitted before this returns; the reply then streams, and settles, in the background.
-        let first = await call(configuration.model, with: prompt, in: chat, freshConversation: failed != nil, for: reply)
-        Task { await self.finish(chat, reply: reply, first: first) }
+        let model = configuration.model
+        let first = await call(model, with: prompt, in: chat, freshConversation: failed != nil, for: reply)
+        Task { await self.finish(chat, reply: reply, prompt: prompt, model: model, first: first) }
     }
 
     /// One model call for a reply: submitted, or refused or failed before anything was sent.
@@ -358,19 +359,53 @@ public actor ChatEngine {
         }
     }
 
-    /// Streams the reply's call until it settles, then settles the reply.
-    private func finish(_ chat: ChatID, reply: Reply, first: Call) async {
-        let outcome: Outcome
-        switch first {
-        case .settled(let settled):
-            outcome = settled
-        case .submitted(let submission, let events):
-            let messageID = reply.messageID
-            outcome = await Self.drive(submission, events: events, harness: harness, timeout: configuration.callTimeout) {
-                text in await self.showProgress(text, of: messageID, in: chat)
+    /// Streams the reply's calls until one settles it, then settles the reply.
+    ///
+    /// On OpenRouter, a rate-limited model hands the prompt to the next model on the list (``OpenRouter/models``),
+    /// and a spending-limit refusal ends the reply at once.
+    private func finish(_ chat: ChatID, reply: Reply, prompt: String, model first: ModelID, first call: Call) async {
+        var model = first
+        var call = call
+        while true {
+            var outcome: Outcome
+            switch call {
+            case .settled(let settled):
+                outcome = settled
+            case .submitted(let submission, let events):
+                let messageID = reply.messageID
+                outcome = await Self.drive(
+                    submission, events: events, harness: harness, timeout: configuration.callTimeout
+                ) { text in await self.showProgress(text, of: messageID, in: chat) }
             }
+            if case .failed(let detail) = outcome, model.provider == ModelID.openRouterProvider {
+                switch OpenRouter.classify(detail) {
+                case .spendingLimit:
+                    outcome = .refused(.spendingLimit(detail))
+                case .rateLimited:
+                    if !reply.stopRequested.withLock({ $0 }), let next = configuration.openRouter?.model(after: model) {
+                        model = next
+                        showAuthor(next, of: reply.messageID, in: chat)
+                        call = await self.call(next, with: prompt, in: chat, freshConversation: true, for: reply)
+                        continue
+                    }
+                case .other:
+                    break
+                }
+            }
+            await settle(chat, reply: reply, outcome: outcome)
+            return
         }
-        await settle(chat, reply: reply, outcome: outcome)
+    }
+
+    /// Shows that a different model is now writing the reply.
+    private func showAuthor(_ model: ModelID, of message: MessageID, in chat: ChatID) {
+        guard var stored = chatsByID[chat], let index = stored.messages.lastIndex(where: { $0.id == message }) else {
+            return
+        }
+        stored.messages[index].author = model
+        stored.messages[index].text = ""
+        chatsByID[chat] = stored
+        emit(.messageUpdated(stored.messages[index]))
     }
 
     /// Shows the reply's text so far: a delta when it only grew, else the whole message.
