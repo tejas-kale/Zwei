@@ -20,6 +20,9 @@ public enum ChatEvent: Sendable, Hashable {
     /// A message changed as a whole: a reply settled (complete, stopped or failed, with its final text and the model
     /// that actually answered), or a retry put a reply back to `.streaming` with empty text. Replace the message.
     case messageUpdated(ChatMessage)
+    /// The label of the message being typed in a chat changed: a fresh classification or the user's flip. The chip
+    /// shows `label`.
+    case draftLabelChanged(ChatID, DraftLabel)
 }
 
 /// The engine's watchdog on every provider call (kit issue 4: the kit's own HTTP timeout is an hour, and Apple's
@@ -48,4 +51,10 @@ public enum ChatEngineError: Error, Hashable, Sendable {
     case workingStateInUse(URL)
     /// The configured model needs Apple's Foundation Models, which this platform lacks.
     case providerUnavailable(String)
+    /// Lowering a draft's label from P2 needs the user's confirmation.
+    case lowerLabelNeedsConfirmation(ChatID)
+    /// Rules force this draft to P2; it cannot be lowered.
+    case labelForcedByRules(ChatID)
+    /// The chat has no labelled draft to flip; label it first.
+    case noDraftLabel(ChatID)
 }

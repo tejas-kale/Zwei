@@ -40,16 +40,19 @@ public actor ChatEngine {
         /// The model every reply asks. The router replaces this with a per-message choice.
         public var model: ModelID
         public var callTimeout: CallTimeout
+        /// The privacy classifier, its limits and the training-example store.
+        public var labelling: Labelling
 
         public init(
             store: any ChatStore, workingState: WorkingState, providers: Providers, model: ModelID,
-            callTimeout: CallTimeout = .standard
+            callTimeout: CallTimeout = .standard, labelling: Labelling = .none
         ) {
             self.store = store
             self.workingState = workingState
             self.providers = providers
             self.model = model
             self.callTimeout = callTimeout
+            self.labelling = labelling
         }
     }
 
@@ -62,6 +65,7 @@ public actor ChatEngine {
     private let configuration: Configuration
     private let harness: Harness
     private let lockedPath: String?
+    let labeller: Labeller
     private var chatsByID: [ChatID: StoredChat]
     private var replies: [ChatID: Reply] = [:]
     private var subscribers: [UUID: AsyncStream<ChatEvent>.Continuation] = [:]
@@ -131,6 +135,7 @@ public actor ChatEngine {
         self.harness = harness
         chatsByID = chats
         self.lockedPath = lockedPath
+        labeller = Labeller(configuration.labelling)
     }
 
     /// Stops every reply, closes the kit's working state and ends every event stream.
@@ -158,7 +163,7 @@ public actor ChatEngine {
 
     private func unsubscribe(_ id: UUID) { subscribers[id] = nil }
 
-    private func emit(_ event: ChatEvent) {
+    func emit(_ event: ChatEvent) {
         for continuation in subscribers.values { continuation.yield(event) }
     }
 
@@ -209,13 +214,19 @@ public actor ChatEngine {
     /// Sends the user's message with its privacy label and starts the reply. Returns once both messages exist; the
     /// reply streams on ``events()``.
     ///
+    /// The label is raised to P2 when ``PrivacyRules`` match. The labels and the user's flips are kept as a
+    /// ``TrainingExample``.
+    ///
     /// - Throws: ``ChatEngineError/replyInProgress(_:)`` while the chat's previous reply is still being written.
     @discardableResult
     public func send(_ text: String, label: Tier, in chat: ChatID) async throws -> ChatMessage {
         var stored = try stored(chat)
         guard replies[chat] == nil else { throw ChatEngineError.replyInProgress(chat) }
         let now = Date()
-        let message = ChatMessage(chatID: chat, role: .user, text: text, label: label, status: .complete, createdAt: now)
+        let id = MessageID()
+        let label = await labeller.labelForSending(text, asked: label, message: id, in: chat, at: now)
+        let message = ChatMessage(
+            id: id, chatID: chat, role: .user, text: text, label: label, status: .complete, createdAt: now)
         stored.messages.append(message)
         stored.summary.updatedAt = now
         if stored.summary.title == Self.untitled, stored.messages.count == 1 {
