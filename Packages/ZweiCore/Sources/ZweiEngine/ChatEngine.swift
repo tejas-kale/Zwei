@@ -105,12 +105,12 @@ public actor ChatEngine {
     /// Licence notices of the agent runtime's bundled code, which the app must show (an acknowledgements screen).
     public static var thirdPartyNotices: String { PiDurable.thirdPartyNotices }
 
-    private let configuration: Configuration
-    private let harness: Harness
+    let configuration: Configuration
+    let harness: Harness
     private let models: Models
     private let credentials: any CredentialStore
     private let gate: ZeroRetentionGate
-    private let recorder: AuditRecorder
+    let recorder: AuditRecorder
     private let callGuard: CallGuard
     private let lockedPath: String?
     private var lmStudio: LMStudio?
@@ -909,7 +909,7 @@ public actor ChatEngine {
     }
 
     /// Streams one submission's reply until it settles, or until the watchdog gives up on it.
-    private static func drive(
+    static func drive(
         _ submission: Submission, events: AgentEventStream, harness: Harness, timeout: CallTimeout,
         onProgress: @escaping @Sendable (_ textSoFar: String) async -> Void
     ) async -> Outcome {
