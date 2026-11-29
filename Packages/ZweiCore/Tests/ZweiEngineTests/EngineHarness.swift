@@ -30,12 +30,13 @@ final class EngineHarness: Sendable {
         providers: [ScriptedProvider],
         model: ModelID,
         store: (any ChatStore)? = nil,
+        workingState: ChatEngine.Configuration.WorkingState = .inMemory,
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20))
     ) async throws -> EngineHarness {
         let engine = try await ChatEngine.open(
             ChatEngine.Configuration(
                 store: store ?? InMemoryChatStore(),
-                workingState: .inMemory,
+                workingState: workingState,
                 providers: .scripted(providers),
                 model: model,
                 callTimeout: callTimeout))
@@ -44,12 +45,20 @@ final class EngineHarness: Sendable {
 
     var events: [ChatEvent] { recorder.events.withLock { $0 } }
 
-    /// The text the engine streamed for one reply, joined from its deltas.
-    func streamedText(of message: MessageID) -> String {
-        events.compactMap { event in
-            if case .replyDelta(_, message, let delta) = event { return delta }
-            return nil
-        }.joined()
+    /// The message's text after each event that touched it, as a view folding the events would show it.
+    func textAsShown(of message: MessageID) -> [String] {
+        var text = ""
+        var shown: [String] = []
+        for event in events {
+            switch event {
+            case .messageAdded(let added) where added.id == message: text = added.text
+            case .messageUpdated(let updated) where updated.id == message: text = updated.text
+            case .replyDelta(_, message, let delta): text += delta
+            default: continue
+            }
+            shown.append(text)
+        }
+        return shown
     }
 
     /// Waits for the latest assistant message in `chat` to leave `.streaming`, as announced by the event stream.
@@ -88,9 +97,9 @@ final class EngineHarness: Sendable {
         }
     }
 
-    /// The most recent chat list the engine announced.
-    var lastChatList: [ChatSummary]? {
-        events.reversed().lazy.compactMap { if case .chatListChanged(let list) = $0 { list } else { nil } }.first
+    /// Waits until the engine has emitted `event`.
+    func waitFor(_ event: ChatEvent, timeout: Duration = .seconds(5)) async throws {
+        _ = try await eventually(timeout) { self.events.contains(event) ? true : nil }
     }
 }
 

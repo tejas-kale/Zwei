@@ -10,8 +10,9 @@ public enum ScriptedReply: Sendable, Hashable {
     /// Fails the call with this provider error message. Reuse real providers' wording (for example the kit's
     /// "Private Cloud Compute quota limit reached until …") when a test depends on how the error is classified.
     case failure(String)
-    /// Never answers, as a stalled connection would. Only the engine's ``CallTimeout`` or a stop ends it.
-    case stall
+    /// Sends nothing for this long, as a stalled connection would, then fails. The kit cannot cancel a fake's
+    /// wait, so the call stays busy for the whole duration even after the engine gives up on it.
+    case stall(for: Duration)
 }
 
 /// A fake model provider for tests and SwiftUI previews.
@@ -29,7 +30,7 @@ public final class ScriptedProvider: Sendable {
 
     private struct State {
         var queue: [ScriptedReply] = []
-        var prompts: [String] = []
+        var requests: [ScriptedRequest] = []
     }
 
     /// - Parameters:
@@ -49,27 +50,49 @@ public final class ScriptedProvider: Sendable {
         state.withLock { $0.queue.append(contentsOf: replies) }
     }
 
+    /// Every call this provider received, in call order.
+    public var requests: [ScriptedRequest] { state.withLock { $0.requests } }
+
     /// The latest user prompt of every call this provider received, in call order.
-    public var receivedPrompts: [String] { state.withLock { $0.prompts } }
+    public var receivedPrompts: [String] { requests.map(\.prompt) }
 
     /// Registers with the kit and installs the responder that plays the script.
     func install(into models: Models) async throws {
         try await models.register(faux)
         try await faux.respond { [self] messages, _ in
-            let prompt = messages.last { if case .user = $0 { true } else { false } }?.text ?? ""
+            let request = ScriptedRequest(
+                transcript: messages.compactMap { message in
+                    switch message {
+                    case .user(let user): ScriptedRequest.Turn(role: .user, text: user.text)
+                    case .assistant(let assistant): ScriptedRequest.Turn(role: .assistant, text: assistant.text)
+                    default: nil
+                    }
+                })
             let next = self.state.withLock { state -> ScriptedReply? in
-                state.prompts.append(prompt)
+                state.requests.append(request)
                 return state.queue.isEmpty ? nil : state.queue.removeFirst()
             }
             switch next {
             case .text(let text): return .text(text)
             case .failure(let message): return .error(message)
-            case .stall:
-                // Sleep until the call is cancelled (stop or watchdog), then fail like an aborted request.
-                try? await Task.sleep(for: .seconds(24 * 60 * 60))
+            case .stall(let duration):
+                try? await Task.sleep(for: duration)
                 return .error("Stalled call ended")
             case nil: return .error("No scripted reply")
             }
         }
     }
+}
+
+/// What one call to a ``ScriptedProvider`` was asked: the user and assistant turns the model saw.
+public struct ScriptedRequest: Sendable, Hashable {
+    public struct Turn: Sendable, Hashable {
+        public var role: Role
+        public var text: String
+    }
+
+    public var transcript: [Turn]
+
+    /// The last user turn's text.
+    public var prompt: String { transcript.last { $0.role == .user }?.text ?? "" }
 }

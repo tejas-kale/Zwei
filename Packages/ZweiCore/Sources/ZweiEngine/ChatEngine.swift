@@ -231,7 +231,9 @@ public actor ChatEngine {
         guard let reply = replies[chat] else { return }
         reply.stopRequested.withLock { $0 = true }
         if let conversation = reply.conversation.withLock({ $0 }) {
-            try await conversation.abort()
+            // The kit's abort returns once the provider call ends, which a hung provider may never do; the watchdog
+            // bounds the wait below instead.
+            Task { try? await conversation.abort() }
         }
         // Wait for the reply to settle, so a send straight after a stop is accepted.
         while replies[chat] === reply { try await Task.sleep(for: .milliseconds(10)) }
@@ -272,9 +274,7 @@ public actor ChatEngine {
         if failed == nil { emit(.messageAdded(message)) } else { emit(.messageUpdated(message)) }
 
         do {
-            let conversation =
-                failed == nil
-                ? try await workingConversation(for: chat) : try await conversationForRetry(of: chat)
+            let conversation = try await workingConversation(for: chat, retrying: failed != nil)
             reply.conversation.withLock { $0 = conversation }
             let events = try await harness.watchEvents(conversation.id)
             let submission = try await conversation.submit(prompt, whenBusy: .reject)
@@ -282,8 +282,8 @@ public actor ChatEngine {
             let harness = harness
             let messageID = message.id
             Task {
-                let outcome = await Self.drive(submission, events: events, harness: harness, timeout: timeout) { delta in
-                    await self.appendDelta(delta, to: messageID, in: chat)
+                let outcome = await Self.drive(submission, events: events, harness: harness, timeout: timeout) { text in
+                    await self.showProgress(text, of: messageID, in: chat)
                 }
                 await self.settle(chat, reply: reply, outcome: outcome)
             }
@@ -292,19 +292,27 @@ public actor ChatEngine {
         }
     }
 
-    private func appendDelta(_ delta: String, to message: MessageID, in chat: ChatID) {
+    /// Shows the reply's text so far: a delta when it only grew, else the whole message.
+    private func showProgress(_ text: String, of message: MessageID, in chat: ChatID) {
         guard var stored = chatsByID[chat], let index = stored.messages.lastIndex(where: { $0.id == message }),
-            stored.messages[index].status == .streaming
+            stored.messages[index].status == .streaming, stored.messages[index].text != text
         else { return }
-        stored.messages[index].text += delta
+        let previous = stored.messages[index].text
+        stored.messages[index].text = text
         chatsByID[chat] = stored
-        emit(.replyDelta(chat, message, delta))
+        if text.hasPrefix(previous) {
+            emit(.replyDelta(chat, message, String(text.dropFirst(previous.count))))
+        } else {
+            emit(.messageUpdated(stored.messages[index]))
+        }
     }
 
     private func settle(_ chat: ChatID, reply: Reply, outcome: Outcome) async {
         let stopped = reply.stopRequested.withLock { $0 }
         if case .timedOut = outcome, let conversation = reply.conversation.withLock({ $0 }) {
-            try? await conversation.abort()
+            // Settle now; the abandoned call is aborted in the background, and the chat's next reply forks a fresh
+            // working conversation if this one is still busy.
+            Task { try? await conversation.abort() }
         }
         defer { if replies[chat] === reply { replies[chat] = nil } }
         guard var stored = chatsByID[chat],
@@ -341,20 +349,26 @@ public actor ChatEngine {
     /// Streams one submission's reply until it settles, or until the watchdog gives up on it.
     private static func drive(
         _ submission: Submission, events: AgentEventStream, harness: Harness, timeout: CallTimeout,
-        onDelta: @escaping @Sendable (String) async -> Void
+        onProgress: @escaping @Sendable (_ textSoFar: String) async -> Void
     ) async -> Outcome {
         let lastProgress = Mutex(ContinuousClock.now)
         let started = ContinuousClock.now
         return await withTaskGroup(of: Outcome?.self) { group in
-            // Deltas and the settled submission, in commit order, so every delta lands before the reply settles.
+            // Progress and the settled submission, in commit order, so all progress lands before the reply settles.
             group.addTask {
+                var draft = DraftText()
                 do {
                     for try await batch in events {
                         for event in batch {
                             switch event {
+                            case .messageStart(.assistant(let message)):
+                                lastProgress.withLock { $0 = .now }
+                                draft = DraftText(message)
+                                await onProgress(draft.text)
                             case .messageUpdate(let changes, _):
                                 lastProgress.withLock { $0 = .now }
-                                for case .textDelta(_, let delta) in changes { await onDelta(delta) }
+                                for change in changes { draft.apply(change) }
+                                await onProgress(draft.text)
                             case .messageStart, .turnStart, .runStart:
                                 lastProgress.withLock { $0 = .now }
                             case .submission(let record) where record.id == submission.id && record.isSettled:
@@ -397,6 +411,28 @@ public actor ChatEngine {
         }
     }
 
+    /// The in-flight assistant message's text, rebuilt from the kit's message changes.
+    struct DraftText {
+        private var blocks: [Int: String] = [:]
+
+        init() {}
+
+        init(_ message: AssistantMessage) {
+            for (index, block) in message.content.enumerated() { blocks[index] = block.text }
+        }
+
+        var text: String { blocks.keys.sorted().compactMap { blocks[$0] }.joined() }
+
+        mutating func apply(_ change: MessageChange) {
+            switch change {
+            case .blockStart(let index, let block), .block(let index, let block): blocks[index] = block.text
+            case .textDelta(let index, let delta): blocks[index, default: ""] += delta
+            case .message(let message): self = DraftText(message)
+            case .thinkingDelta, .toolCallDelta, .other: break
+            }
+        }
+    }
+
     private static func outcome(of record: SubmissionRecord, harness: Harness) async -> Outcome {
         switch record.status {
         case .done(_, let answer?):
@@ -419,34 +455,37 @@ public actor ChatEngine {
 
     // MARK: Working state
 
-    private func workingConversation(for chat: ChatID) async throws -> Conversation {
+    /// The kit conversation the chat's next reply runs in.
+    ///
+    /// Normally the chat's existing conversation. When retrying, or when the existing one is still busy with a call
+    /// the watchdog abandoned, a fork holding the history up to, but not including, the last user message, so that
+    /// prompt is never sent twice and a hung call cannot block the chat.
+    private func workingConversation(for chat: ChatID, retrying: Bool) async throws -> Conversation {
         var stored = try stored(chat)
+        let agent = AgentChange(model: modelRef)
+        let conversation: Conversation
         if let existing = try await Self.conversation(stored.workingState, in: harness) {
-            try await existing.configure(AgentChange(model: modelRef))
-            return existing
+            let view = try await existing.view()
+            if !retrying, !view.isBusy {
+                try await existing.configure(agent)
+                return existing
+            }
+            let entries = view.entries
+            switch entries.lastIndex(where: { $0.kind == .user }) {
+            case nil:
+                if !view.isBusy {
+                    try await existing.configure(agent)
+                    return existing
+                }
+                conversation = try await harness.createConversation(agent: agent)
+            case let lastUser? where lastUser == entries.startIndex:
+                conversation = try await harness.createConversation(agent: agent)
+            case let lastUser?:
+                conversation = try await existing.fork(at: entries[lastUser - 1].id, agent: agent)
+            }
+        } else {
+            conversation = try await harness.createConversation(agent: agent)
         }
-        let conversation = try await harness.createConversation(agent: AgentChange(model: modelRef))
-        stored.workingState = String(conversation.id.rawValue)
-        try await save(stored)
-        return conversation
-    }
-
-    /// A conversation that has the chat's history up to, but not including, its last user message, so the retried
-    /// prompt is not sent twice.
-    private func conversationForRetry(of chat: ChatID) async throws -> Conversation {
-        var stored = try stored(chat)
-        guard let existing = try await Self.conversation(stored.workingState, in: harness) else {
-            return try await workingConversation(for: chat)
-        }
-        let entries = try await existing.view().entries
-        guard let lastUser = entries.lastIndex(where: { $0.kind == .user }) else {
-            try await existing.configure(AgentChange(model: modelRef))
-            return existing
-        }
-        let conversation =
-            lastUser == entries.startIndex
-            ? try await harness.createConversation(agent: AgentChange(model: modelRef))
-            : try await existing.fork(at: entries[lastUser - 1].id, agent: AgentChange(model: modelRef))
         stored.workingState = String(conversation.id.rawValue)
         try await save(stored)
         return conversation
