@@ -63,7 +63,7 @@ import ZweiEngine
         // What OpenRouter got is what the card showed.
         #expect(request.transcript.map(\.text) == approval.transcript.map(\.text))
         let records = try await eventually(.seconds(5)) {
-            let records = try await setup.audit.records()
+            let records = await setup.audit.records()
             return records.contains { $0.model == .openRouter(Self.sonnet) } ? records : nil
         }
         #expect(records.last?.tier == .p2)

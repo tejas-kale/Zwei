@@ -18,7 +18,7 @@ import ZweiEngine
         _ = try await harness.settledReply(in: chat.id)
 
         let records = try await eventually(.seconds(5)) {
-            let records = try await audit.records()
+            let records = await audit.records()
             return records.count >= 2 ? records : nil
         }
         #expect(records.count == 2)
@@ -41,7 +41,7 @@ import ZweiEngine
         try await harness.engine.send("Something sensitive", label: .p2, in: chat.id)
         _ = try await harness.settledReply(in: chat.id)
 
-        let record = try await eventually(.seconds(5)) { try await audit.records().first }
+        let record = try await eventually(.seconds(5)) { await audit.records().first }
         #expect(record.model == .appleOnDevice)
         #expect(record.tier == .p2)
         #expect(record.kind == .chat)
@@ -59,7 +59,7 @@ import ZweiEngine
         try await harness.engine.send("Hi", label: .p0, in: chat.id)
         _ = try await harness.settledReply(in: chat.id)
 
-        #expect(try await audit.records().isEmpty)
+        #expect(await audit.records().isEmpty)
     }
 
     @Test func classifierCallsAreRecordedWithoutTextOrTokens() async throws {
@@ -75,7 +75,7 @@ import ZweiEngine
         _ = await harness.engine.labelDraft("Dinner with Sam on Friday", in: chat.id)
         _ = await harness.engine.labelDraft("Dinner with Sam on Friday at eight", in: chat.id)
 
-        let records = try await audit.records()
+        let records = await audit.records()
         #expect(records.map(\.kind) == [.classify, .classify])
         #expect(records.map(\.model) == [classifier.model, classifier.model])
         // A failed classification counts as P2, as the draft does.
@@ -119,7 +119,7 @@ import ZweiEngine
         _ = try await harness.settledReply(in: chat.id)
 
         let records = try await eventually(.seconds(5)) {
-            let records = try await audit.records()
+            let records = await audit.records()
             return records.isEmpty ? nil : records
         }
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(records)) as? [[String: Any]] ?? []

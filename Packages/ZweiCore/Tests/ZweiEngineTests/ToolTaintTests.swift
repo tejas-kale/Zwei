@@ -48,7 +48,7 @@ import ZweiEngine
         try await harness.waitFor(.toolCalled(chat: chat.id, name: "read_email", tier: .p2))
         try await harness.waitFor(.chatTierRaised(chat.id, .p2))
         #expect(await harness.engine.chats().first?.tier == .p2)
-        #expect(try await store.loadChats().first?.summary.tier == .p2)
+        #expect(await store.loadChats().first?.summary.tier == .p2)
 
         try await harness.engine.send("Thanks", label: .p1, in: chat.id)
         #expect(try await harness.settledReply(number: 2, in: chat.id).author == .appleOnDevice)

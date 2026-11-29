@@ -31,7 +31,7 @@ import ZweiEngine
         #expect(apple.receivedPrompts == ["My diagnosis", "My diagnosis"])
         #expect(openRouter.requests.isEmpty)
         let records = try await eventually(.seconds(5)) {
-            let records = try await audit.records()
+            let records = await audit.records()
             return records.count >= 2 ? records : nil
         }
         #expect(records.map(\.model) == [.appleOnDevice, .applePrivateCloudCompute])

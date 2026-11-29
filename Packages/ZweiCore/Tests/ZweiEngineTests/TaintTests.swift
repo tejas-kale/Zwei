@@ -35,9 +35,9 @@ import ZweiEngine
         #expect(openRouter.requests.isEmpty)
         try await harness.waitFor(.chatTierRaised(chat.id, .p2))
         #expect(await harness.engine.chats().first?.tier == .p2)
-        #expect(try await store.loadChats().first?.summary.tier == .p2)
+        #expect(await store.loadChats().first?.summary.tier == .p2)
         let records = try await eventually(.seconds(5)) {
-            let records = try await audit.records()
+            let records = await audit.records()
             return records.count >= 2 ? records : nil
         }
         // The P1 message went out as part of a P2 chat.
@@ -85,7 +85,7 @@ import ZweiEngine
         try await harness.engine.send("My diagnosis", label: .p2, in: chat.id)
         _ = try await harness.settledReply(number: 1, in: chat.id)
 
-        var stale = try #require(try await store.loadChats().first)
+        var stale = try #require(await store.loadChats().first)
         stale.summary = ChatSummary(
             id: chat.id, title: "Renamed elsewhere", createdAt: chat.createdAt, updatedAt: Date(), tier: .p1)
         stale.messages = stale.messages.map { message in
