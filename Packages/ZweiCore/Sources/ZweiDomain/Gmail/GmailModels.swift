@@ -5,17 +5,30 @@ public struct GmailMessageSummary: Hashable, Codable, Sendable, Identifiable {
     public let id: String
     public let threadID: String
     public var sender: String
+    public var recipients: String
     public var subject: String
     public var date: String
     public var snippet: String
+    public var labelIDs: [String]
 
-    public init(id: String, threadID: String, sender: String, subject: String, date: String, snippet: String) {
+    public init(
+        id: String,
+        threadID: String,
+        sender: String,
+        recipients: String = "",
+        subject: String,
+        date: String,
+        snippet: String,
+        labelIDs: [String] = []
+    ) {
         self.id = id
         self.threadID = threadID
         self.sender = sender
+        self.recipients = recipients
         self.subject = subject
         self.date = date
         self.snippet = snippet
+        self.labelIDs = labelIDs
     }
 }
 

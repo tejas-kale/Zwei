@@ -4,19 +4,34 @@ import ZweiDomain
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @State private var selection: ChatID?
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView {
-            ChatListView(selection: $selection)
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            ChatListView(selection: $selection, columnVisibility: $columnVisibility)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)
         } detail: {
-            if let selection, model.chats.contains(where: { $0.id == selection }) {
-                ChatView(chat: selection)
-                    .id(selection)
-            } else {
-                welcomeView
+            Group {
+                if let selection, model.chats.contains(where: { $0.id == selection }) {
+                    ChatView(chat: selection)
+                        .id(selection)
+                } else {
+                    welcomeView
+                }
             }
+            #if os(macOS)
+                .toolbar {
+                    if columnVisibility == .detailOnly {
+                        ToolbarItem(placement: .navigation) {
+                            Button("Show Sidebar", systemImage: "sidebar.left") {
+                                withAnimation { columnVisibility = .all }
+                            }
+                            .help("Show Sidebar")
+                        }
+                    }
+                }
+            #endif
         }
         .alert(
             "Something went wrong",

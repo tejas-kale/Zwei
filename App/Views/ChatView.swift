@@ -20,10 +20,22 @@ struct ChatView: View {
                         if messages.isEmpty {
                             emptyState
                         } else {
-                            ForEach(messages) { message in
-                                let isLast = message.id == messages.last?.id
+                            let chatTier = model.tier(of: chat)
+                            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                                let isLast = index == messages.count - 1
+                                let pairedReply: ChatMessage? =
+                                    if message.role == .user, index + 1 < messages.count,
+                                        messages[index + 1].role == .assistant
+                                    {
+                                        messages[index + 1]
+                                    } else {
+                                        nil
+                                    }
                                 MessageRow(
-                                    message: message, isLast: isLast,
+                                    message: message,
+                                    pairedReply: pairedReply,
+                                    chatTier: chatTier,
+                                    isLast: isLast,
                                     canAskStronger: isLast && model.canAskStronger(in: chat),
                                     retry: { model.retry(in: chat) },
                                     askStronger: { model.askStronger(in: chat) }
@@ -101,9 +113,9 @@ struct ChatView: View {
                 LabelChip(
                     chat: chat, draft: model.draftLabel(for: trimmedDraft, in: chat), isEmpty: trimmedDraft.isEmpty)
 
-                ModelPickerMenu()
-
                 Spacer()
+
+                ModelPickerMenu()
 
                 if model.isReplying(in: chat) {
                     Button {
@@ -194,21 +206,23 @@ struct ModelPickerMenu: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Text(currentTitle)
                     .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
+                Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.tertiary)
             }
             .font(.caption.weight(.medium))
-            .foregroundStyle(.primary)
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(ZweiTheme.canvas, in: .capsule)
+            .padding(.vertical, 6)
+            .background(ZweiTheme.canvas.opacity(0.8), in: .capsule)
             .overlay(Capsule().stroke(ZweiTheme.border, lineWidth: 1))
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("Model: \(currentTitle)")
     }
@@ -302,18 +316,45 @@ struct LabelChip: View {
 
 struct MessageRow: View {
     let message: ChatMessage
+    let pairedReply: ChatMessage?
+    let chatTier: Tier
     let isLast: Bool
     let canAskStronger: Bool
     let retry: () -> Void
     let askStronger: () -> Void
 
+    @State private var isHoveringUserPrompt = false
+    @State private var showingPromptInfo = false
+
     var body: some View {
         if message.role == .user {
-            HStack {
+            HStack(alignment: .center, spacing: 8) {
                 Spacer(minLength: 48)
+
+                Button {
+                    showingPromptInfo.toggle()
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .padding(4)
+                }
+                .buttonStyle(.plain)
+                #if os(macOS)
+                    .opacity(isHoveringUserPrompt || showingPromptInfo ? 0.75 : 0)
+                    .animation(.easeInOut(duration: 0.15), value: isHoveringUserPrompt || showingPromptInfo)
+                #else
+                    .opacity(showingPromptInfo ? 0.85 : 0.35)
+                #endif
+                .accessibilityLabel("Prompt details")
+                .popover(isPresented: $showingPromptInfo, arrowEdge: .leading) {
+                    PromptDetailsPopover(message: message, reply: pairedReply, chatTier: chatTier)
+                }
+
                 VStack(alignment: .trailing, spacing: 4) {
                     Text(message.text)
-                        .font(.body)
+                        .font(Self.messageFont)
+                        .lineSpacing(4)
                         .textSelection(.enabled)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -330,6 +371,9 @@ struct MessageRow: View {
                     }
                 }
             }
+            #if os(macOS)
+                .onHover { isHoveringUserPrompt = $0 }
+            #endif
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 MarkdownText(text: message.text.isEmpty && message.status == .streaming ? "…" : message.text)
@@ -396,9 +440,83 @@ struct MessageRow: View {
         case .streaming, .complete: ""
         }
     }
+
+    static var messageFont: Font {
+        #if os(macOS)
+            .system(size: 14.5, weight: .regular)
+        #else
+            .body
+        #endif
+    }
 }
 
-/// Renders assistant Markdown: fenced code blocks, headings, and inline emphasis/code/links with preserved newlines.
+/// Popover showing routing, privacy tier, model, and execution location for one user prompt.
+private struct PromptDetailsPopover: View {
+    let message: ChatMessage
+    let reply: ChatMessage?
+    let chatTier: Tier
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Request details")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Divider()
+
+            detailRow("Prompt tier", value: message.label?.name ?? "Unlabelled")
+            detailRow("Chat tier", value: chatTier.name)
+            detailRow("Model", value: reply?.author?.model ?? "Pending…")
+            detailRow("Processed on", value: locationDescription(for: reply?.author))
+            detailRow("Status", value: statusDescription(for: reply?.status))
+            detailRow("Sent", value: message.createdAt.formatted(date: .abbreviated, time: .shortened))
+        }
+        .padding(14)
+        .frame(minWidth: 260)
+    }
+
+    private func detailRow(_ label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.caption.weight(.medium))
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func locationDescription(for author: ModelID?) -> String {
+        guard let author else { return "Pending…" }
+        switch author {
+        case .appleOnDevice:
+            return "On-device (Apple)"
+        case .applePrivateCloudCompute:
+            return "Apple Private Cloud Compute"
+        default:
+            if author.provider == ModelID.lmStudioProvider {
+                return "Your Mac (LM Studio)"
+            } else if author.provider == ModelID.openRouterProvider {
+                return "OpenRouter (Zero retention)"
+            } else {
+                return author.provider
+            }
+        }
+    }
+
+    private func statusDescription(for status: MessageStatus?) -> String {
+        switch status {
+        case .complete: "Complete"
+        case .streaming: "Streaming"
+        case .stopped: "Stopped"
+        case .failed(let failure): "Failed (\(failure.message))"
+        case nil: "Pending"
+        }
+    }
+}
+
+/// Renders assistant Markdown: fenced code blocks, headings, clean bullets, and inline emphasis/code/links.
 private struct MarkdownText: View {
     let text: String
 
@@ -414,8 +532,8 @@ private struct MarkdownText: View {
                 switch block {
                 case .text(let content):
                     inlineText(content)
-                        .font(.system(.body, design: .serif))
-                        .lineSpacing(5)
+                        .font(MessageRow.messageFont)
+                        .lineSpacing(6)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .heading(let level, let content):
@@ -461,9 +579,9 @@ private struct MarkdownText: View {
 
     private func headingFont(for level: Int) -> Font {
         switch level {
-        case 1: .system(.title2, design: .serif, weight: .semibold)
-        case 2: .system(.title3, design: .serif, weight: .semibold)
-        default: .system(.headline, design: .serif, weight: .semibold)
+        case 1: .system(size: 19, weight: .semibold)
+        case 2: .system(size: 17, weight: .semibold)
+        default: .system(size: 15.5, weight: .semibold)
         }
     }
 
@@ -508,7 +626,7 @@ private struct MarkdownText: View {
                 flushText()
                 result.append(.heading(level: heading.level, text: heading.text))
             } else {
-                textLines.append(line)
+                textLines.append(Self.normalizeBullet(line))
             }
         }
 
@@ -519,6 +637,15 @@ private struct MarkdownText: View {
         }
 
         return result.isEmpty ? [.text(text)] : result
+    }
+
+    private static func normalizeBullet(_ line: String) -> String {
+        let leadingSpaces = line.prefix { $0 == " " }
+        let rest = line.dropFirst(leadingSpaces.count)
+        if rest.hasPrefix("* ") || rest.hasPrefix("- ") {
+            return "\(leadingSpaces)• \(rest.dropFirst(2))"
+        }
+        return line
     }
 
     private func parseHeading(_ trimmed: String) -> (level: Int, text: String)? {

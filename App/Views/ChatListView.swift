@@ -9,9 +9,9 @@ struct ChatListView: View {
         @Environment(\.openSettings) private var openSettings
     #endif
     @Binding var selection: ChatID?
+    @Binding var columnVisibility: NavigationSplitViewVisibility
     @State private var renaming: ChatSummary?
     @State private var newTitle = ""
-    @State private var showingAcknowledgements = false
     #if os(iOS)
         @State private var showingSettings = false
     #endif
@@ -114,14 +114,37 @@ struct ChatListView: View {
         }
         .background(ZweiTheme.sidebar)
         .navigationTitle("Zwei")
-        .toolbar {
-            ToolbarItem(placement: .secondaryAction) {
-                Button("Settings", systemImage: "gearshape") { showSettings() }
+        #if os(macOS)
+            .toolbar(removing: .sidebarToggle)
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("Hide Sidebar", systemImage: "sidebar.left") {
+                        withAnimation {
+                            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+                        }
+                    }
+                    .help("Hide Sidebar")
+
+                    Button("New Chat", systemImage: "square.and.pencil") {
+                        Task { if let chat = await model.newChat() { selection = chat } }
+                    }
+                    .disabled(!model.isReady)
+                    .help("New Chat")
+                }
             }
-            ToolbarItem(placement: .secondaryAction) {
-                Button("Acknowledgements", systemImage: "info.circle") { showingAcknowledgements = true }
+        #else
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("New Chat", systemImage: "square.and.pencil") {
+                        Task { if let chat = await model.newChat() { selection = chat } }
+                    }
+                    .disabled(!model.isReady)
+                }
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Settings", systemImage: "gearshape") { showSettings() }
+                }
             }
-        }
+        #endif
         .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $newTitle)
             Button("Rename") {
@@ -141,18 +164,6 @@ struct ChatListView: View {
                 .tint(ZweiTheme.accent)
             }
         #endif
-        .sheet(isPresented: $showingAcknowledgements) {
-            NavigationStack {
-                ScrollView {
-                    Text(ChatEngine.thirdPartyNotices)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .padding()
-                }
-                .navigationTitle("Acknowledgements")
-                .toolbar { Button("Done") { showingAcknowledgements = false } }
-            }
-        }
     }
 
     private func showSettings() {

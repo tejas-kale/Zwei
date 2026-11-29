@@ -23,9 +23,9 @@ public enum GmailTools {
         ChatTool(
             name: "gmail_search",
             description:
-                "Search the user's Gmail messages (read-only). Returns matching messages with message ID, thread ID, sender, subject, date and snippet. Always cite sender, subject and date for any emails used.",
+                "Search the user's Gmail messages (read-only). Supports full Gmail search syntax: use 'in:sent' for emails sent by the user (e.g. 'in:sent newer_than:1d'), 'in:inbox' for received mail, 'from:...', 'to:...', 'newer_than:7d', etc. Returns matching messages with message ID, thread ID, sender, recipient, labels (e.g. SENT, INBOX), subject, date and snippet. Only treat messages with the SENT label as sent by the user. Always cite sender, subject and date for any emails used.",
             parameters: [
-                "query": "Gmail search query (for example 'from:landlord', 'newer_than:7d', or keywords)",
+                "query": "Gmail search query (e.g. 'in:sent newer_than:1d', 'from:landlord', 'to:alice@example.com', 'newer_than:7d', or keywords)",
             ],
             outputTier: .p2
         ) { arguments in
@@ -35,14 +35,21 @@ public enum GmailTools {
                 return ChatToolOutput(text: "No Gmail messages matched query: \(query)")
             }
             let lines = results.enumerated().map { index, item in
-                """
-                [\(index + 1)] Message ID: \(item.id)
-                Thread ID: \(item.threadID)
-                From: \(item.sender)
-                Subject: \(item.subject)
-                Date: \(item.date)
-                Snippet: \(item.snippet)
-                """
+                var fields = [
+                    "[\(index + 1)] Message ID: \(item.id)",
+                    "Thread ID: \(item.threadID)",
+                    "From: \(item.sender)",
+                ]
+                if !item.recipients.isEmpty {
+                    fields.append("To: \(item.recipients)")
+                }
+                if !item.labelIDs.isEmpty {
+                    fields.append("Labels: \(item.labelIDs.joined(separator: ", "))")
+                }
+                fields.append("Subject: \(item.subject)")
+                fields.append("Date: \(item.date)")
+                fields.append("Snippet: \(item.snippet)")
+                return fields.joined(separator: "\n")
             }
             return ChatToolOutput(text: lines.joined(separator: "\n\n"))
         }

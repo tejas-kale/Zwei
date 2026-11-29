@@ -36,6 +36,7 @@ public struct HTTPGmailClient: GmailClient, Sendable {
                 queryItems: [
                     URLQueryItem(name: "format", value: "metadata"),
                     URLQueryItem(name: "metadataHeaders", value: "From"),
+                    URLQueryItem(name: "metadataHeaders", value: "To"),
                     URLQueryItem(name: "metadataHeaders", value: "Subject"),
                     URLQueryItem(name: "metadataHeaders", value: "Date"),
                 ])
@@ -111,6 +112,7 @@ public struct HTTPGmailClient: GmailClient, Sendable {
     private struct RawMessage: Decodable {
         let id: String
         let threadId: String
+        let labelIds: [String]?
         let snippet: String?
         let payload: Payload?
     }
@@ -138,9 +140,11 @@ public struct HTTPGmailClient: GmailClient, Sendable {
             id: raw.id,
             threadID: raw.threadId,
             sender: header("From", in: raw.payload),
+            recipients: header("To", in: raw.payload),
             subject: header("Subject", in: raw.payload),
             date: header("Date", in: raw.payload),
-            snippet: raw.snippet ?? "")
+            snippet: raw.snippet ?? "",
+            labelIDs: raw.labelIds ?? [])
     }
 
     private static func message(from raw: RawMessage) -> GmailMessage {
