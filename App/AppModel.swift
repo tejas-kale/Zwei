@@ -1,3 +1,4 @@
+import AuthenticationServices
 import Foundation
 import Observation
 import ZweiApple
@@ -20,9 +21,12 @@ final class AppModel {
     private(set) var isReady = false
     /// What is not set up, and what routing falls back to without it.
     private(set) var missingSetup: [SetupGap] = []
+    /// Whether X OAuth tokens are currently stored in the Keychain.
+    private(set) var isXConnected = false
 
     private var engine: ChatEngine?
     private var listener: Task<Void, Never>?
+    private let xAuthSession = XAuthSession()
     /// The audit log the engine writes to, for the audit log screen.
     private(set) var auditLog: (any AuditLog)?
 
@@ -43,6 +47,7 @@ final class AppModel {
             listener = Task { [weak self] in
                 for await event in events { self?.apply(event) }
             }
+            await refreshXConnectionStatus()
             isReady = true
         } catch {
             lastError = "Zwei could not start: \(error)"
@@ -167,6 +172,54 @@ final class AppModel {
         await perform { try await $0.setOpenRouterKey(trimmed.isEmpty ? nil : trimmed) }
     }
 
+    /// Checks whether X tokens are currently stored in the Keychain.
+    func refreshXConnectionStatus() async {
+        isXConnected = (try? await KeychainXTokenStore().load()) != nil
+    }
+
+    /// Connects X using OAuth 2.0 with PKCE and read-only scopes; stores tokens only in the Keychain.
+    func connectX(clientID: String) async {
+        let trimmed = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            lastError = "Enter your X OAuth 2.0 client ID before connecting."
+            return
+        }
+        UserDefaults.standard.set(trimmed, forKey: Self.xClientIDKey)
+        let oauth = XOAuth(
+            configuration: XOAuthConfiguration(clientID: trimmed, redirectURI: Self.xRedirectURI),
+            tokenStore: KeychainXTokenStore()
+        )
+        let request = oauth.beginAuthorization()
+        do {
+            let callbackURL = try await xAuthSession.authenticate(
+                url: request.authorizationURL,
+                callbackScheme: Self.xRedirectURI.scheme ?? "zwei"
+            )
+            try await oauth.completeAuthorization(callbackURL: callbackURL, request: request)
+            isXConnected = true
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            // User dismissed the browser sheet; not an error.
+        } catch is CancellationError {
+            // Cancelled.
+        } catch {
+            lastError = "Could not connect X: \(error)"
+        }
+    }
+
+    /// Disconnects X and removes its tokens from the Keychain.
+    func disconnectX() async {
+        do {
+            if let oauth = Self.xOAuth {
+                try await oauth.disconnect()
+            } else {
+                try await KeychainXTokenStore().delete()
+            }
+            isXConnected = false
+        } catch {
+            lastError = "Could not disconnect X: \(error)"
+        }
+    }
+
     /// Every audit record, newest first.
     func auditRecords() async -> [AuditRecord] {
         do {
@@ -221,7 +274,11 @@ extension AppModel {
             openRouter: OpenRouter(models: openRouterModels),
             // The OpenRouter key: Keychain only, synced through iCloud Keychain.
             credentials: .keychain(service: "com.tejaskale.zwei.models"),
-            auditLog: JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl")))
+            auditLog: JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl")),
+            tools: XTools.make(
+                client: LiveXClient(oauthProvider: { AppModel.xOAuth }),
+                postsReadCap: { AppModel.xPostsReadCap }
+            ))
     }
 
     /// Whether this build holds Apple's Private Cloud Compute entitlement. Its key is not known until Apple grants it,
@@ -244,6 +301,26 @@ extension AppModel {
     }
 
     static let openRouterModelsKey = "openRouterModels"
+    nonisolated static let xClientIDKey = "xClientID"
+    nonisolated static let xPostsReadCapKey = "xPostsReadCap"
+    nonisolated static let xRedirectURI = URL(string: "zwei://oauth/x")!
+
+    /// Maximum X posts read per user request, as set in Settings. Takes effect immediately.
+    nonisolated static var xPostsReadCap: Int {
+        let saved = UserDefaults.standard.integer(forKey: xPostsReadCapKey)
+        return saved > 0 ? saved : XTools.defaultPostsReadCap
+    }
+
+    /// Live X OAuth client when a client ID is configured in Settings. Tokens live only in the Keychain.
+    nonisolated static var xOAuth: XOAuth? {
+        let clientID = (UserDefaults.standard.string(forKey: xClientIDKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clientID.isEmpty else { return nil }
+        return XOAuth(
+            configuration: XOAuthConfiguration(clientID: clientID, redirectURI: xRedirectURI),
+            tokenStore: KeychainXTokenStore()
+        )
+    }
 
     /// A model on a scripted fake, for previews.
     static func preview() -> AppModel {
