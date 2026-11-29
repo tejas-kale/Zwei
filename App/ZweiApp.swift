@@ -22,12 +22,9 @@ struct ZweiApp: App {
         }
         #if os(macOS)
             Settings {
-                NavigationStack {
-                    SettingsView()
-                }
-                .tint(ZweiTheme.accent)
-                .environment(model)
-                .frame(minWidth: 560, minHeight: 600)
+                SettingsView()
+                    .tint(ZweiTheme.accent)
+                    .environment(model)
             }
         #endif
     }

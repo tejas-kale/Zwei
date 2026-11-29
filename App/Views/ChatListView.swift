@@ -5,11 +5,16 @@ import ZweiEngine
 /// Warm Claude-inspired sidebar: prominent New Chat button, clean Recent list, and a compact Setup + Mac footer.
 struct ChatListView: View {
     @Environment(AppModel.self) private var model
+    #if os(macOS)
+        @Environment(\.openSettings) private var openSettings
+    #endif
     @Binding var selection: ChatID?
     @State private var renaming: ChatSummary?
     @State private var newTitle = ""
     @State private var showingAcknowledgements = false
-    @State private var showingSettings = false
+    #if os(iOS)
+        @State private var showingSettings = false
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -93,7 +98,7 @@ struct ChatListView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    showingSettings = true
+                    showSettings()
                 } label: {
                     SetupIndicator(gapCount: model.missingSetup.count)
                 }
@@ -111,7 +116,7 @@ struct ChatListView: View {
         .navigationTitle("Zwei")
         .toolbar {
             ToolbarItem(placement: .secondaryAction) {
-                Button("Settings", systemImage: "gearshape") { showingSettings = true }
+                Button("Settings", systemImage: "gearshape") { showSettings() }
             }
             ToolbarItem(placement: .secondaryAction) {
                 Button("Acknowledgements", systemImage: "info.circle") { showingAcknowledgements = true }
@@ -127,16 +132,15 @@ struct ChatListView: View {
             }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
-        .sheet(isPresented: $showingSettings) {
-            NavigationStack {
-                SettingsView()
-                    .toolbar { Button("Done") { showingSettings = false } }
+        #if os(iOS)
+            .sheet(isPresented: $showingSettings) {
+                NavigationStack {
+                    SettingsView()
+                        .toolbar { Button("Done") { showingSettings = false } }
+                }
+                .tint(ZweiTheme.accent)
             }
-            .tint(ZweiTheme.accent)
-            #if os(macOS)
-                .frame(minWidth: 560, minHeight: 600)
-            #endif
-        }
+        #endif
         .sheet(isPresented: $showingAcknowledgements) {
             NavigationStack {
                 ScrollView {
@@ -149,6 +153,14 @@ struct ChatListView: View {
                 .toolbar { Button("Done") { showingAcknowledgements = false } }
             }
         }
+    }
+
+    private func showSettings() {
+        #if os(macOS)
+            openSettings()
+        #else
+            showingSettings = true
+        #endif
     }
 
     private func beginRename(_ chat: ChatSummary) {
