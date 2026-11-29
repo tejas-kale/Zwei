@@ -187,7 +187,11 @@ public actor ChatEngine {
             let callGuard = CallGuard()
             var extensions = [recorder.extension]
             if !configuration.tools.isEmpty {
-                extensions.append(Extension("zwei-tools", tools: configuration.tools.map { $0.kitTool(guard: callGuard) }))
+                let kitTools = configuration.tools.map { $0.kitTool(guard: callGuard) }
+                let hasGmail = configuration.tools.contains { $0.name.hasPrefix("gmail_") }
+                let sections: [PromptSection] =
+                    hasGmail ? [PromptSection("gmail-citations", tag: false, text: GmailTools.citationGuidance)] : []
+                extensions.append(Extension("zwei-tools", tools: kitTools, sections: sections))
             }
             let harness = try await Harness.open(
                 storage, models: models, extensions: extensions, settings: settings)
@@ -752,15 +756,62 @@ public actor ChatEngine {
         of model: ModelID, for prompt: ChatMessage, in chat: ChatID, reply: Reply
     ) async -> ApprovalAnswer {
         guard !reply.stopRequested.withLock({ $0 }), let stored = chatsByID[chat] else { return .stopped }
-        let transcript =
-            Self.answeredTurns(before: stored.messages).map { ApprovalRequest.Turn(role: $0.role, text: $0.text) }
-            + [ApprovalRequest.Turn(role: .user, text: prompt.text)]
+        let transcript = await approvalTranscript(for: prompt, in: stored)
         let request = ApprovalRequest(
             chatID: chat, messageID: reply.messageID, model: model, transcript: transcript)
         return await withCheckedContinuation { continuation in
             approvals[request.id] = PendingApproval(request: request, continuation: continuation)
             emit(.approvalRequested(request))
         }
+    }
+
+    /// Builds the exact transcript (turns and tool results in context, plus the prompt) that an approved OpenRouter
+    /// call would send.
+    private func approvalTranscript(for prompt: ChatMessage, in stored: StoredChat) async -> [ApprovalRequest.Turn] {
+        if let existing = try? await Self.conversation(stored.workingState, in: harness),
+            let view = try? await existing.view()
+        {
+            let entries = view.entries
+            let prefix: ArraySlice<Entry> =
+                if let lastUser = entries.lastIndex(where: { $0.kind == .user }) {
+                    entries[..<lastUser]
+                } else {
+                    entries[...]
+                }
+            var turns: [ApprovalRequest.Turn] = []
+            for entry in prefix {
+                if let toolResult = entry.toolResult {
+                    turns.append(ApprovalRequest.Turn(role: .tool(name: toolResult.toolName), text: entry.text))
+                } else if case .object(let data)? = entry.data,
+                    let name = data["zweiToolName"]?.stringValue,
+                    let text = data["zweiToolText"]?.stringValue
+                {
+                    turns.append(ApprovalRequest.Turn(role: .tool(name: name), text: text))
+                } else if let user = entry.userMessage {
+                    turns.append(ApprovalRequest.Turn(role: .user, text: user.text))
+                } else if let assistant = entry.assistantMessage {
+                    if !assistant.text.isEmpty {
+                        turns.append(ApprovalRequest.Turn(role: .assistant, text: assistant.text))
+                    }
+                }
+            }
+            turns.append(ApprovalRequest.Turn(role: .user, text: prompt.text))
+            return turns
+        }
+        var turns: [ApprovalRequest.Turn] = []
+        for message in Self.answeredTurns(before: stored.messages) {
+            switch message.role {
+            case .user:
+                turns.append(ApprovalRequest.Turn(role: .user, text: message.text))
+            case .assistant:
+                for result in message.toolResults {
+                    turns.append(ApprovalRequest.Turn(role: .tool(name: result.toolName), text: result.text))
+                }
+                turns.append(ApprovalRequest.Turn(role: .assistant, text: message.text))
+            }
+        }
+        turns.append(ApprovalRequest.Turn(role: .user, text: prompt.text))
+        return turns
     }
 
     /// How a call failed, for the router; `nil` when it answered or was refused before it was sent.
@@ -826,6 +877,11 @@ public actor ChatEngine {
             message.text = text
             message.author = author ?? message.author
             message.status = .complete
+            if let conversation = reply.conversation.withLock({ $0 }) {
+                let captured = callGuard.takeResults(conversation.id)
+                message.toolResults = captured.results
+                message.citations = captured.citations
+            }
         case _ where stopped:
             message.status = .stopped
         case .timedOut:
@@ -1016,18 +1072,32 @@ public actor ChatEngine {
 
     /// The kit entries that replay ``answeredTurns(before:)``.
     private static func history(before messages: [ChatMessage]) -> [EntryDraft] {
-        answeredTurns(before: messages).map { message in
+        var entries: [EntryDraft] = []
+        for message in answeredTurns(before: messages) {
             switch message.role {
             case .user:
                 let user = UserMessage(content: [.text(message.text)], timestamp: message.createdAt)
-                return EntryDraft(kind: .user, model: [.user(user)])
+                entries.append(EntryDraft(kind: .user, model: [.user(user)]))
             case .assistant:
+                for result in message.toolResults {
+                    let note = UserMessage(
+                        content: [.text("[Tool \(result.toolName)]\n\(result.text)")], timestamp: message.createdAt)
+                    entries.append(
+                        EntryDraft(
+                            kind: .user,
+                            data: .object([
+                                "zweiToolName": .string(result.toolName),
+                                "zweiToolText": .string(result.text),
+                            ]),
+                            model: [.user(note)]))
+                }
                 let assistant = AssistantMessage(
                     content: [.text(message.text)], provider: ProviderID(message.author?.provider ?? ""),
                     model: message.author?.model ?? "", timestamp: message.createdAt)
-                return EntryDraft(kind: .assistant, model: [.assistant(assistant)])
+                entries.append(EntryDraft(kind: .assistant, model: [.assistant(assistant)]))
             }
         }
+        return entries
     }
 
     private static func conversation(_ workingState: String?, in harness: Harness) async throws -> Conversation? {

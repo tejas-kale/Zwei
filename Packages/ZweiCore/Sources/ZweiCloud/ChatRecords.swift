@@ -41,6 +41,11 @@ public enum ChatRecords {
         record[plain: .status] = .string(status)
         record[encrypted: .failureDetail] = detail.map(CloudValue.string)
         record[encrypted: .text] = .string(message.text)
+        if !message.toolResults.isEmpty || !message.citations.isEmpty,
+            let encoded = encodeToolPayload(toolResults: message.toolResults, citations: message.citations)
+        {
+            record[encrypted: .toolResults] = .string(encoded)
+        }
         return record
     }
 
@@ -67,11 +72,28 @@ public enum ChatRecords {
             if let provider = record[plain: .authorProvider]?.string, let model = record[plain: .authorModel]?.string {
                 ModelID(provider: provider, model: model)
             } else { nil }
+        let payload = record[encrypted: .toolResults]?.string.flatMap(decodeToolPayload)
         return ChatMessage(
             id: MessageID(record.id.name), chatID: ChatID(chat), role: role,
             text: record[encrypted: .text]?.string ?? "",
             label: record[plain: .label]?.string.flatMap(tier(named:)),
-            author: author, status: status, createdAt: createdAt)
+            author: author, status: status, createdAt: createdAt,
+            toolResults: payload?.toolResults ?? [], citations: payload?.citations ?? [])
+    }
+
+    private struct ToolPayload: Codable {
+        var toolResults: [ToolResultRecord]
+        var citations: [EmailCitation]
+    }
+
+    private static func encodeToolPayload(toolResults: [ToolResultRecord], citations: [EmailCitation]) -> String? {
+        let payload = ToolPayload(toolResults: toolResults, citations: citations)
+        guard let data = try? JSONEncoder().encode(payload) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func decodeToolPayload(_ raw: String) -> ToolPayload? {
+        try? JSONDecoder().decode(ToolPayload.self, from: Data(raw.utf8))
     }
 
     static func chatID(of record: CloudRecord) -> ChatID? {

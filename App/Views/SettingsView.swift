@@ -1,12 +1,13 @@
 import SwiftUI
 import ZweiEngine
 
-/// OpenRouter's key and model list, Mac LM Studio configuration, X connection and read cap, and the audit log.
+/// Connections (Gmail, X), OpenRouter's key and model list, Mac LM Studio configuration, and the audit log.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AppModel.openRouterModelsKey) private var openRouterModels = ""
     @AppStorage(AppModel.lmStudioAddressKey) private var lmStudioAddress = AppModel.defaultLMStudioAddress
     @AppStorage(AppModel.lmStudioModelKey) private var lmStudioModel = ""
+    @AppStorage(AppModel.gmailClientIDKey) private var gmailClientID = ""
     @AppStorage(AppModel.xClientIDKey) private var xClientID = ""
     @AppStorage(AppModel.xPostsReadCapKey) private var xPostsReadCap = XTools.defaultPostsReadCap
     @State private var key = ""
@@ -28,6 +29,36 @@ struct SettingsView: View {
             }
             MacLMStudioSettingsSection(
                 address: $lmStudioAddress, modelName: $lmStudioModel, saved: $savedMac)
+            Section {
+                if model.isGmailConnected {
+                    Label("Connected (read-only)", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Button("Disconnect Gmail", role: .destructive) {
+                        Task { await model.disconnectGmail() }
+                    }
+                } else {
+                    TextField("Google OAuth Client ID", text: $gmailClientID)
+                        .autocorrectionDisabled()
+                    Button {
+                        Task { await model.connectGmail(clientID: gmailClientID) }
+                    } label: {
+                        if model.isConnectingGmail {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Connect Gmail")
+                        }
+                    }
+                    .disabled(
+                        model.isConnectingGmail
+                            || gmailClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } header: {
+                Text("Gmail")
+            } footer: {
+                Text(
+                    "Read-only access (gmail.readonly). Tokens are kept only in the Keychain and sync through iCloud Keychain. Reading email marks the chat P2."
+                )
+            }
             Section {
                 SecureField("API key", text: $key)
                 Button("Save key") {

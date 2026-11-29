@@ -210,6 +210,44 @@ import ZweiEngine
         #expect(try await mac.engine.messages(in: chat.id).map(\.text) == ["Written on a plane", reply.text])
     }
 
+    @Test func toolResultsSyncOnlyInEncryptedFieldsAndAppearInSyncedApprovalCard() async throws {
+        let emailTool = ChatTool(
+            name: "read_email", description: "Read email", parameters: ["id": "Message ID"], outputTier: .p2
+        ) { _ in
+            "From: landlord@example.com\nSubject: Rent\nBody: Rent goes up to 1500 EUR."
+        }
+        let phoneApple = ScriptedProvider.apple()
+        phoneApple.script(.toolCall("read_email", ["id": "m1"]), .text("Rent goes up to 1500 EUR."))
+        let phone = try await EngineHarness.make(
+            providers: [phoneApple], store: SyncedChatStore(local: InMemoryChatStore(), cloud: cloud),
+            tools: [emailTool])
+        let chat = try await phone.engine.newChat()
+        try await phone.engine.send("Check my rent email", label: .p1, in: chat.id)
+        _ = try await phone.settledReply(in: chat.id)
+
+        // Tool results went only to the encrypted toolResults field, never to any plain field.
+        let writes = await cloud.writes
+        let plainStrings = writes.flatMap { $0.plain.values.compactMap(\.string) }
+        #expect(!plainStrings.contains { $0.contains("1500 EUR") || $0.contains("landlord@example.com") })
+        let encryptedToolPayloads = writes.compactMap { $0[encrypted: .toolResults]?.string }
+        #expect(encryptedToolPayloads.contains { $0.contains("1500 EUR") })
+
+        // On the Mac, continuing the synced P2 chat and reaching OpenRouter approval still shows the tool result.
+        let macApple = ScriptedProvider.apple()
+        macApple.script(.failure("The input exceeds the context window: 9000 tokens, limit 8192"), .failure("PCC is down"))
+        let openRouter = ScriptedOpenRouter()
+        let mac = try await EngineHarness.make(
+            providers: [macApple], store: SyncedChatStore(local: InMemoryChatStore(), cloud: cloud),
+            openRouter: .scripted(openRouter, models: [OpenRouterTests.sonnet]))
+        try await mac.engine.send("Draft a reply", label: .p1, in: chat.id)
+        let approval = try await mac.approvalRequest(number: 1, in: chat.id)
+        #expect(approval.transcript.contains {
+            $0.role == .tool(name: "read_email") && $0.text.contains("1500 EUR")
+        })
+        try await mac.engine.deny(approval.id)
+        _ = try await mac.settledReply(in: chat.id)
+    }
+
     // MARK: Helpers
 
     /// A device: its own engine, local store and in-memory working state, syncing through the shared cloud.

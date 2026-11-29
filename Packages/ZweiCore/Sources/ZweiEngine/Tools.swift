@@ -15,6 +15,17 @@ public struct ToolContext: Sendable, Hashable {
     }
 }
 
+/// The result of running a ``ChatTool``: the text returned to the model plus any structured email citations.
+public struct ChatToolOutput: Hashable, Sendable {
+    public var text: String
+    public var citations: [EmailCitation]
+
+    public init(text: String, citations: [EmailCitation] = []) {
+        self.text = text
+        self.citations = citations
+    }
+}
+
 /// A tool the model may call, in Zwei's own terms (nothing outside the engine sees the kit's tools).
 ///
 /// Every tool declares the tier of what it returns: Gmail's tools P2, X's public search and user posts P0, X
@@ -28,7 +39,7 @@ public struct ChatTool: Sendable {
     public var outputTier: Tier
     /// Runs the tool with its arguments and request context. Its result goes to the model as text; throwing gives
     /// the model an error result.
-    public var execute: @Sendable (_ arguments: [String: String], _ context: ToolContext) async throws -> String
+    public var execute: @Sendable (_ arguments: [String: String], _ context: ToolContext) async throws -> ChatToolOutput
 
     public init(
         name: String, description: String, parameters: [String: String] = [:], outputTier: Tier,
@@ -38,7 +49,18 @@ public struct ChatTool: Sendable {
         self.description = description
         self.parameters = parameters
         self.outputTier = outputTier
-        self.execute = { arguments, _ in try await run(arguments) }
+        self.execute = { arguments, _ in ChatToolOutput(text: try await run(arguments)) }
+    }
+
+    public init(
+        name: String, description: String, parameters: [String: String] = [:], outputTier: Tier,
+        execute: @escaping @Sendable (_ arguments: [String: String]) async throws -> ChatToolOutput
+    ) {
+        self.name = name
+        self.description = description
+        self.parameters = parameters
+        self.outputTier = outputTier
+        self.execute = { arguments, _ in try await execute(arguments) }
     }
 
     public init(
@@ -49,7 +71,7 @@ public struct ChatTool: Sendable {
         self.description = description
         self.parameters = parameters
         self.outputTier = outputTier
-        self.execute = execute
+        self.execute = { arguments, context in ChatToolOutput(text: try await execute(arguments, context)) }
     }
 
     /// The kit tool: it runs ``execute`` and taints the chat before the result is recorded. When the result makes the
@@ -62,6 +84,7 @@ public struct ChatTool: Sendable {
         if !parameters.isEmpty { schema["required"] = .array(parameters.keys.sorted().map(JSONValue.string)) }
         let execute = execute
         let tier = outputTier
+        let toolName = name
         return Tool(name, description: description, parameters: JSONSchema(schema), replay: .safe) {
             (arguments: [String: String], context: ToolCallContext) async throws -> ToolResult in
             let toolContext =
@@ -71,7 +94,11 @@ public struct ChatTool: Sendable {
             guard await callGuard.taint(context.conversationId, to: tier) else {
                 return ToolResult.text(CallGuard.refusal).terminating()
             }
-            return ToolResult.text(output)
+            callGuard.recordResult(
+                ToolResultRecord(toolName: toolName, text: output.text, tier: tier),
+                citations: output.citations,
+                in: context.conversationId)
+            return ToolResult.text(output.text)
         }
     }
 }
@@ -96,6 +123,8 @@ final class CallGuard: Sendable {
         var calls: [ConversationID: Call] = [:]
         var tiers: [ChatID: Tier] = [:]
         var cutOff: Set<ConversationID> = []
+        var results: [ConversationID: [ToolResultRecord]] = [:]
+        var citations: [ConversationID: [EmailCitation]] = [:]
     }
 
     private let state = Mutex(State())
@@ -110,6 +139,8 @@ final class CallGuard: Sendable {
     func expect(_ conversation: ConversationID, chat: ChatID, requestID: MessageID, model: ModelID, approved: Bool) {
         state.withLock {
             $0.calls[conversation] = Call(chat: chat, requestID: requestID, model: model, approved: approved)
+            $0.results[conversation] = []
+            $0.citations[conversation] = []
         }
     }
 
@@ -117,6 +148,25 @@ final class CallGuard: Sendable {
     func context(for conversation: ConversationID) -> ToolContext? {
         state.withLock { state in
             state.calls[conversation].map { ToolContext(requestID: $0.requestID, chatID: $0.chat) }
+        }
+    }
+
+    /// Records a permitted tool result and any citations produced during `conversation`'s current call.
+    func recordResult(_ result: ToolResultRecord, citations: [EmailCitation], in conversation: ConversationID) {
+        state.withLock {
+            $0.results[conversation, default: []].append(result)
+            for citation in citations where !$0.citations[conversation, default: []].contains(citation) {
+                $0.citations[conversation, default: []].append(citation)
+            }
+        }
+    }
+
+    /// Takes the tool results and deduplicated citations recorded during `conversation`'s last call.
+    func takeResults(_ conversation: ConversationID) -> (results: [ToolResultRecord], citations: [EmailCitation]) {
+        state.withLock {
+            let results = $0.results.removeValue(forKey: conversation) ?? []
+            let citations = $0.citations.removeValue(forKey: conversation) ?? []
+            return (results, citations)
         }
     }
 

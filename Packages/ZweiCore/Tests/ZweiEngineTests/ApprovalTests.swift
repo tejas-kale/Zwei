@@ -162,4 +162,44 @@ import ZweiEngine
         try await Task.sleep(for: .milliseconds(300))
         #expect(setup.openRouter.requests.isEmpty)
     }
+
+    @Test func anApprovalCardIncludesToolResultsInContext() async throws {
+        let emailTool = ChatTool(
+            name: "read_email", description: "Read an email", parameters: ["query": "Search query"], outputTier: .p2
+        ) { _ in
+            "From: landlord@example.com\nSubject: Rent\nBody: Rent goes up to 1500 EUR in May."
+        }
+        let apple = ScriptedProvider.apple()
+        let openRouter = ScriptedOpenRouter()
+        let harness = try await EngineHarness.make(
+            providers: [apple], openRouter: .scripted(openRouter, models: [Self.sonnet]), tools: [emailTool])
+        let chat = try await harness.engine.newChat()
+
+        // Turn 1: P1 chat calls a P2 tool, tainting the chat and putting the tool result in context.
+        apple.script(
+            .toolCall("read_email", ["query": "landlord"]),
+            .text("Your rent goes up in May."))
+        try await harness.engine.send("What did my landlord send?", label: .p1, in: chat.id)
+        _ = try await harness.settledReply(number: 1, in: chat.id)
+
+        // Turn 2: P2 chat overflows on-device and PCC fails, so OpenRouter approval is requested.
+        apple.script(.failure("The input exceeds the context window: 9000 tokens, limit 8192"), .failure("PCC is down"))
+        try await harness.engine.send("Draft a reply to him", label: .p1, in: chat.id)
+        let approval = try await harness.approvalRequest(number: 1, in: chat.id)
+
+        // The approval card must show the tool result that would also be sent to OpenRouter.
+        #expect(approval.transcript.contains {
+            $0.role == .tool(name: "read_email") && $0.text.contains("Rent goes up to 1500 EUR in May.")
+        })
+        #expect(approval.transcript.first == ApprovalRequest.Turn(role: .user, text: "What did my landlord send?"))
+        #expect(approval.transcript.last == ApprovalRequest.Turn(role: .user, text: "Draft a reply to him"))
+
+        // Once approved, OpenRouter actually receives that tool result on the wire.
+        openRouter.script(.text("Dear landlord, …"))
+        try await harness.engine.approve(approval.id)
+        let reply = try await harness.settledReply(number: 2, in: chat.id)
+        #expect(reply.status == .complete)
+        let sent = try #require(openRouter.requests.first)
+        #expect(sent.toolResults.contains { $0.contains("Rent goes up to 1500 EUR in May.") })
+    }
 }

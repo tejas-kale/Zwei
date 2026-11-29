@@ -85,7 +85,7 @@ struct ApprovalCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(approval.transcript.enumerated()), id: \.offset) { _, turn in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(turn.role == .user ? "You" : "Assistant").font(.caption2.bold())
+                            Text(roleLabel(for: turn.role)).font(.caption2.bold())
                             Text(turn.text).font(.caption).textSelection(.enabled)
                         }
                     }
@@ -106,5 +106,13 @@ struct ApprovalCard: View {
         .background(.background, in: .rect(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: 1))
         .padding(.horizontal)
+    }
+
+    private func roleLabel(for role: ApprovalRequest.Turn.Role) -> String {
+        switch role {
+        case .user: "You"
+        case .assistant: "Assistant"
+        case .tool(let name): "Tool (\(name))"
+        }
     }
 }

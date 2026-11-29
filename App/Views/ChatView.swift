@@ -184,6 +184,22 @@ struct MessageRow: View {
                 if message.role == .user, let label = message.label {
                     Text(label.name).font(.caption2).foregroundStyle(.secondary)
                 }
+                if message.role == .assistant, !message.citations.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Sources").font(.caption2.bold()).foregroundStyle(.secondary)
+                        ForEach(message.citations, id: \.self) { citation in
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(citation.subject.isEmpty ? "(No subject)" : citation.subject)
+                                    .font(.caption.weight(.medium))
+                                Text("\(citation.sender) · \(citation.date)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(Color.secondary.opacity(0.08), in: .rect(cornerRadius: 8))
+                }
                 status
                 if canAskStronger {
                     Button("Ask a stronger model", systemImage: "sparkles", action: askStronger).font(.caption)
