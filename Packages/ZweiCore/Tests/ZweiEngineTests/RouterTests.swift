@@ -47,11 +47,44 @@ import ZweiEngine
             Self.next(.p1, availability: Router.Availability(privateCloudCompute: false, openRouterModels: [])) == .stop)
     }
 
-    @Test func p2GoesOnDeviceThenPCCOnAnyFailure() {
+    @Test func p2GoesOnDeviceThenMacThenPCCOnAnyFailure() {
+        let withMac = Router.Availability(
+            privateCloudCompute: true, macModel: "qwen2.5-14b", openRouterModels: ["a/one", "b/two"])
+        #expect(Self.next(.p2, availability: withMac) == .call(.appleOnDevice))
+        for reason in [Router.Failure.Reason.contextOverflow, .error, .timedOut] {
+            #expect(Self.next(.p2, [(.appleOnDevice, reason)], availability: withMac) == .call(.lmStudio("qwen2.5-14b")))
+            #expect(
+                Self.next(
+                    .p2, [(.appleOnDevice, .contextOverflow), (.lmStudio("qwen2.5-14b"), reason)],
+                    availability: withMac) == .call(.applePrivateCloudCompute))
+        }
+    }
+
+    @Test func p2SkipsMacWhenNotReachable() {
         #expect(Self.next(.p2) == .call(.appleOnDevice))
         for reason in [Router.Failure.Reason.contextOverflow, .error, .timedOut] {
             #expect(Self.next(.p2, [(.appleOnDevice, reason)]) == .call(.applePrivateCloudCompute))
         }
+    }
+
+    @Test func p0AndP1NeverRouteToMac() {
+        let withMac = Router.Availability(
+            privateCloudCompute: true, macModel: "qwen2.5-14b", openRouterModels: ["a/one"])
+        for tier in [Tier.p0, .p1] {
+            #expect(Self.next(tier, availability: withMac) == .call(.applePrivateCloudCompute))
+            #expect(
+                Self.next(tier, [(.applePrivateCloudCompute, .error)], availability: withMac)
+                    == .call(.openRouter("a/one")))
+        }
+    }
+
+    @Test func withoutPCCP2TriesMacBeforeAskingForOpenRouter() {
+        let macOnly = Router.Availability(
+            privateCloudCompute: false, macModel: "qwen2.5-14b", openRouterModels: ["a/one"])
+        #expect(Self.next(.p2, [(.appleOnDevice, .error)], availability: macOnly) == .call(.lmStudio("qwen2.5-14b")))
+        #expect(
+            Self.next(.p2, [(.appleOnDevice, .error), (.lmStudio("qwen2.5-14b"), .timedOut)], availability: macOnly)
+                == .requestApproval(.openRouter("a/one")))
     }
 
     @Test func p2ReachesOpenRouterOnlyThroughAnApprovalOfThatOneModel() {
@@ -84,10 +117,15 @@ import ZweiEngine
         #expect(Self.next(.p2, action: .askStronger) == .stop)
     }
 
-    /// Whatever failed before, every call a P2 request routes to is on-device or PCC: OpenRouter only ever comes as
-    /// an approval request.
+    /// Whatever failed before, every call a P2 request routes to is on-device, Mac or PCC: OpenRouter only ever comes
+    /// as an approval request.
     @Test func p2NeverCallsOpenRouterUnapproved() {
-        let models: [ModelID] = [.appleOnDevice, .applePrivateCloudCompute, .openRouter("a/one"), .openRouter("b/two")]
+        let withMac = Router.Availability(
+            privateCloudCompute: true, macModel: "qwen2.5-14b", openRouterModels: ["a/one", "b/two"])
+        let models: [ModelID] = [
+            .appleOnDevice, .lmStudio("qwen2.5-14b"), .applePrivateCloudCompute, .openRouter("a/one"),
+            .openRouter("b/two"),
+        ]
         let reasons: [Router.Failure.Reason] = [
             .quotaReached, .contextOverflow, .rateLimited, .spendingLimit, .timedOut, .error, .tierRose,
         ]
@@ -99,7 +137,7 @@ import ZweiEngine
         }
         for history in histories {
             for action in [Router.Action.send, .askStronger] {
-                if case .call(let model) = Self.next(.p2, history, action: action) {
+                if case .call(let model) = Self.next(.p2, history, action: action, availability: withMac) {
                     #expect(model.provider != ModelID.openRouterProvider, "\(history)")
                 }
             }

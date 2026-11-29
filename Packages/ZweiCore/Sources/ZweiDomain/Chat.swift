@@ -53,11 +53,18 @@ public struct ModelID: Hashable, Codable, Sendable, CustomStringConvertible {
     /// retention.
     public static func openRouter(_ model: String) -> ModelID { ModelID(provider: openRouterProvider, model: model) }
 
+    /// The provider id of LM Studio running on the owner's Mac.
+    public static let lmStudioProvider = "lmstudio"
+
+    /// A model served by LM Studio on the owner's Mac (locally on macOS, or over Tailscale from iOS).
+    public static func lmStudio(_ model: String) -> ModelID { ModelID(provider: lmStudioProvider, model: model) }
+
     /// A short label for the UI, such as "On-device · Apple".
     public var displayName: String {
         switch (provider, model) {
         case ("apple", "on-device"): "On-device · Apple"
         case ("apple", "private-cloud-compute"): "Private Cloud Compute · Apple"
+        case (Self.lmStudioProvider, _): "\(model) · Mac"
         case (Self.openRouterProvider, _): "\(model) · OpenRouter"
         default: "\(model) · \(provider)"
         }
