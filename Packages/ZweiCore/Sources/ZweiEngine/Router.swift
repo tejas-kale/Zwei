@@ -27,16 +27,20 @@ public enum Router {
         /// The model the user approved for the next call, if any. An approval covers that one call: once it is
         /// made, the model is among ``failures`` or the reply has settled.
         public var approved: ModelID?
+        /// Optional user-selected preferred model from the composer picker. Placed first when available; P2
+        /// privacy gates (such as OpenRouter approval) still apply.
+        public var preferredModel: ModelID?
 
         public init(
             tier: Tier, failures: [Failure] = [], action: Action = .send, availability: Availability,
-            approved: ModelID? = nil
+            approved: ModelID? = nil, preferredModel: ModelID? = nil
         ) {
             self.tier = tier
             self.failures = failures
             self.action = action
             self.availability = availability
             self.approved = approved
+            self.preferredModel = preferredModel
         }
     }
 
@@ -112,11 +116,15 @@ public enum Router {
     private static func nextForP2(_ request: Request) -> Route {
         guard request.action == .send else { return .stop }
         let availability = request.availability
-        let order =
+        var order =
             [ModelID.appleOnDevice]
             + (availability.macModel.map { [ModelID.lmStudio($0)] } ?? [])
             + (availability.privateCloudCompute ? [.applePrivateCloudCompute] : [])
             + availability.openRouterModels.map(ModelID.openRouter)
+        if let preferred = request.preferredModel, let index = order.firstIndex(of: preferred) {
+            order.remove(at: index)
+            order.insert(preferred, at: 0)
+        }
         if let last = request.failures.last {
             // Every failure off OpenRouter moves on; on OpenRouter only a rate limit, or a call cut off when the chat
             // became P2, does.
@@ -134,10 +142,29 @@ public enum Router {
     private static func nextForP0OrP1(_ request: Request) -> Route {
         let openRouter = request.availability.openRouterModels.map(ModelID.openRouter)
         let usePCC = request.availability.privateCloudCompute && request.action == .send
-        let order = (usePCC ? [ModelID.applePrivateCloudCompute] : []) + openRouter
+        var order = (usePCC ? [ModelID.applePrivateCloudCompute] : []) + openRouter
+        if let preferred = request.preferredModel, request.action == .send {
+            let available: Bool =
+                switch preferred {
+                case .appleOnDevice: true
+                case .applePrivateCloudCompute: request.availability.privateCloudCompute
+                default:
+                    if preferred.provider == ModelID.lmStudioProvider {
+                        request.availability.macModel == preferred.model
+                    } else if preferred.provider == ModelID.openRouterProvider {
+                        request.availability.openRouterModels.contains(preferred.model)
+                    } else {
+                        false
+                    }
+                }
+            if available {
+                order.removeAll { $0 == preferred }
+                order.insert(preferred, at: 0)
+            }
+        }
         guard let last = request.failures.last else { return order.first.map(Route.call) ?? .stop }
-        // A PCC failure of any kind escalates to OpenRouter; on OpenRouter only a rate limit moves on.
-        let movesOn = last.model == .applePrivateCloudCompute || last.reason == .rateLimited
+        // A PCC or local failure escalates to the next model; on OpenRouter only a rate limit moves on.
+        let movesOn = last.model.provider != ModelID.openRouterProvider || last.reason == .rateLimited
         guard movesOn else { return .stop }
         let tried = Set(request.failures.map(\.model))
         return order.first { !tried.contains($0) }.map(Route.call) ?? .stop

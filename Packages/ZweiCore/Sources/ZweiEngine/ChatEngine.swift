@@ -128,6 +128,7 @@ public actor ChatEngine {
     let recorder: AuditRecorder
     private let callGuard: CallGuard
     private let lockedPath: String?
+    private var openRouter: OpenRouter?
     private var lmStudio: LMStudio?
     private let hasLMStudio: Mutex<Bool>
     private let hasOpenRouterKey: Mutex<Bool>
@@ -258,6 +259,7 @@ public actor ChatEngine {
         self.gate = gate
         self.recorder = recorder
         self.callGuard = callGuard
+        openRouter = configuration.openRouter
         lmStudio = configuration.lmStudio
         hasLMStudio = Mutex(configuration.lmStudio != nil)
         self.hasOpenRouterKey = Mutex(hasOpenRouterKey)
@@ -287,12 +289,39 @@ public actor ChatEngine {
         let effectiveKey = (trimmed?.isEmpty == false) ? trimmed : nil
         try await credentials.setCredential(effectiveKey.map(Credential.apiKey), for: OpenRouter.providerID)
         let previousGaps = missingSetup
-        let hasKey = effectiveKey != nil && !(configuration.openRouter?.models.isEmpty ?? true)
+        let hasKey = effectiveKey != nil && !(openRouter?.models.isEmpty ?? true)
         hasOpenRouterKey.withLock { $0 = hasKey }
-        if let settings = configuration.openRouter {
-            try await models.unregister(OpenRouter.providerID)
-            try await models.register(settings.provider(apiKey: effectiveKey))
+        if let settings = openRouter {
+            try? await models.unregister(OpenRouter.providerID)
+            let provider = settings.provider(apiKey: effectiveKey)
+            try await models.register(provider)
+            gate.update(registered: provider)
         }
+        emitSetupStatusIfChanged(from: previousGaps)
+    }
+
+    /// Updates the ordered list of OpenRouter models live (no relaunch needed), re-registering the zero-retention
+    /// provider with the stored API key.
+    public func configureOpenRouterModels(_ newModels: [String]) async throws {
+        let cleaned = newModels.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let previousGaps = missingSetup
+        let updated: OpenRouter
+        if let existing = openRouter {
+            var copy = existing
+            copy.models = cleaned
+            updated = copy
+        } else {
+            updated = OpenRouter(models: cleaned)
+        }
+        openRouter = updated
+        let key = try await credentials.credential(for: OpenRouter.providerID)?.apiKey
+        let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = (trimmed?.isEmpty == false) ? trimmed : nil
+        hasOpenRouterKey.withLock { $0 = effectiveKey != nil && !cleaned.isEmpty }
+        try? await models.unregister(OpenRouter.providerID)
+        let provider = updated.provider(apiKey: effectiveKey)
+        try await models.register(provider)
+        gate.update(registered: provider)
         emitSetupStatusIfChanged(from: previousGaps)
     }
 
@@ -511,7 +540,9 @@ public actor ChatEngine {
     ///
     /// - Throws: ``ChatEngineError/replyInProgress(_:)`` while the chat's previous reply is still being written.
     @discardableResult
-    public func send(_ text: String, label: Tier, in chat: ChatID) async throws -> ChatMessage {
+    public func send(
+        _ text: String, label: Tier, preferredModel: ModelID? = nil, in chat: ChatID
+    ) async throws -> ChatMessage {
         var stored = try stored(chat)
         guard replies[chat] == nil else { throw ChatEngineError.replyInProgress(chat) }
         let now = Date()
@@ -530,7 +561,7 @@ public actor ChatEngine {
         emit(.messageAdded(message))
         if tainted { emit(.chatTierRaised(chat, stored.summary.tier)) }
         emit(.chatListChanged(chats()))
-        try await startReply(in: chat, prompt: message, replacing: nil, action: .send)
+        try await startReply(in: chat, prompt: message, replacing: nil, action: .send, preferredModel: preferredModel)
         return message
     }
 
@@ -635,13 +666,13 @@ public actor ChatEngine {
     /// if any. Routing goes by the chat's tier, which already holds the prompt's label.
     private func route(
         in chat: ChatID, after failures: [Router.Failure], action: Router.Action, approved: ModelID? = nil,
-        macModel: String? = nil
+        macModel: String? = nil, preferredModel: ModelID? = nil
     ) -> Router.Route {
         switch configuration.routing {
         case .pinned(let model):
             return failures.isEmpty ? .call(model) : .stop
         case .byTier(let access):
-            let openRouterModels = hasOpenRouterKey.withLock({ $0 }) ? (configuration.openRouter?.models ?? []) : []
+            let openRouterModels = hasOpenRouterKey.withLock({ $0 }) ? (openRouter?.models ?? []) : []
             return Router.next(
                 Router.Request(
                     tier: tier(of: chat), failures: failures, action: action,
@@ -649,17 +680,22 @@ public actor ChatEngine {
                         privateCloudCompute: access == .entitled,
                         macModel: macModel,
                         openRouterModels: openRouterModels),
-                    approved: approved))
+                    approved: approved,
+                    preferredModel: preferredModel))
         }
     }
 
-    /// Probes the Mac's LM Studio server when a P2 reply has failed on-device and has not tried the Mac yet.
-    private func macModelForRoute(in chat: ChatID, after failures: [Router.Failure]) async -> String? {
-        guard tier(of: chat) == .p2,
-            let lmStudio,
-            failures.contains(where: { $0.model == .appleOnDevice }),
+    /// Probes the Mac's LM Studio server when a P2 reply has failed on-device and has not tried the Mac yet, or when
+    /// the user explicitly selected the Mac model.
+    private func macModelForRoute(
+        in chat: ChatID, after failures: [Router.Failure], preferredModel: ModelID? = nil
+    ) async -> String? {
+        guard let lmStudio,
             !failures.contains(where: { $0.model.provider == ModelID.lmStudioProvider })
         else { return nil }
+        let explicitMac = preferredModel?.provider == ModelID.lmStudioProvider
+        let p2Fallback = tier(of: chat) == .p2 && failures.contains(where: { $0.model == .appleOnDevice })
+        guard explicitMac || p2Fallback else { return nil }
         let status = await checkMacReachability()
         return status == .reachable ? lmStudio.model : nil
     }
@@ -673,21 +709,32 @@ public actor ChatEngine {
     }
 
     private func startReply(
-        in chat: ChatID, prompt: ChatMessage, replacing previous: ChatMessage?, action: Router.Action
+        in chat: ChatID, prompt: ChatMessage, replacing previous: ChatMessage?, action: Router.Action,
+        preferredModel: ModelID? = nil
     ) async throws {
         var stored = try stored(chat)
-        let first = route(in: chat, after: [], action: action)
-        let model: ModelID? = if case .call(let model) = first { model } else { nil }
+        let initialMacModel =
+            preferredModel?.provider == ModelID.lmStudioProvider
+            ? await macModelForRoute(in: chat, after: [], preferredModel: preferredModel)
+            : nil
+        let first = route(
+            in: chat, after: [], action: action, macModel: initialMacModel, preferredModel: preferredModel)
+        let initialModel: ModelID? =
+            switch first {
+            case .call(let model): model
+            case .requestApproval(let candidate): candidate
+            case .stop: nil
+            }
         var message: ChatMessage
         if var previous {
             previous.text = ""
             previous.status = .streaming
-            previous.author = model
+            previous.author = initialModel
             message = previous
             stored.messages[stored.messages.count - 1] = message
         } else {
             message = ChatMessage(
-                chatID: chat, role: .assistant, text: "", author: model, status: .streaming, createdAt: Date())
+                chatID: chat, role: .assistant, text: "", author: initialModel, status: .streaming, createdAt: Date())
             stored.messages.append(message)
         }
         let reply = Reply(messageID: message.id)
@@ -695,13 +742,34 @@ public actor ChatEngine {
         try await save(stored)
         if previous == nil { emit(.messageAdded(message)) } else { emit(.messageUpdated(message)) }
 
-        guard let model else {
+        switch first {
+        case .stop:
             await settle(chat, reply: reply, outcome: .refused(.noModelAvailable))
-            return
+        case .requestApproval(let candidate):
+            let fresh = previous != nil
+            Task {
+                switch await self.askApproval(of: candidate, for: prompt, in: chat, reply: reply) {
+                case .approved:
+                    let call = await self.call(
+                        candidate, with: prompt, in: chat, freshConversation: fresh, for: reply, approved: true)
+                    await self.finish(
+                        chat, reply: reply, prompt: prompt, action: action, preferredModel: preferredModel,
+                        model: candidate, first: call)
+                case .denied:
+                    await self.settle(chat, reply: reply, outcome: .refused(.approvalDenied))
+                case .stopped:
+                    await self.settle(chat, reply: reply, outcome: .failed("Stopped"))
+                }
+            }
+        case .call(let model):
+            // The first call is submitted before this returns; the reply then streams, and settles, in the background.
+            let call = await call(model, with: prompt, in: chat, freshConversation: previous != nil, for: reply)
+            Task {
+                await self.finish(
+                    chat, reply: reply, prompt: prompt, action: action, preferredModel: preferredModel,
+                    model: model, first: call)
+            }
         }
-        // The first call is submitted before this returns; the reply then streams, and settles, in the background.
-        let call = await call(model, with: prompt, in: chat, freshConversation: previous != nil, for: reply)
-        Task { await self.finish(chat, reply: reply, prompt: prompt, action: action, model: model, first: call) }
     }
 
     /// One model call for a reply: submitted, or refused or failed before anything was sent.
@@ -740,8 +808,8 @@ public actor ChatEngine {
     /// After each failed call the router picks the next model (PCC's failures escalate to OpenRouter, a rate-limited
     /// OpenRouter model hands over to the next on the list); a spending-limit refusal ends the reply at once.
     private func finish(
-        _ chat: ChatID, reply: Reply, prompt: ChatMessage, action: Router.Action, model first: ModelID,
-        first call: Call
+        _ chat: ChatID, reply: Reply, prompt: ChatMessage, action: Router.Action,
+        preferredModel: ModelID? = nil, model first: ModelID, first call: Call
     ) async {
         var model = first
         var call = call
@@ -776,15 +844,18 @@ public actor ChatEngine {
                 }
                 failures.append(Router.Failure(model: model, reason: reason))
                 approved = nil
-                let macModel = await macModelForRoute(in: chat, after: failures)
-                var route = route(in: chat, after: failures, action: action, macModel: macModel)
+                let macModel = await macModelForRoute(in: chat, after: failures, preferredModel: preferredModel)
+                var route = route(
+                    in: chat, after: failures, action: action, macModel: macModel, preferredModel: preferredModel)
                 if case .requestApproval(let candidate) = route {
                     switch await askApproval(of: candidate, for: prompt, in: chat, reply: reply) {
                     case .approved:
                         // The approval covers this one call: once made, the model is among the failures or the
                         // reply has settled.
                         approved = candidate
-                        route = self.route(in: chat, after: failures, action: action, approved: candidate)
+                        route = self.route(
+                            in: chat, after: failures, action: action, approved: candidate,
+                            preferredModel: preferredModel)
                     case .denied:
                         outcome = .refused(.approvalDenied)
                         route = .stop

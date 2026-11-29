@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 240" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">
+  <rect width="760" height="240" rx="14" fill="#FAF9F5" stroke="#E6E2D8"/>
+  <!-- Composer card -->
+  <rect x="40" y="34" width="680" height="114" rx="18" fill="#FFFFFF" stroke="#D7D2C6"/>
+  <text x="62" y="72" font-size="15" fill="#676359">Message Zwei…</text>
+  <!-- Bottom bar -->
+  <rect x="60" y="104" width="58" height="28" rx="14" fill="#FBECE6"/>
+  <text x="89" y="122" text-anchor="middle" font-size="12" font-weight="600" fill="#B45309">🔒 P2</text>
+  <rect x="128" y="104" width="176" height="28" rx="14" fill="#FAF9F5" stroke="#D7D2C6"/>
+  <text x="142" y="122" font-size="12" font-weight="500" fill="#1E1D1A">Auto · Mac (qwen2.5)</text>
+  <text x="288" y="122" font-size="11" fill="#676359">↕</text>
+  <rect x="670" y="102" width="32" height="32" rx="10" fill="#D97757"/>
+  <text x="686" y="123" text-anchor="middle" font-size="16" font-weight="700" fill="#FFFFFF">↑</text>
+  <!-- Popover choices hint -->
+  <rect x="128" y="158" width="460" height="54" rx="12" fill="#FFFFFF" stroke="#E6E2D8"/>
+  <text x="146" y="182" font-size="12" font-weight="600" fill="#D97757">✓ Auto (by privacy tier)</text>
+  <text x="310" y="182" font-size="12" fill="#1E1D1A">qwen2.5-14b · Mac</text>
+  <text x="454" y="182" font-size="12" fill="#1E1D1A">Claude Sonnet 4.5</text>
+  <text x="146" y="200" font-size="11" fill="#676359">P2 chats always require explicit approval before any OpenRouter call.</text>
+</svg>

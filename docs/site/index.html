@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zwei Documentation</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <nav class="nav">
+    <div class="nav-inner">
+      <a class="brand" href="./">Zwei</a>
+      <div class="nav-links">
+        <a class="active" href="./">Overview</a>
+        <a href="./models/">Models</a>
+        <a href="./connections/">Connected apps</a>
+      </div>
+    </div>
+  </nav>
+
+  <main>
+    <h1>Zwei Setup &amp; Guide</h1>
+    <p class="lead">
+      Privacy-tiered AI chat for Mac and iPhone. Sensitive messages stay on your devices and your own Mac;
+      non-sensitive chats use zero-retention cloud models.
+    </p>
+
+    <div class="cards">
+      <a class="card" href="./models/">
+        <h3>Configure Models →</h3>
+        <p>Connect LM Studio on your Mac (locally or over Tailscale), add OpenRouter models with zero data retention, and use the composer model picker.</p>
+      </a>
+      <a class="card" href="./connections/">
+        <h3>Connected Apps →</h3>
+        <p>Set up read-only Gmail and X OAuth 2.0 credentials so Zwei can search email and posts while keeping tokens in iCloud Keychain.</p>
+      </a>
+    </div>
+
+    <h2>How privacy tiers route your messages</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Tier</th>
+          <th>When it applies</th>
+          <th>Default routing</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>P0 / P1</strong></td>
+          <td>General or non-sensitive prompts</td>
+          <td>Apple Private Cloud Compute (when entitled) → your ordered OpenRouter models (zero data retention required).</td>
+        </tr>
+        <tr>
+          <td><strong>P2</strong></td>
+          <td>Sensitive messages, emails, IBANs, phone numbers, keys, or any chat that reads Gmail</td>
+          <td>Apple On-Device → your Mac via LM Studio → Private Cloud Compute → OpenRouter <em>only</em> after you approve that exact call.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout p2">
+      <strong>Taint is one-way:</strong> once a chat contains a P2 message or reads Gmail, the entire chat stays P2 so sensitive context is never silently sent to a cloud model. Start a new chat for unrestricted cloud models.
+    </div>
+
+    <h2>Audit log</h2>
+    <p>
+      Every model call (classification, chat, and email summary) is recorded in <strong>Settings → Privacy &amp; audit → Audit log</strong> with its privacy tier, provider, zero-retention flag, and token counts — never message content. Signed builds sync the log across your devices via iCloud.
+    </p>
+  </main>
+
+  <footer>
+    <span>Zwei · macOS &amp; iOS</span>
+    <a href="https://github.com/tejas-kale/Zwei">github.com/tejas-kale/Zwei</a>
+  </footer>
+</body>
+</html>

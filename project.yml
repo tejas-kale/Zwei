@@ -22,6 +22,16 @@ targets:
     type: application
     supportedDestinations: [iOS, macOS]
     sources: [App]
+    info:
+      path: App/Info.plist
+      properties:
+        NSLocalNetworkUsageDescription: Zwei connects to LM Studio on your Mac over your local network or Tailscale to run private models.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
     dependencies:
       - package: ZweiCore
         product: ZweiCore

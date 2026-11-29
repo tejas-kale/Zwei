@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Connected Apps — Zwei Docs</title>
+  <link rel="stylesheet" href="../style.css" />
+</head>
+<body>
+  <nav class="nav">
+    <div class="nav-inner">
+      <a class="brand" href="../">Zwei</a>
+      <div class="nav-links">
+        <a href="../">Overview</a>
+        <a href="../models/">Models</a>
+        <a class="active" href="./">Connected apps</a>
+      </div>
+    </div>
+  </nav>
+
+  <main>
+    <h1>Connected Apps (Gmail &amp; X)</h1>
+    <p class="lead">
+      Connect read-only Gmail and X accounts using your own OAuth 2.0 native-app Client IDs. Tokens stay in Apple Keychain and sync across your devices via iCloud Keychain.
+    </p>
+
+    <figure>
+      <img src="../assets/settings-connections.svg" alt="Zwei Settings showing Gmail and X read-only connection controls" />
+      <figcaption>Settings → Connected apps: both integrations are strictly read-only and use OAuth 2.0 with PKCE.</figcaption>
+    </figure>
+
+    <h2>Gmail (Read-only)</h2>
+    <p>
+      Zwei requests only the <code>gmail.readonly</code> scope. It can search messages and summarise threads, and can never send, delete, or modify email.
+    </p>
+
+    <ol>
+      <li>Open <a href="https://console.cloud.google.com/apis/credentials">Google Cloud Console → Credentials</a> and select or create a project.</li>
+      <li>Enable the <strong>Gmail API</strong> under <em>APIs &amp; Services → Library</em>.</li>
+      <li>Configure the OAuth consent screen (External, Testing mode) and add your Google account as a test user.</li>
+      <li>Create an <strong>OAuth 2.0 Client ID</strong> of type <strong>iOS</strong> using bundle ID <code>com.tejaskale.zwei</code>.</li>
+      <li>Copy the Client ID into <strong>Settings → Connected apps → Gmail</strong> in Zwei and tap <strong>Connect Gmail</strong>.</li>
+    </ol>
+
+    <div class="callout p2">
+      <strong>Privacy behaviour:</strong> reading any Gmail message automatically raises the chat’s tier to <strong>P2</strong>, keeping your email content on-device or on your Mac unless you explicitly approve an OpenRouter call.
+    </div>
+
+    <h2>X (Read-only)</h2>
+    <p>
+      Zwei requests read-only scopes for recent search, user posts, bookmarks, and lists. It cannot post, reply, retweet, or like.
+    </p>
+
+    <ol>
+      <li>Open the <a href="https://developer.x.com/en/portal/dashboard">X Developer Portal</a> and create or select an App.</li>
+      <li>Under <strong>User authentication settings</strong>, enable <strong>OAuth 2.0</strong> with App type <strong>Native App</strong> (public client, PKCE).</li>
+      <li>Set the Callback URI / Redirect URL to <code>zwei://oauth/x</code>.</li>
+      <li>Copy the <strong>OAuth 2.0 Client ID</strong> into <strong>Settings → Connected apps → X</strong> in Zwei and tap <strong>Connect X</strong>.</li>
+      <li>Optionally adjust <strong>Posts per request</strong> (default cap in Settings) to limit how many posts each search reads.</li>
+    </ol>
+
+    <h2>Disconnecting</h2>
+    <p>
+      Tap <strong>Disconnect Gmail</strong> or <strong>Disconnect X</strong> in Settings at any time to revoke and remove the tokens from Keychain.
+    </p>
+  </main>
+
+  <footer>
+    <span><a href="../models/">← Configure Models</a></span>
+    <span><a href="../">Overview</a></span>
+  </footer>
+</body>
+</html>

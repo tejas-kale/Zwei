@@ -1,0 +1,1267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zwei UI Rework — Current vs Proposed Mockups</title>
+  <style>
+    :root {
+      --page-bg: #f6f4ef;
+      --page-ink: #1f1e1b;
+      --page-muted: #6b6860;
+      --page-border: #e5e1d8;
+
+      /* Current macOS default SwiftUI look */
+      --cur-bg: #ffffff;
+      --cur-sidebar: #f2f2f7;
+      --cur-bar: #f5f5f7;
+      --cur-border: #d1d1d6;
+      --cur-ink: #1c1c1e;
+      --cur-muted: #636366;
+      --cur-accent: #007aff;
+      --cur-user-bubble: rgba(0, 122, 255, 0.16);
+      --cur-asst-bubble: rgba(142, 142, 147, 0.14);
+
+      /* Proposed Claude-inspired warm neutral palette */
+      --prop-bg: #faf9f5;
+      --prop-sidebar: #f3f1ea;
+      --prop-surface: #ffffff;
+      --prop-surface-soft: #f0ede4;
+      --prop-border: #e6e2d8;
+      --prop-border-strong: #d7d2c6;
+      --prop-ink: #1e1d1a;
+      --prop-muted: #6e6a60;
+      --prop-accent: #d97757;
+      --prop-accent-hover: #c66444;
+      --prop-accent-soft: rgba(217, 119, 87, 0.12);
+      --prop-p2: #b45309;
+      --prop-p2-soft: rgba(180, 83, 9, 0.11);
+      --prop-green: #2e7d52;
+      --prop-green-soft: rgba(46, 125, 82, 0.12);
+
+      --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      --font-serif: "New York", "Iowan Old Style", Georgia, serif;
+      --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+      --shadow-win: 0 18px 48px rgba(25, 22, 16, 0.10), 0 2px 8px rgba(25, 22, 16, 0.05);
+      --shadow-composer: 0 6px 24px rgba(30, 29, 26, 0.06), 0 1px 3px rgba(30, 29, 26, 0.04);
+    }
+
+    body.dark {
+      --page-bg: #141311;
+      --page-ink: #ece9e1;
+      --page-muted: #9a958b;
+      --page-border: #2c2a25;
+
+      --cur-bg: #1e1e1e;
+      --cur-sidebar: #252527;
+      --cur-bar: #2c2c2e;
+      --cur-border: #3a3a3c;
+      --cur-ink: #f2f2f7;
+      --cur-muted: #98989d;
+      --cur-user-bubble: rgba(10, 132, 255, 0.25);
+      --cur-asst-bubble: rgba(142, 142, 147, 0.20);
+
+      --prop-bg: #1b1a17;
+      --prop-sidebar: #161512;
+      --prop-surface: #24231f;
+      --prop-surface-soft: #2b2924;
+      --prop-border: #33302a;
+      --prop-border-strong: #433f37;
+      --prop-ink: #efede6;
+      --prop-muted: #9c978c;
+      --prop-accent: #e08261;
+      --prop-accent-hover: #eb9070;
+      --prop-accent-soft: rgba(224, 130, 97, 0.16);
+      --prop-p2: #f59e0b;
+      --prop-p2-soft: rgba(245, 158, 11, 0.15);
+      --prop-green: #4ade80;
+      --prop-green-soft: rgba(74, 222, 128, 0.14);
+
+      --shadow-win: 0 22px 54px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.3);
+      --shadow-composer: 0 8px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font-ui);
+      background: var(--page-bg);
+      color: var(--page-ink);
+      line-height: 1.45;
+      padding: 28px 28px 64px;
+      transition: background 0.2s, color 0.2s;
+    }
+
+    /* Top controls bar (minimal, mockup-only chrome) */
+    .topbar {
+      max-width: 1520px;
+      margin: 0 auto 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--page-border);
+    }
+    .topbar h1 {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .topbar .sub {
+      font-size: 13px;
+      color: var(--page-muted);
+      margin-left: 10px;
+      font-weight: 400;
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .seg {
+      display: inline-flex;
+      background: var(--page-border);
+      padding: 3px;
+      border-radius: 10px;
+      gap: 2px;
+    }
+    .seg button, .toggle-btn {
+      border: none;
+      background: transparent;
+      color: var(--page-muted);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .seg button.active {
+      background: var(--prop-surface);
+      color: var(--page-ink);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    }
+    .toggle-btn {
+      border: 1px solid var(--page-border);
+      background: var(--prop-surface);
+      color: var(--page-ink);
+    }
+
+    /* Comparison grid */
+    .stage {
+      max-width: 1520px;
+      margin: 0 auto;
+    }
+    .view-panel { display: none; }
+    .view-panel.active { display: block; }
+
+    .compare {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 1120px) {
+      .compare { grid-template-columns: 1fr; }
+    }
+
+    .col-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      padding: 0 4px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+    .badge.current {
+      background: var(--page-border);
+      color: var(--page-muted);
+    }
+    .badge.proposed {
+      background: var(--prop-accent-soft);
+      color: var(--prop-accent);
+    }
+    .col-note {
+      font-size: 12px;
+      color: var(--page-muted);
+    }
+
+    /* macOS Window Frame */
+    .mac-win {
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--cur-border);
+      box-shadow: var(--shadow-win);
+      display: flex;
+      flex-direction: column;
+      height: 670px;
+      background: var(--cur-bg);
+    }
+    .mac-win.proposed-win {
+      border-color: var(--prop-border);
+      background: var(--prop-bg);
+    }
+    .titlebar {
+      height: 38px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--cur-border);
+      background: var(--cur-bar);
+      flex-shrink: 0;
+    }
+    .proposed-win .titlebar {
+      background: var(--prop-sidebar);
+      border-bottom-color: var(--prop-border);
+    }
+    .traffic {
+      display: flex;
+      gap: 7px;
+      align-items: center;
+    }
+    .traffic span {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .traffic .r { background: #ff5f56; }
+    .traffic .y { background: #ffbd2e; }
+    .traffic .g { background: #27c93f; }
+    .titlebar-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--cur-ink);
+    }
+    .proposed-win .titlebar-title { color: var(--prop-ink); font-weight: 500; }
+    .titlebar-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      font-size: 12px;
+      color: var(--cur-muted);
+    }
+    .proposed-win .titlebar-actions { color: var(--prop-muted); }
+
+    .split {
+      display: grid;
+      grid-template-columns: 210px 1fr;
+      flex: 1;
+      min-height: 0;
+    }
+
+    /* CURRENT CHAT */
+    .cur-sidebar {
+      background: var(--cur-sidebar);
+      border-right: 1px solid var(--cur-border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .cur-sidebar-list {
+      flex: 1;
+      padding: 8px;
+      overflow: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .cur-chat-item {
+      padding: 7px 9px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      color: var(--cur-ink);
+    }
+    .cur-chat-item.selected {
+      background: rgba(0, 122, 255, 0.16);
+      color: var(--cur-accent);
+    }
+    .cur-chat-item .meta {
+      font-size: 10.5px;
+      color: var(--cur-muted);
+      margin-top: 2px;
+    }
+    .cur-sidebar-foot {
+      padding: 8px 10px;
+      border-top: 1px solid var(--cur-border);
+      background: var(--cur-bar);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--cur-muted);
+    }
+    .dot {
+      width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px;
+    }
+    .dot.orange { background: #f59e0b; }
+    .dot.green { background: #22c55e; }
+    .dot.gray { background: #9ca3af; }
+
+    .cur-detail {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--cur-bg);
+    }
+    .cur-banner {
+      font-size: 11px;
+      color: var(--cur-muted);
+      background: var(--cur-bar);
+      border-bottom: 1px solid var(--cur-border);
+      padding: 6px 12px;
+      line-height: 1.35;
+    }
+    .cur-banner.p2 {
+      background: rgba(245, 158, 11, 0.18);
+      color: var(--cur-ink);
+    }
+    .cur-messages {
+      flex: 1;
+      overflow: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .cur-msg-row { display: flex; flex-direction: column; }
+    .cur-msg-row.user { align-items: flex-end; }
+    .cur-msg-row.asst { align-items: flex-start; }
+    .cur-bubble {
+      max-width: 82%;
+      padding: 9px 11px;
+      border-radius: 12px;
+      font-size: 13px;
+      color: var(--cur-ink);
+    }
+    .cur-msg-row.user .cur-bubble { background: var(--cur-user-bubble); }
+    .cur-msg-row.asst .cur-bubble { background: var(--cur-asst-bubble); }
+    .cur-author { font-size: 10.5px; color: var(--cur-muted); margin-bottom: 3px; }
+    .cur-label { font-size: 10px; color: var(--cur-muted); margin-top: 2px; }
+    .cur-composer {
+      border-top: 1px solid var(--cur-border);
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .cur-chip {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.25);
+      color: var(--cur-ink);
+    }
+    .cur-input {
+      flex: 1;
+      border: 1px solid var(--cur-border);
+      border-radius: 6px;
+      padding: 6px 9px;
+      font-size: 13px;
+      color: var(--cur-muted);
+      background: var(--cur-bg);
+    }
+    .cur-send {
+      width: 26px; height: 26px; border-radius: 50%;
+      background: var(--cur-accent); color: #fff;
+      display: grid; place-items: center; font-size: 13px; font-weight: 700;
+    }
+
+    /* PROPOSED CHAT (Claude-inspired) */
+    .prop-sidebar {
+      background: var(--prop-sidebar);
+      border-right: 1px solid var(--prop-border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .prop-new-btn {
+      margin: 10px 10px 6px;
+      padding: 8px 11px;
+      border-radius: 9px;
+      border: 1px solid var(--prop-border-strong);
+      background: var(--prop-surface);
+      color: var(--prop-ink);
+      font-size: 12.5px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .prop-new-btn .plus {
+      width: 18px; height: 18px; border-radius: 6px;
+      background: var(--prop-accent);
+      color: #fff;
+      display: grid; place-items: center;
+      font-size: 13px; font-weight: 600;
+    }
+    .prop-section-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--prop-muted);
+      padding: 10px 14px 4px;
+      letter-spacing: 0.03em;
+    }
+    .prop-sidebar-list {
+      flex: 1;
+      padding: 2px 8px;
+      overflow: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .prop-chat-item {
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      color: var(--prop-ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .prop-chat-item:hover { background: var(--prop-surface-soft); }
+    .prop-chat-item.selected {
+      background: var(--prop-surface-soft);
+      font-weight: 500;
+    }
+    .prop-chat-item .t {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .prop-lock {
+      font-size: 10px;
+      color: var(--prop-p2);
+      background: var(--prop-p2-soft);
+      padding: 1px 5px;
+      border-radius: 5px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    .prop-sidebar-foot {
+      padding: 10px;
+      border-top: 1px solid var(--prop-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .setup-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 5px 9px;
+      border-radius: 8px;
+      background: var(--prop-surface);
+      border: 1px solid var(--prop-border);
+      color: var(--prop-ink);
+      cursor: pointer;
+    }
+    .setup-pill .count {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background: var(--prop-p2-soft);
+      color: var(--prop-p2);
+    }
+
+    .prop-detail {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--prop-bg);
+    }
+    .prop-chat-header {
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid transparent;
+    }
+    .prop-chat-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--prop-ink);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tier-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--prop-p2-soft);
+      color: var(--prop-p2);
+    }
+    .mac-pill {
+      font-size: 11px;
+      color: var(--prop-green);
+      background: var(--prop-green-soft);
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-weight: 500;
+    }
+
+    .prop-messages {
+      flex: 1;
+      overflow: auto;
+      padding: 18px 24px 12px;
+    }
+    .prop-col {
+      max-width: 520px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .prop-user-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+    }
+    .prop-user-bubble {
+      background: var(--prop-surface-soft);
+      color: var(--prop-ink);
+      padding: 10px 14px;
+      border-radius: 16px 16px 4px 16px;
+      font-size: 13.5px;
+      max-width: 85%;
+    }
+    .prop-asst-block {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .prop-asst-text {
+      font-family: var(--font-serif);
+      font-size: 14.5px;
+      line-height: 1.6;
+      color: var(--prop-ink);
+    }
+    .prop-asst-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 11.5px;
+      color: var(--prop-muted);
+    }
+    .prop-asst-meta .action {
+      color: var(--prop-accent);
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    /* Floating Claude-style Composer */
+    .prop-composer-wrap {
+      padding: 8px 24px 18px;
+    }
+    .prop-composer {
+      max-width: 520px;
+      margin: 0 auto;
+      background: var(--prop-surface);
+      border: 1px solid var(--prop-border-strong);
+      border-radius: 18px;
+      padding: 12px 14px 10px;
+      box-shadow: var(--shadow-composer);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .prop-composer-text {
+      font-size: 13.5px;
+      color: var(--prop-muted);
+      min-height: 22px;
+    }
+    .prop-composer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .prop-composer-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      border: 1px solid var(--prop-border);
+      background: var(--prop-bg);
+      color: var(--prop-ink);
+      cursor: pointer;
+    }
+    .pill-btn.p2 {
+      border-color: transparent;
+      background: var(--prop-p2-soft);
+      color: var(--prop-p2);
+      font-weight: 600;
+    }
+    .prop-send {
+      width: 30px; height: 30px;
+      border-radius: 10px;
+      background: var(--prop-accent);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 14px;
+      font-weight: 700;
+      border: none;
+      cursor: pointer;
+    }
+
+    /* Model picker popover preview */
+    .picker-popover {
+      margin: 8px auto 0;
+      max-width: 520px;
+      background: var(--prop-surface);
+      border: 1px solid var(--prop-border-strong);
+      border-radius: 14px;
+      padding: 8px;
+      box-shadow: var(--shadow-composer);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .picker-opt {
+      padding: 7px 9px;
+      border-radius: 9px;
+      font-size: 11.5px;
+      border: 1px solid transparent;
+      cursor: pointer;
+    }
+    .picker-opt.selected {
+      background: var(--prop-accent-soft);
+      border-color: var(--prop-accent);
+    }
+    .picker-opt .name { font-weight: 600; color: var(--prop-ink); }
+    .picker-opt .desc { font-size: 10.5px; color: var(--prop-muted); margin-top: 1px; }
+
+    /* SETTINGS MOCKUPS */
+    .settings-scroll {
+      flex: 1;
+      overflow: auto;
+      padding: 18px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .cur-section-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      color: var(--cur-muted);
+      margin-bottom: 5px;
+      padding-left: 6px;
+    }
+    .cur-group {
+      background: var(--cur-sidebar);
+      border: 1px solid var(--cur-border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .cur-row {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--cur-border);
+      font-size: 12.5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .cur-row:last-child { border-bottom: none; }
+    .cur-footer {
+      font-size: 11px;
+      color: var(--cur-muted);
+      padding: 5px 8px 0;
+      line-height: 1.35;
+    }
+    .cur-textarea {
+      width: 100%;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 8px;
+      border-radius: 6px;
+      border: 1px solid var(--cur-border);
+      background: var(--cur-bg);
+      color: var(--cur-ink);
+      line-height: 1.5;
+    }
+
+    .prop-settings-col {
+      max-width: 540px;
+      width: 100%;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .prop-card {
+      background: var(--prop-surface);
+      border: 1px solid var(--prop-border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .prop-card-head {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--prop-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .prop-card-head h3 {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--prop-ink);
+    }
+    .prop-card-body {
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .prop-field {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .prop-input {
+      flex: 1;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--prop-border-strong);
+      background: var(--prop-bg);
+      color: var(--prop-ink);
+      font-size: 12.5px;
+      font-family: var(--font-mono);
+    }
+    .prop-btn {
+      padding: 7px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--prop-border-strong);
+      background: var(--prop-surface);
+      color: var(--prop-ink);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .prop-btn.primary {
+      background: var(--prop-accent);
+      border-color: var(--prop-accent);
+      color: #fff;
+    }
+    .model-list {
+      border: 1px solid var(--prop-border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .model-row {
+      padding: 8px 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      border-bottom: 1px solid var(--prop-border);
+      background: var(--prop-bg);
+    }
+    .model-row:last-child { border-bottom: none; }
+    .model-row.active { background: var(--prop-accent-soft); }
+    .model-id { font-family: var(--font-mono); font-size: 11.5px; color: var(--prop-ink); }
+    .model-tag {
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--prop-surface);
+      border: 1px solid var(--prop-border);
+      color: var(--prop-muted);
+    }
+    .model-row.active .model-tag {
+      background: var(--prop-accent);
+      border-color: var(--prop-accent);
+      color: #fff;
+    }
+    .docs-link {
+      font-size: 12px;
+      color: var(--prop-accent);
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    /* iOS Phone Frame */
+    .phone-wrap {
+      display: flex;
+      justify-content: center;
+      padding: 6px 0;
+    }
+    .phone {
+      width: 340px;
+      height: 670px;
+      border-radius: 38px;
+      border: 6px solid #2b2a27;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: var(--shadow-win);
+      background: var(--cur-bg);
+    }
+    .phone.proposed-phone {
+      background: var(--prop-bg);
+    }
+    .notch {
+      height: 26px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .notch::after {
+      content: "";
+      width: 84px;
+      height: 18px;
+      border-radius: 999px;
+      background: #141414;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Zwei UI Rework <span class="sub">Current vs Proposed (Claude-inspired)</span></h1>
+    </div>
+    <div class="controls">
+      <div class="seg" role="tablist">
+        <button class="active" data-tab="chat-mac">Chat · macOS</button>
+        <button data-tab="settings-mac">Settings · macOS</button>
+        <button data-tab="chat-ios">Chat · iOS</button>
+      </div>
+      <button class="toggle-btn" id="themeBtn">Dark mode</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <!-- TAB 1: CHAT macOS -->
+    <section class="view-panel active" id="tab-chat-mac">
+      <div class="compare">
+        <!-- CURRENT -->
+        <div>
+          <div class="col-head">
+            <span class="badge current">Current</span>
+            <span class="col-note">Stacked setup banners, full-width bubbles, no model picker</span>
+          </div>
+          <div class="mac-win">
+            <div class="titlebar">
+              <div class="traffic"><span class="r"></span><span class="y"></span><span class="g"></span></div>
+              <div class="titlebar-title">Tax receipt questions</div>
+              <div class="titlebar-actions">✎ &nbsp; ⚙ &nbsp; ⓘ</div>
+            </div>
+            <div class="split">
+              <aside class="cur-sidebar">
+                <div class="cur-sidebar-list">
+                  <div class="cur-chat-item selected">
+                    <div>🔒 Tax receipt questions</div>
+                    <div class="meta">2 min ago</div>
+                  </div>
+                  <div class="cur-chat-item">
+                    <div>Swift concurrency notes</div>
+                    <div class="meta">Yesterday</div>
+                  </div>
+                  <div class="cur-chat-item">
+                    <div>Weekend train to Munich</div>
+                    <div class="meta">3 days ago</div>
+                  </div>
+                </div>
+                <div class="cur-sidebar-foot">
+                  <span><span class="dot orange"></span>Mac offline</span>
+                  <span>↻</span>
+                </div>
+              </aside>
+              <div class="cur-detail">
+                <div class="cur-banner p2">🔒 Sensitive chat (P2): answered on-device, by your Mac when reachable, or by Private Cloud Compute. It stays P2; start a new chat for stronger models.</div>
+                <div class="cur-banner">No Private Cloud Compute entitlement: P0 and P1 chats go straight to OpenRouter, with zero data retention. P2 chats stay on-device (or on your Mac when reachable), and reach OpenRouter only when you approve each call.</div>
+                <div class="cur-banner">No Mac model configured: P2 chats that exceed on-device limits skip the Mac and go to Private Cloud Compute, or to OpenRouter only when you approve each call.</div>
+                <div class="cur-banner">Gmail not connected: Gmail search and email summary tools are unavailable until you connect Gmail in Settings. Normal chat routing is unaffected.</div>
+                <div class="cur-banner">X not connected: X search, user posts, bookmarks and lists are unavailable until you connect X in Settings. Normal chat routing is unaffected.</div>
+                <div class="cur-messages">
+                  <div class="cur-msg-row user">
+                    <div class="cur-bubble">Can I deduct my home office desk under German tax rules?</div>
+                    <div class="cur-label">P2</div>
+                  </div>
+                  <div class="cur-msg-row asst">
+                    <div class="cur-author">Apple On-Device</div>
+                    <div class="cur-bubble">Yes, work equipment (Arbeitsmittel) under €800 net can be deducted immediately in the year of purchase.</div>
+                  </div>
+                </div>
+                <div class="cur-composer">
+                  <span class="cur-chip">P2</span>
+                  <div class="cur-input">Message</div>
+                  <div class="cur-send">↑</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PROPOSED -->
+        <div>
+          <div class="col-head">
+            <span class="badge proposed">Proposed</span>
+            <span class="col-note">Warm neutral canvas, centred prose, floating composer + model picker, single Setup pill</span>
+          </div>
+          <div class="mac-win proposed-win">
+            <div class="titlebar">
+              <div class="traffic"><span class="r"></span><span class="y"></span><span class="g"></span></div>
+              <div class="titlebar-title">Zwei</div>
+              <div class="titlebar-actions">⚙</div>
+            </div>
+            <div class="split">
+              <aside class="prop-sidebar">
+                <div class="prop-new-btn"><span class="plus">+</span> New chat</div>
+                <div class="prop-section-label">Recent</div>
+                <div class="prop-sidebar-list">
+                  <div class="prop-chat-item selected">
+                    <span class="t">Tax receipt questions</span>
+                    <span class="prop-lock">P2</span>
+                  </div>
+                  <div class="prop-chat-item">
+                    <span class="t">Swift concurrency notes</span>
+                  </div>
+                  <div class="prop-chat-item">
+                    <span class="t">Weekend train to Munich</span>
+                  </div>
+                </div>
+                <div class="prop-sidebar-foot">
+                  <div class="setup-pill">
+                    <span class="dot orange" style="margin:0"></span>
+                    <span>Setup</span>
+                    <span class="count">2</span>
+                  </div>
+                  <span style="font-size:11px;color:var(--prop-green);font-weight:500;">● Mac</span>
+                </div>
+              </aside>
+              <div class="prop-detail">
+                <div class="prop-chat-header">
+                  <div class="prop-chat-title">
+                    Tax receipt questions
+                    <span class="tier-badge">🔒 Private · P2</span>
+                  </div>
+                  <span class="mac-pill">● Mac ready</span>
+                </div>
+                <div class="prop-messages">
+                  <div class="prop-col">
+                    <div class="prop-user-wrap">
+                      <div class="prop-user-bubble">Can I deduct my home office desk under German tax rules?</div>
+                    </div>
+                    <div class="prop-asst-block">
+                      <div class="prop-asst-text">
+                        Yes. A desk used for work counts as <em>Arbeitsmittel</em>. If the net price is €800 or less (€952 including 19% VAT), you can deduct the full amount in the year of purchase as a low-value asset (GWG). Above that threshold, it is depreciated over 13 years.
+                      </div>
+                      <div class="prop-asst-meta">
+                        <span>qwen2.5-14b-instruct · Mac</span>
+                        <span>·</span>
+                        <span class="action">Retry</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="prop-composer-wrap">
+                  <div class="prop-composer">
+                    <div class="prop-composer-text">Reply privately…</div>
+                    <div class="prop-composer-bar">
+                      <div class="prop-composer-left">
+                        <span class="pill-btn p2">🔒 P2</span>
+                        <span class="pill-btn">Auto · Mac (qwen2.5-14b) ▾</span>
+                      </div>
+                      <button class="prop-send">↑</button>
+                    </div>
+                  </div>
+                  <div class="picker-popover">
+                    <div class="picker-opt selected">
+                      <div class="name">Auto (by tier)</div>
+                      <div class="desc">Private routing</div>
+                    </div>
+                    <div class="picker-opt">
+                      <div class="name">qwen2.5-14b</div>
+                      <div class="desc">Mac · LM Studio</div>
+                    </div>
+                    <div class="picker-opt">
+                      <div class="name">Claude Sonnet 4.5</div>
+                      <div class="desc">OpenRouter · ZDR</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SETTINGS macOS -->
+    <section class="view-panel" id="tab-settings-mac">
+      <div class="compare">
+        <!-- CURRENT SETTINGS -->
+        <div>
+          <div class="col-head">
+            <span class="badge current">Current</span>
+            <span class="col-note">Free-text model fields, "applies after relaunch", long doc footers</span>
+          </div>
+          <div class="mac-win">
+            <div class="titlebar">
+              <div class="traffic"><span class="r"></span><span class="y"></span><span class="g"></span></div>
+              <div class="titlebar-title">Settings</div>
+              <div class="titlebar-actions">Done</div>
+            </div>
+            <div class="settings-scroll">
+              <div>
+                <div class="cur-section-title">Setup status</div>
+                <div class="cur-group">
+                  <div class="cur-row"><div><strong>No Mac model configured</strong><div style="font-size:11px;color:var(--cur-muted)">P2 chats that exceed on-device limits skip the Mac and go to Private Cloud Compute…</div></div></div>
+                  <div class="cur-row"><div><strong>Gmail not connected</strong><div style="font-size:11px;color:var(--cur-muted)">Gmail search and email summary tools are unavailable until you connect Gmail…</div></div></div>
+                </div>
+                <div class="cur-footer">Zwei continues to work predictably with what is configured.</div>
+              </div>
+
+              <div>
+                <div class="cur-section-title">Models · Mac (LM Studio)</div>
+                <div class="cur-group">
+                  <div class="cur-row"><span><span class="dot gray"></span>No Mac model</span><span style="color:var(--cur-muted)">Check now</span></div>
+                  <div class="cur-row"><span style="font-family:var(--font-mono);font-size:12px;">http://127.0.0.1:1234</span></div>
+                  <div class="cur-row"><span style="color:var(--cur-muted)">Model name (e.g. qwen2.5-14b-instruct)</span></div>
+                  <div class="cur-row"><span style="color:var(--cur-accent)">Save Mac model</span></div>
+                </div>
+                <div class="cur-footer">Used for sensitive (P2) chats after on-device, before Private Cloud Compute. Connects locally to LM Studio (http://127.0.0.1:1234) by default.</div>
+              </div>
+
+              <div>
+                <div class="cur-section-title">OpenRouter models</div>
+                <div class="cur-group">
+                  <div class="cur-row">
+                    <div class="cur-textarea">anthropic/claude-sonnet-4.5<br>openai/gpt-4.1<br>google/gemini-2.5-pro</div>
+                  </div>
+                </div>
+                <div class="cur-footer">One per line, most preferred first. A rate-limited model falls back to the next. Applies after relaunch.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PROPOSED SETTINGS -->
+        <div>
+          <div class="col-head">
+            <span class="badge proposed">Proposed</span>
+            <span class="col-note">Live fetched model lists, instant apply, concise cards + Docs link</span>
+          </div>
+          <div class="mac-win proposed-win">
+            <div class="titlebar">
+              <div class="traffic"><span class="r"></span><span class="y"></span><span class="g"></span></div>
+              <div class="titlebar-title">Settings</div>
+              <div class="titlebar-actions"><a class="docs-link" href="#">Docs ↗</a> &nbsp; Done</div>
+            </div>
+            <div class="settings-scroll">
+              <div class="prop-settings-col">
+                <div class="prop-card">
+                  <div class="prop-card-head">
+                    <h3>Mac · LM Studio</h3>
+                    <span class="mac-pill">● Reachable</span>
+                  </div>
+                  <div class="prop-card-body">
+                    <div class="prop-field">
+                      <div class="prop-input">http://127.0.0.1:1234</div>
+                      <button class="prop-btn">Fetch models</button>
+                    </div>
+                    <div class="model-list">
+                      <div class="model-row active">
+                        <span class="model-id">qwen2.5-14b-instruct</span>
+                        <span class="model-tag">Active</span>
+                      </div>
+                      <div class="model-row">
+                        <span class="model-id">llama-3.3-70b-instruct</span>
+                        <span class="model-tag">Select</span>
+                      </div>
+                      <div class="model-row">
+                        <span class="model-id">mistral-small-24b</span>
+                        <span class="model-tag">Select</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="prop-card">
+                  <div class="prop-card-head">
+                    <h3>OpenRouter</h3>
+                    <span style="font-size:11.5px;color:var(--prop-green);font-weight:500;">Key saved</span>
+                  </div>
+                  <div class="prop-card-body">
+                    <div class="prop-field">
+                      <div class="prop-input" style="font-family:var(--font-ui);color:var(--prop-muted);">Filter OpenRouter models…</div>
+                      <button class="prop-btn">Refresh</button>
+                    </div>
+                    <div class="model-list">
+                      <div class="model-row active">
+                        <span class="model-id">anthropic/claude-sonnet-4.5</span>
+                        <span class="model-tag">#1</span>
+                      </div>
+                      <div class="model-row active">
+                        <span class="model-id">openai/gpt-4.1</span>
+                        <span class="model-tag">#2</span>
+                      </div>
+                      <div class="model-row">
+                        <span class="model-id">google/gemini-2.5-pro</span>
+                        <span class="model-tag">+ Add</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="prop-card">
+                  <div class="prop-card-head">
+                    <h3>Connected apps</h3>
+                    <a class="docs-link" href="#">Setup guide ↗</a>
+                  </div>
+                  <div class="prop-card-body" style="gap:8px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;">
+                      <span>Gmail <span style="color:var(--prop-muted);font-size:11.5px;">· Read-only</span></span>
+                      <button class="prop-btn">Connect</button>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;">
+                      <span>X <span style="color:var(--prop-muted);font-size:11.5px;">· Read-only</span></span>
+                      <button class="prop-btn">Connect</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CHAT iOS -->
+    <section class="view-panel" id="tab-chat-ios">
+      <div class="compare">
+        <div>
+          <div class="col-head">
+            <span class="badge current">Current · iOS</span>
+            <span class="col-note">Setup banners consume 60%+ of the phone screen</span>
+          </div>
+          <div class="phone-wrap">
+            <div class="phone">
+              <div class="notch"></div>
+              <div style="padding:8px 14px;border-bottom:1px solid var(--cur-border);font-weight:600;font-size:14px;display:flex;justify-content:space-between;">
+                <span>‹ Chats</span><span>Tax receipt</span><span style="opacity:0">‹</span>
+              </div>
+              <div class="cur-banner p2">🔒 Sensitive chat (P2): answered on-device, by your Mac when reachable, or by PCC.</div>
+              <div class="cur-banner">No Private Cloud Compute entitlement: P0 and P1 chats go straight to OpenRouter…</div>
+              <div class="cur-banner">No Mac model configured: P2 chats that exceed on-device limits skip the Mac…</div>
+              <div class="cur-banner">Gmail not connected: Gmail search and email summary tools are unavailable…</div>
+              <div class="cur-messages">
+                <div class="cur-msg-row user">
+                  <div class="cur-bubble">Can I deduct my desk?</div>
+                </div>
+                <div class="cur-msg-row asst">
+                  <div class="cur-author">Apple On-Device</div>
+                  <div class="cur-bubble">Yes, under €800 net it can be deducted immediately.</div>
+                </div>
+              </div>
+              <div class="cur-composer">
+                <span class="cur-chip">P2</span>
+                <div class="cur-input">Message</div>
+                <div class="cur-send">↑</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="col-head">
+            <span class="badge proposed">Proposed · iOS</span>
+            <span class="col-note">Full-height conversation, clean composer with model picker</span>
+          </div>
+          <div class="phone-wrap">
+            <div class="phone proposed-phone">
+              <div class="notch"></div>
+              <div style="padding:10px 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--prop-border);">
+                <span style="font-size:14px;color:var(--prop-accent);font-weight:500;">‹ Chats</span>
+                <span style="font-size:13.5px;font-weight:600;">Tax receipt</span>
+                <span class="tier-badge">P2</span>
+              </div>
+              <div class="prop-messages" style="padding:16px;">
+                <div class="prop-col" style="gap:16px;">
+                  <div class="prop-user-wrap">
+                    <div class="prop-user-bubble">Can I deduct my home office desk under German tax rules?</div>
+                  </div>
+                  <div class="prop-asst-block">
+                    <div class="prop-asst-text" style="font-size:14px;">
+                      Yes. A desk used for work counts as <em>Arbeitsmittel</em>. Under €800 net (€952 gross), you can deduct it in full in the year of purchase.
+                    </div>
+                    <div class="prop-asst-meta">
+                      <span>qwen2.5-14b · Mac</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div style="padding:8px 12px 18px;">
+                <div class="prop-composer" style="padding:10px 12px 8px;">
+                  <div class="prop-composer-text" style="font-size:13px;">Reply privately…</div>
+                  <div class="prop-composer-bar">
+                    <div class="prop-composer-left">
+                      <span class="pill-btn p2">🔒 P2</span>
+                      <span class="pill-btn">Auto · Mac ▾</span>
+                    </div>
+                    <button class="prop-send" style="width:28px;height:28px;">↑</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    document.querySelectorAll('.seg button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.seg button').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    const themeBtn = document.getElementById('themeBtn');
+    themeBtn.addEventListener('click', () => {
+      const dark = document.body.classList.toggle('dark');
+      themeBtn.textContent = dark ? 'Light mode' : 'Dark mode';
+    });
+  </script>
+</body>
+</html>

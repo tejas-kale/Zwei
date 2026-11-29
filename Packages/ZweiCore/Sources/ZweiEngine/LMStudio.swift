@@ -3,6 +3,48 @@ import Foundation
 import PiDurableKit
 import ZweiDomain
 
+/// Why an LM Studio address or connection check failed.
+public enum LMStudioError: Error, LocalizedError, Equatable, Sendable {
+    case emptyAddress
+    case invalidURL
+    case hostNotAllowed(String)
+    case httpError(Int)
+    case connectionFailed(String)
+    case timedOut
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyAddress:
+            "Enter an LM Studio server address."
+        case .invalidURL:
+            "That doesn’t look like a valid URL."
+        case .hostNotAllowed(let host):
+            #if os(macOS)
+                "“\(host)” isn’t allowed. Use localhost (127.0.0.1) or a Tailscale address (*.ts.net or 100.x.y.z)."
+            #else
+                "“\(host)” isn’t allowed. Use your Mac’s Tailscale address (*.ts.net or 100.x.y.z)."
+            #endif
+        case .httpError(let status):
+            "LM Studio answered HTTP \(status)."
+        case .connectionFailed(let detail):
+            detail
+        case .timedOut:
+            "Timed out waiting for LM Studio. Check that the local server is running and reachable."
+        }
+    }
+}
+
+/// The outcome of probing an LM Studio server, with a short human-readable reason when unreachable.
+public struct LMStudioProbeResult: Sendable, Hashable {
+    public var reachability: MacReachability
+    public var detail: String?
+
+    public init(reachability: MacReachability, detail: String? = nil) {
+        self.reachability = reachability
+        self.detail = detail
+    }
+}
+
 /// Whether the Mac's LM Studio server is configured and answering its reachability check.
 public enum MacReachability: Sendable, Hashable {
     /// No LM Studio address or model is set.
@@ -82,6 +124,34 @@ public struct LMStudio: Sendable {
     public static let defaultAllowLoopback = false
     #endif
 
+    /// Normalises and validates a user-entered LM Studio address into a `/v1` base URL, throwing a descriptive
+    /// ``LMStudioError`` when empty, malformed, or on a disallowed host.
+    public static func validatedBaseURL(
+        from address: String, allowLoopback: Bool = defaultAllowLoopback
+    ) throws(LMStudioError) -> URL {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw .emptyAddress }
+        let withScheme: String
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            withScheme = trimmed
+        } else {
+            withScheme = "http://\(trimmed)"
+        }
+        guard var components = URLComponents(string: withScheme),
+            let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let host = components.host, !host.isEmpty
+        else { throw .invalidURL }
+        guard isAllowedHost(host, allowLoopback: allowLoopback) else {
+            throw .hostNotAllowed(host)
+        }
+        var path = components.path
+        while path.hasSuffix("/") { path.removeLast() }
+        if !path.hasSuffix("/v1") { path += "/v1" }
+        components.path = path
+        guard let url = components.url else { throw .invalidURL }
+        return url
+    }
+
     /// Normalises a user-entered LM Studio address into a `/v1` base URL, or `nil` if empty, invalid, or on a
     /// disallowed host.
     ///
@@ -91,24 +161,7 @@ public struct LMStudio: Sendable {
     public static func normalizedBaseURL(
         from address: String, allowLoopback: Bool = defaultAllowLoopback
     ) -> URL? {
-        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let withScheme: String
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-            withScheme = trimmed
-        } else {
-            withScheme = "http://\(trimmed)"
-        }
-        guard var components = URLComponents(string: withScheme),
-            let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
-            let host = components.host, !host.isEmpty,
-            isAllowedHost(host, allowLoopback: allowLoopback)
-        else { return nil }
-        var path = components.path
-        while path.hasSuffix("/") { path.removeLast() }
-        if !path.hasSuffix("/v1") { path += "/v1" }
-        components.path = path
-        return components.url
+        try? validatedBaseURL(from: address, allowLoopback: allowLoopback)
     }
 
     private static func isAllowedHost(_ rawHost: String, allowLoopback: Bool) -> Bool {
@@ -171,34 +224,115 @@ public struct LMStudio: Sendable {
 
     /// Checks whether LM Studio responds to `GET <baseURL>/models` within ``probeTimeout``.
     func probe() async -> MacReachability {
+        await probeWithDiagnostics().reachability
+    }
+
+    /// Checks whether LM Studio responds to `GET <baseURL>/models` within ``probeTimeout``, returning a short
+    /// diagnostic message when unreachable.
+    public func probeWithDiagnostics() async -> LMStudioProbeResult {
+        await Self.probe(
+            baseURL: baseURL, timeout: probeTimeout, sessionConfiguration: fake?.sessionConfiguration ?? .ephemeral)
+    }
+
+    /// Fetches the list of model IDs reported by `GET <baseURL>/models`.
+    public func fetchModels(timeout: Duration = .seconds(5)) async throws -> [String] {
+        try await Self.fetchModels(
+            baseURL: baseURL, timeout: timeout, sessionConfiguration: fake?.sessionConfiguration ?? .ephemeral)
+    }
+
+    /// Probes any normalised LM Studio `/v1` base URL without requiring a model name first.
+    public static func probe(
+        baseURL: URL, timeout: Duration = .seconds(3), sessionConfiguration: URLSessionConfiguration = .ephemeral
+    ) async -> LMStudioProbeResult {
+        do {
+            _ = try await fetchModels(baseURL: baseURL, timeout: timeout, sessionConfiguration: sessionConfiguration)
+            return LMStudioProbeResult(reachability: .reachable)
+        } catch let error as LMStudioError {
+            return LMStudioProbeResult(reachability: .unreachable, detail: error.localizedDescription)
+        } catch {
+            return LMStudioProbeResult(reachability: .unreachable, detail: error.localizedDescription)
+        }
+    }
+
+    /// Fetches available model IDs from an LM Studio server (`GET <baseURL>/models`).
+    public static func fetchModels(
+        baseURL: URL, timeout: Duration = .seconds(5), sessionConfiguration: URLSessionConfiguration = .ephemeral
+    ) async throws -> [String] {
         let url = baseURL.appendingPathComponent("models")
-        let seconds = Double(probeTimeout.components.seconds) + Double(probeTimeout.components.attoseconds) / 1e18
-        var probeRequest = URLRequest(url: url)
-        probeRequest.httpMethod = "GET"
-        probeRequest.timeoutInterval = max(1, seconds)
-        let request = probeRequest
-        let session = URLSession(configuration: fake?.sessionConfiguration ?? .ephemeral)
+        let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = max(1, seconds)
+        let session = URLSession(configuration: sessionConfiguration)
         defer { session.invalidateAndCancel() }
-        let timeout = probeTimeout
-        return await withTaskGroup(of: MacReachability.self) { group in
+        let finalRequest = request
+
+        enum Outcome: Sendable {
+            case success([String])
+            case failure(LMStudioError)
+        }
+
+        let outcome: Outcome = await withTaskGroup(of: Outcome.self) { group in
             group.addTask {
                 do {
-                    let (_, response) = try await session.data(for: request)
-                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                        return .unreachable
+                    let (data, response) = try await session.data(for: finalRequest)
+                    guard let http = response as? HTTPURLResponse else {
+                        return .failure(.connectionFailed("LM Studio returned an unexpected response."))
                     }
-                    return .reachable
+                    guard (200..<300).contains(http.statusCode) else {
+                        return .failure(.httpError(http.statusCode))
+                    }
+                    return .success(Self.parseModelIDs(from: data))
+                } catch let error as URLError {
+                    switch error.code {
+                    case .cannotConnectToHost:
+                        return .failure(.connectionFailed("Connection refused. Is LM Studio’s local server running?"))
+                    case .timedOut:
+                        return .failure(.timedOut)
+                    case .appTransportSecurityRequiresSecureConnection:
+                        return .failure(.connectionFailed("Blocked by App Transport Security (HTTP not permitted)."))
+                    case .cannotFindHost, .dnsLookupFailed:
+                        return .failure(.connectionFailed("Host not found. Check the address and Tailscale connection."))
+                    default:
+                        return .failure(.connectionFailed(error.localizedDescription))
+                    }
                 } catch {
-                    return .unreachable
+                    return .failure(.connectionFailed(error.localizedDescription))
                 }
             }
             group.addTask {
                 try? await Task.sleep(for: timeout)
-                return .unreachable
+                return .failure(.timedOut)
             }
-            let first = await group.next() ?? .unreachable
+            let first = await group.next() ?? .failure(.timedOut)
             group.cancelAll()
             return first
         }
+
+        switch outcome {
+        case .success(let models): return models
+        case .failure(let error): throw error
+        }
+    }
+
+    private struct ModelsResponse: Decodable {
+        struct Entry: Decodable {
+            let id: String
+        }
+        let data: [Entry]?
+    }
+
+    static func parseModelIDs(from data: Data) -> [String] {
+        guard let decoded = try? JSONDecoder().decode(ModelsResponse.self, from: data),
+            let entries = decoded.data
+        else { return [] }
+        var seen = Set<String>()
+        var result: [String] = []
+        for entry in entries {
+            let id = entry.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, seen.insert(id).inserted else { continue }
+            result.append(id)
+        }
+        return result
     }
 }

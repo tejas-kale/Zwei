@@ -14,9 +14,7 @@ struct RootView: View {
                 ChatView(chat: selection)
                     .id(selection)
             } else {
-                ContentUnavailableView(
-                    "No chat selected", systemImage: "bubble.left.and.bubble.right",
-                    description: Text("Start a new chat or pick one from the list."))
+                welcomeView
             }
         }
         .alert(
@@ -27,6 +25,34 @@ struct RootView: View {
         } message: {
             Text(model.lastError ?? "")
         }
+    }
+
+    private var welcomeView: some View {
+        VStack(spacing: 16) {
+            Text("What’s on your mind?")
+                .font(.system(size: 28, weight: .medium, design: .serif))
+                .foregroundStyle(.primary)
+            Text("Private by tier — on-device, your Mac, or zero-retention cloud.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button {
+                Task { if let chat = await model.newChat() { selection = chat } }
+            } label: {
+                Label("New chat", systemImage: "plus")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(ZweiTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.isReady)
+            .padding(.top, 4)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ZweiTheme.canvas)
     }
 }
 

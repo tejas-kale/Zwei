@@ -122,4 +122,51 @@ import ZweiEngine
         #expect(reply.status == .failed(.zeroRetentionRequired))
         #expect(openRouter.requests.isEmpty)
     }
+
+    @Test func configureOpenRouterModelsUpdatesRoutingAndZDRGateLive() async throws {
+        let openRouter = ScriptedOpenRouter()
+        openRouter.script(.text("From updated model."))
+        let harness = try await EngineHarness.make(
+            providers: [ScriptedProvider.apple()],
+            routing: .byTier(privateCloudCompute: .missingEntitlement),
+            openRouter: .scripted(openRouter, models: [Self.sonnet]))
+        try await harness.engine.setOpenRouterKey("sk-or-live-update")
+        try await harness.engine.configureOpenRouterModels(["openai/gpt-4.1", Self.sonnet])
+
+        let chat = try await harness.engine.newChat()
+        try await harness.engine.send("Hello updated list", label: .p1, in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
+
+        #expect(reply.status == .complete)
+        #expect(reply.author == .openRouter("openai/gpt-4.1"))
+        #expect(openRouter.requests.first?.model == "openai/gpt-4.1")
+        #expect(openRouter.requests.first?.requiresZeroRetention == true)
+    }
+
+    @Test func preferredModelRoutesToChosenModelAndPreservesP2Approval() async throws {
+        let openRouter = ScriptedOpenRouter()
+        openRouter.script(.text("From preferred P1."), .text("From approved P2."))
+        let harness = try await EngineHarness.make(
+            providers: [ScriptedProvider.apple()],
+            routing: .byTier(privateCloudCompute: .missingEntitlement),
+            openRouter: .scripted(openRouter, models: [Self.sonnet, "openai/gpt-4.1"]))
+        try await harness.engine.setOpenRouterKey("sk-or-preferred")
+
+        let p1Chat = try await harness.engine.newChat()
+        try await harness.engine.send(
+            "Use second model", label: .p1, preferredModel: .openRouter("openai/gpt-4.1"), in: p1Chat.id)
+        let p1Reply = try await harness.settledReply(in: p1Chat.id)
+        #expect(p1Reply.status == .complete)
+        #expect(p1Reply.author == .openRouter("openai/gpt-4.1"))
+
+        let p2Chat = try await harness.engine.newChat()
+        try await harness.engine.send(
+            "Sensitive prompt", label: .p2, preferredModel: .openRouter("openai/gpt-4.1"), in: p2Chat.id)
+        let approval = try await harness.approvalRequest(in: p2Chat.id)
+        #expect(approval.model == .openRouter("openai/gpt-4.1"))
+        try await harness.engine.approve(approval.id)
+        let p2Reply = try await harness.settledReply(in: p2Chat.id)
+        #expect(p2Reply.status == .complete)
+        #expect(p2Reply.author == .openRouter("openai/gpt-4.1"))
+    }
 }

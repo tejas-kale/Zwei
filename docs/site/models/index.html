@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Configure Models — Zwei Docs</title>
+  <link rel="stylesheet" href="../style.css" />
+</head>
+<body>
+  <nav class="nav">
+    <div class="nav-inner">
+      <a class="brand" href="../">Zwei</a>
+      <div class="nav-links">
+        <a href="../">Overview</a>
+        <a class="active" href="./">Models</a>
+        <a href="../connections/">Connected apps</a>
+      </div>
+    </div>
+  </nav>
+
+  <main>
+    <h1>Configuring Models</h1>
+    <p class="lead">
+      Connect LM Studio on your Mac for private P2 chats, add zero-retention OpenRouter models for P0/P1 chats, and switch models from the chat composer.
+    </p>
+
+    <h2>1. Mac (LM Studio)</h2>
+    <p>
+      LM Studio runs larger local models on your Mac for sensitive (P2) chats whenever Apple’s on-device model hits its context limit, or whenever you pick your Mac model directly in the composer.
+    </p>
+
+    <figure>
+      <img src="../assets/settings-lmstudio.svg" alt="Zwei Settings showing Mac LM Studio address, Fetch models button, and selectable model list" />
+      <figcaption>Settings → Mac · LM Studio: fetch loaded models directly from your server and tap one to activate.</figcaption>
+    </figure>
+
+    <h3>On macOS (local)</h3>
+    <ol>
+      <li>Open <strong>LM Studio</strong>, go to the <strong>Developer</strong> tab, load a model (for example <code>qwen2.5-14b-instruct</code>), and start the local server on port <code>1234</code>.</li>
+      <li>In Zwei, open <strong>Settings → Mac · LM Studio</strong>. The address defaults to <code>http://127.0.0.1:1234</code>.</li>
+      <li>Click <strong>Fetch models</strong>. Zwei queries <code>GET /v1/models</code> and lists every model LM Studio exposes.</li>
+      <li>Click a model to save it and verify reachability. The status badge turns green (<strong>Mac ready</strong>).</li>
+    </ol>
+
+    <h3>On iPhone (over Tailscale)</h3>
+    <ol>
+      <li>In LM Studio’s server settings on your Mac, turn on <strong>Serve on Local Network</strong>.</li>
+      <li>Make sure both your Mac and iPhone are signed in to the same <strong>Tailscale</strong> tailnet.</li>
+      <li>In Zwei on iPhone, enter your Mac’s Tailscale address — either MagicDNS (<code>http://my-mac.tail1234.ts.net:1234</code>) or Tailscale IP (<code>http://100.x.y.z:1234</code>) — and tap <strong>Fetch models</strong>.</li>
+      <li>Tap a model from the list to activate it.</li>
+    </ol>
+
+    <div class="callout">
+      <strong>Allowed hosts:</strong> For privacy, Zwei only permits loopback (<code>127.0.0.1</code> / <code>localhost</code> on macOS) and Tailscale addresses (<code>*.ts.net</code>, <code>100.64.0.0/10</code>, <code>fd7a:115c:a1e0::/48</code>). Public and unencrypted LAN IPs are blocked.
+    </div>
+
+    <h3>Troubleshooting LM Studio</h3>
+    <table>
+      <thead>
+        <tr><th>Symptom</th><th>Fix</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><em>Connection refused</em></td>
+          <td>Start the local server in LM Studio’s Developer tab and confirm the port (default <code>1234</code>).</td>
+        </tr>
+        <tr>
+          <td><em>Connected, but no models are loaded</em></td>
+          <td>Load at least one chat model in LM Studio, then tap <strong>Fetch models</strong> again.</td>
+        </tr>
+        <tr>
+          <td><em>Host isn’t allowed</em></td>
+          <td>Use <code>127.0.0.1:1234</code> on macOS or your Mac’s Tailscale address (<code>*.ts.net</code> or <code>100.x.y.z</code>) on iOS.</td>
+        </tr>
+        <tr>
+          <td><em>Timed out on iPhone</em></td>
+          <td>Enable <strong>Serve on Local Network</strong> in LM Studio and confirm Tailscale is connected on both devices.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>2. OpenRouter (Zero Data Retention)</h2>
+    <p>
+      OpenRouter powers P0 and P1 chats (and P2 chats only when you explicitly approve a call). Every request from Zwei carries <code>provider: { zdr: true, data_collection: "deny" }</code>; requests without zero data retention are refused by the engine.
+    </p>
+
+    <figure>
+      <img src="../assets/settings-openrouter.svg" alt="Zwei Settings showing OpenRouter active models priority list and searchable model browser" />
+      <figcaption>Settings → OpenRouter: browse the live model catalog, add models in one tap, and reorder fallback priority live.</figcaption>
+    </figure>
+
+    <ol>
+      <li>Create an API key at <a href="https://openrouter.ai/keys">openrouter.ai/keys</a>.</li>
+      <li>In Zwei, open <strong>Settings → OpenRouter</strong>, paste the key, and click <strong>Save key</strong>. The key is stored only in Apple Keychain and syncs through iCloud Keychain.</li>
+      <li>Expand <strong>Browse OpenRouter models</strong>, click <strong>Fetch</strong>, filter by name or ID, and click <strong>Add</strong> on the models you want.</li>
+      <li>Use the <strong>↑</strong> button to put your preferred model first. Changes apply immediately — no relaunch needed.</li>
+    </ol>
+
+    <h2>3. Using the Model Picker</h2>
+    <p>
+      In any chat composer, tap the model pill next to the privacy chip to switch between <strong>Auto (by privacy tier)</strong> and any configured OpenRouter, Mac LM Studio, or Apple on-device model.
+    </p>
+
+    <figure>
+      <img src="../assets/composer-model-picker.svg" alt="Zwei chat composer with privacy chip and model picker menu" />
+      <figcaption>The composer model picker lets you choose a specific model without bypassing P2 approval safeguards.</figcaption>
+    </figure>
+  </main>
+
+  <footer>
+    <span><a href="../">← Overview</a></span>
+    <span><a href="../connections/">Connected apps →</a></span>
+  </footer>
+</body>
+</html>

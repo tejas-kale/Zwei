@@ -2,6 +2,38 @@ import SwiftUI
 import ZweiDomain
 import ZweiEngine
 
+/// Single compact "Setup" indicator replacing verbose setup-gap banners.
+struct SetupIndicator: View {
+    let gapCount: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(gapCount == 0 ? Color.green : ZweiTheme.p2)
+                .frame(width: 7, height: 7)
+            Text("Setup")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+            if gapCount > 0 {
+                Text("\(gapCount)")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(ZweiTheme.p2)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(ZweiTheme.p2.opacity(0.15), in: .capsule)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(ZweiTheme.border, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(gapCount == 0 ? "Setup complete" : "Setup: \(gapCount) items remaining")
+    }
+}
+
 /// Shows whether the Mac's LM Studio model is reachable right now.
 struct MacReachabilityBadge: View {
     let status: MacReachability
@@ -13,7 +45,7 @@ struct MacReachabilityBadge: View {
             } else {
                 Circle()
                     .fill(dotColour)
-                    .frame(width: 8, height: 8)
+                    .frame(width: 7, height: 7)
             }
             Text(label)
                 .font(.caption)
@@ -25,45 +57,46 @@ struct MacReachabilityBadge: View {
 
     private var dotColour: Color {
         switch status {
-        case .reachable: .green
-        case .unreachable: .orange
+        case .reachable: ZweiTheme.green
+        case .unreachable: ZweiTheme.p2
         case .checking, .notConfigured: .secondary
         }
     }
 
     private var label: String {
         switch status {
-        case .reachable: "Mac reachable"
+        case .reachable: "Mac ready"
         case .unreachable: "Mac offline"
-        case .checking: "Checking Mac…"
-        case .notConfigured: "No Mac model"
+        case .checking: "Checking…"
+        case .notConfigured: "Mac unset"
         }
     }
 }
 
-/// The banner on a P2 chat: it says why the chat is answered by on-device or private models, and that it stays so.
-struct P2Banner: View {
+/// Compact single-line P2 header strip (replaces the verbose P2Banner paragraph).
+struct P2HeaderStrip: View {
     var macReachability: MacReachability = .notConfigured
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Label {
-                Text(
-                    "Sensitive chat (P2): answered on-device, by your Mac when reachable, or by Private Cloud Compute. "
-                        + "It stays P2; start a new chat for stronger models."
-                )
-            } icon: {
-                Image(systemName: "lock.shield")
-            }
-            Spacer(minLength: 8)
+        HStack(spacing: 8) {
+            Label("Private · P2", systemImage: "lock.shield.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(ZweiTheme.p2)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(ZweiTheme.p2.opacity(0.13), in: .capsule)
+            Spacer()
             MacReachabilityBadge(status: macReachability)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    macReachability == .reachable ? ZweiTheme.green.opacity(0.12) : Color.secondary.opacity(0.08),
+                    in: .capsule)
         }
-        .font(.caption)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal)
-        .padding(.vertical, 6)
-        .background(Color.orange.opacity(0.2))
-        .accessibilityElement(children: .combine)
+        .frame(maxWidth: ZweiTheme.readingMaxWidth)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
     }
 }
 
@@ -94,17 +127,19 @@ struct ApprovalCard: View {
             }
             .frame(maxHeight: 200)
             .padding(8)
-            .background(Color.secondary.opacity(0.1), in: .rect(cornerRadius: 8))
-            Text("Approving covers this one call only.").font(.caption2).foregroundStyle(.secondary)
+            .background(Color.secondary.opacity(0.08), in: .rect(cornerRadius: 8))
+            Text("Covers this one call only.").font(.caption2).foregroundStyle(.secondary)
             HStack {
                 Button("Deny", role: .cancel, action: deny)
                 Spacer()
-                Button("Send to OpenRouter", action: approve).buttonStyle(.borderedProminent)
+                Button("Send to OpenRouter", action: approve)
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZweiTheme.accent)
             }
         }
         .padding()
-        .background(.background, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: 1))
+        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(ZweiTheme.p2.opacity(0.6), lineWidth: 1))
         .padding(.horizontal)
     }
 

@@ -28,11 +28,23 @@ final class AppModel {
 
     /// Settings state owned by `AppModel` and persisted to `UserDefaults`.
     private(set) var openRouterModelsText: String
+    private(set) var openRouterModels: [String]
     private(set) var lmStudioAddress: String
     private(set) var lmStudioModel: String
     private(set) var gmailClientIDText: String
     private(set) var xClientIDText: String
     private(set) var xPostsReadCap: Int
+
+    /// User-selected preferred model from the composer picker (`nil` means Auto by privacy tier).
+    var preferredModel: ModelID? = nil
+
+    /// Live-fetched model catalogs and connection diagnostics for Settings.
+    private(set) var lmStudioAvailableModels: [String] = []
+    private(set) var isFetchingLMStudioModels = false
+    private(set) var lmStudioDiagnostic: String? = nil
+    private(set) var openRouterCatalog: [OpenRouterModelInfo] = []
+    private(set) var isFetchingOpenRouterModels = false
+    private(set) var openRouterFetchError: String? = nil
 
     private var engine: ChatEngine?
     private var listener: Task<Void, Never>?
@@ -50,7 +62,9 @@ final class AppModel {
 
     init(summaryRatingStore: any SummaryRatingStore = InMemorySummaryRatingStore()) {
         let defaults = UserDefaults.standard
-        self.openRouterModelsText = defaults.string(forKey: Self.openRouterModelsKey) ?? ""
+        let savedOpenRouterText = defaults.string(forKey: Self.openRouterModelsKey) ?? ""
+        self.openRouterModelsText = savedOpenRouterText
+        self.openRouterModels = Self.parseOpenRouterModels(savedOpenRouterText)
         self.lmStudioAddress = defaults.string(forKey: Self.lmStudioAddressKey) ?? Self.defaultLMStudioAddress
         self.lmStudioModel = defaults.string(forKey: Self.lmStudioModelKey) ?? ""
         self.gmailClientIDText = defaults.string(forKey: Self.gmailClientIDKey) ?? ""
@@ -153,7 +167,25 @@ final class AppModel {
 
     func send(_ text: String, label: Tier, in chat: ChatID) {
         draftLabels[chat] = nil
-        Task { await perform { try await $0.send(text, label: label, in: chat) } }
+        let chosen = preferredModel
+        Task { await perform { try await $0.send(text, label: label, preferredModel: chosen, in: chat) } }
+    }
+
+    /// The models currently available to pick from in the chat composer.
+    var availablePickerModels: [ModelID] {
+        var list: [ModelID] = []
+        if isOpenRouterKeyConfigured {
+            list.append(contentsOf: openRouterModels.map(ModelID.openRouter))
+        }
+        let trimmedMac = lmStudioModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedMac.isEmpty, LMStudio.normalizedBaseURL(from: lmStudioAddress) != nil {
+            list.append(.lmStudio(trimmedMac))
+        }
+        if Self.privateCloudCompute == .entitled {
+            list.append(.applePrivateCloudCompute)
+        }
+        list.append(.appleOnDevice)
+        return list
     }
 
     /// Labels the draft as it is typed. Call it debounced.
@@ -221,10 +253,34 @@ final class AppModel {
         _ = await engine.checkMacReachability()
     }
 
-    /// Probes the configured Mac LM Studio server now.
+    /// Probes the configured Mac LM Studio server now and captures any diagnostic message.
     func checkMacReachability() async {
         guard let engine else { return }
         _ = await engine.checkMacReachability()
+        if let config = Self.lmStudioConfiguration(address: lmStudioAddress, model: lmStudioModel) {
+            let result = await config.probeWithDiagnostics()
+            lmStudioDiagnostic = result.detail
+        }
+    }
+
+    /// Fetches available models from an LM Studio address (`GET <base>/v1/models`) without requiring a saved model
+    /// name first.
+    func fetchLMStudioModels(address: String) async {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        isFetchingLMStudioModels = true
+        lmStudioDiagnostic = nil
+        defer { isFetchingLMStudioModels = false }
+        do {
+            let baseURL = try LMStudio.validatedBaseURL(from: trimmed)
+            let fetched = try await LMStudio.fetchModels(baseURL: baseURL)
+            lmStudioAvailableModels = fetched
+            if fetched.isEmpty {
+                lmStudioDiagnostic = "Connected, but no models are loaded in LM Studio."
+            }
+        } catch {
+            lmStudioAvailableModels = []
+            lmStudioDiagnostic = error.localizedDescription
+        }
     }
 
     /// Saves the Mac LM Studio address and model and updates the running engine live.
@@ -235,15 +291,81 @@ final class AppModel {
         lmStudioModel = trimmedModel
         UserDefaults.standard.set(trimmedAddress, forKey: Self.lmStudioAddressKey)
         UserDefaults.standard.set(trimmedModel, forKey: Self.lmStudioModelKey)
+        if !trimmedAddress.isEmpty {
+            do {
+                _ = try LMStudio.validatedBaseURL(from: trimmedAddress)
+                lmStudioDiagnostic = nil
+            } catch {
+                lmStudioDiagnostic = error.localizedDescription
+            }
+        } else {
+            lmStudioDiagnostic = nil
+        }
         let config = Self.lmStudioConfiguration(address: trimmedAddress, model: trimmedModel)
         await perform { try await $0.configureLMStudio(config) }
+        if let config {
+            let result = await config.probeWithDiagnostics()
+            lmStudioDiagnostic = result.detail
+        }
         if let engine { missingSetup = engine.missingSetup }
     }
 
-    /// Saves the ordered OpenRouter model list (one per line). Applies after relaunch.
+    /// Fetches the public catalog of models from OpenRouter (`GET https://openrouter.ai/api/v1/models`).
+    func fetchOpenRouterCatalog() async {
+        isFetchingOpenRouterModels = true
+        openRouterFetchError = nil
+        defer { isFetchingOpenRouterModels = false }
+        do {
+            openRouterCatalog = try await OpenRouter.fetchModels()
+        } catch {
+            openRouterFetchError = error.localizedDescription
+        }
+    }
+
+    /// Saves the ordered OpenRouter model list and applies it live (no relaunch needed).
+    func setOpenRouterModels(_ models: [String]) async {
+        var seen = Set<String>()
+        let cleaned = models
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+        let effective = cleaned.isEmpty ? ["anthropic/claude-sonnet-4.5"] : cleaned
+        openRouterModels = effective
+        openRouterModelsText = effective.joined(separator: "\n")
+        UserDefaults.standard.set(openRouterModelsText, forKey: Self.openRouterModelsKey)
+        await perform { try await $0.configureOpenRouterModels(effective) }
+        if let engine { missingSetup = engine.missingSetup }
+    }
+
+    func addOpenRouterModel(_ id: String) async {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !openRouterModels.contains(trimmed) else { return }
+        await setOpenRouterModels(openRouterModels + [trimmed])
+    }
+
+    func removeOpenRouterModel(_ id: String) async {
+        let remaining = openRouterModels.filter { $0 != id }
+        guard !remaining.isEmpty else { return }
+        if preferredModel == .openRouter(id) { preferredModel = nil }
+        await setOpenRouterModels(remaining)
+    }
+
+    func moveOpenRouterModelUp(_ id: String) async {
+        guard let index = openRouterModels.firstIndex(of: id), index > 0 else { return }
+        var copy = openRouterModels
+        copy.swapAt(index, index - 1)
+        await setOpenRouterModels(copy)
+    }
+
+    /// Saves the ordered OpenRouter model list from multiline text and applies it live.
     func updateOpenRouterModels(_ text: String) {
         openRouterModelsText = text
+        let parsed = Self.parseOpenRouterModels(text)
+        openRouterModels = parsed
         UserDefaults.standard.set(text, forKey: Self.openRouterModelsKey)
+        Task {
+            await perform { try await $0.configureOpenRouterModels(parsed) }
+            if let engine { missingSetup = engine.missingSetup }
+        }
     }
 
     /// Saves the maximum number of X posts read per user request. Takes effect immediately.
@@ -493,13 +615,20 @@ extension AppModel {
         #endif
     }
 
-    /// The OpenRouter models, most preferred first, as set in Settings. Read when the engine opens.
+    /// The OpenRouter models, most preferred first, as set in Settings.
     static var openRouterModels: [String] {
-        let saved = UserDefaults.standard.string(forKey: openRouterModelsKey) ?? ""
-        let models = saved.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        parseOpenRouterModels(UserDefaults.standard.string(forKey: openRouterModelsKey) ?? "")
+    }
+
+    static func parseOpenRouterModels(_ text: String) -> [String] {
+        let models = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         return models.isEmpty ? ["anthropic/claude-sonnet-4.5"] : models
     }
+
+    static let docsURL = URL(string: "https://tejas-kale.github.io/Zwei/")!
+    static let modelsDocsURL = URL(string: "https://tejas-kale.github.io/Zwei/models/")!
+    static let connectionsDocsURL = URL(string: "https://tejas-kale.github.io/Zwei/connections/")!
 
     static let openRouterModelsKey = "openRouterModels"
     static let lmStudioAddressKey = "lmStudioAddress"

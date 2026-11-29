@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 270" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">
+  <rect width="760" height="270" rx="14" fill="#FAF9F5" stroke="#E6E2D8"/>
+  <rect x="24" y="22" width="712" height="226" rx="12" fill="#FFFFFF" stroke="#E6E2D8"/>
+  <text x="44" y="54" font-size="14" font-weight="600" fill="#1E1D1A">Connected apps</text>
+  <text x="642" y="54" font-size="12" font-weight="500" fill="#D97757">Setup guide ↗</text>
+  <line x1="24" y1="70" x2="736" y2="70" stroke="#E6E2D8"/>
+  <!-- Gmail row -->
+  <text x="44" y="104" font-size="14" font-weight="600" fill="#1E1D1A">Gmail</text>
+  <text x="96" y="104" font-size="12" fill="#676359">Read-only · marks chat P2</text>
+  <rect x="600" y="84" width="114" height="30" rx="8" fill="#E8F5EE"/>
+  <text x="657" y="104" text-anchor="middle" font-size="12" font-weight="600" fill="#2E7D52">Connected</text>
+  <line x1="44" y1="132" x2="714" y2="132" stroke="#E6E2D8"/>
+  <!-- X row -->
+  <text x="44" y="166" font-size="14" font-weight="600" fill="#1E1D1A">X</text>
+  <text x="66" y="166" font-size="12" fill="#676359">Read-only · search, posts, bookmarks, lists</text>
+  <rect x="600" y="146" width="114" height="30" rx="8" fill="#D97757"/>
+  <text x="657" y="166" text-anchor="middle" font-size="12" font-weight="600" fill="#FFFFFF">Connect X</text>
+  <text x="44" y="218" font-size="12" fill="#676359">OAuth 2.0 + PKCE tokens are stored only in Apple Keychain and sync via iCloud Keychain.</text>
+</svg>

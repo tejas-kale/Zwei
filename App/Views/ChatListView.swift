@@ -2,7 +2,7 @@ import SwiftUI
 import ZweiDomain
 import ZweiEngine
 
-/// The chat list, newest first, with new chat, rename and delete.
+/// Warm Claude-inspired sidebar: prominent New Chat button, clean Recent list, and a compact Setup + Mac footer.
 struct ChatListView: View {
     @Environment(AppModel.self) private var model
     @Binding var selection: ChatID?
@@ -12,57 +12,103 @@ struct ChatListView: View {
     @State private var showingSettings = false
 
     var body: some View {
-        List(selection: $selection) {
-            ForEach(model.chats) { chat in
-                NavigationLink(value: chat.id) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
-                            if chat.tier == .p2 {
-                                Image(systemName: "lock.shield").foregroundStyle(.orange).accessibilityLabel("P2")
+        VStack(spacing: 0) {
+            Button {
+                Task { if let chat = await model.newChat() { selection = chat } }
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(ZweiTheme.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    Text("New chat")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(ZweiTheme.borderStrong, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(!model.isReady)
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+
+            List(selection: $selection) {
+                if !model.chats.isEmpty {
+                    Section {
+                        ForEach(model.chats) { chat in
+                            NavigationLink(value: chat.id) {
+                                HStack(spacing: 6) {
+                                    Text(chat.title)
+                                        .font(.callout)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    if chat.tier == .p2 {
+                                        Text("P2")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(ZweiTheme.p2)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(ZweiTheme.p2.opacity(0.14), in: .capsule)
+                                            .accessibilityLabel("Sensitive P2 chat")
+                                    }
+                                }
+                                .padding(.vertical, 2)
                             }
-                            Text(chat.title).lineLimit(1)
+                            .listRowBackground(
+                                selection == chat.id
+                                    ? RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(ZweiTheme.userBubble)
+                                    : nil
+                            )
+                            .contextMenu {
+                                Button("Rename", systemImage: "pencil") { beginRename(chat) }
+                                Button("Delete", systemImage: "trash", role: .destructive) { delete(chat.id) }
+                            }
+                            .swipeActions {
+                                Button("Delete", systemImage: "trash", role: .destructive) { delete(chat.id) }
+                                Button("Rename", systemImage: "pencil") { beginRename(chat) }
+                            }
                         }
-                        Text(chat.updatedAt, format: .relative(presentation: .named))
-                            .font(.caption)
+                    } header: {
+                        Text("Recent")
+                            .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
                 }
-                .contextMenu {
-                    Button("Rename", systemImage: "pencil") { beginRename(chat) }
-                    Button("Delete", systemImage: "trash", role: .destructive) { delete(chat.id) }
-                }
-                .swipeActions {
-                    Button("Delete", systemImage: "trash", role: .destructive) { delete(chat.id) }
-                    Button("Rename", systemImage: "pencil") { beginRename(chat) }
-                }
             }
-        }
-        .navigationTitle("Zwei")
-        .safeAreaInset(edge: .bottom) {
-            HStack {
-                MacReachabilityBadge(status: model.macReachability)
-                Spacer()
-                Button("Check", systemImage: "arrow.clockwise") {
-                    Task { await model.checkMacReachability() }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+
+            Divider().overlay(ZweiTheme.border)
+
+            HStack(spacing: 8) {
+                Button {
+                    showingSettings = true
+                } label: {
+                    SetupIndicator(gapCount: model.missingSetup.count)
                 }
-                .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .disabled(!model.isReady || model.macReachability == .notConfigured)
-                .accessibilityLabel("Check Mac reachability")
+
+                Spacer()
+
+                MacReachabilityBadge(status: model.macReachability)
             }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-            .background(.bar)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(ZweiTheme.sidebar)
         }
+        .background(ZweiTheme.sidebar)
+        .navigationTitle("Zwei")
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("New chat", systemImage: "square.and.pencil") {
-                    Task { if let chat = await model.newChat() { selection = chat } }
-                }
-                .keyboardShortcut("n", modifiers: .command)
-                .disabled(!model.isReady)
-            }
             ToolbarItem(placement: .secondaryAction) {
                 Button("Settings", systemImage: "gearshape") { showingSettings = true }
             }
@@ -85,8 +131,9 @@ struct ChatListView: View {
                 SettingsView()
                     .toolbar { Button("Done") { showingSettings = false } }
             }
+            .tint(ZweiTheme.accent)
             #if os(macOS)
-                .frame(minWidth: 480, minHeight: 520)
+                .frame(minWidth: 560, minHeight: 600)
             #endif
         }
         .sheet(isPresented: $showingAcknowledgements) {

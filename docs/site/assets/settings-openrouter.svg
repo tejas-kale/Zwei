@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 390" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">
+  <rect width="760" height="390" rx="14" fill="#FAF9F5" stroke="#E6E2D8"/>
+  <rect x="24" y="22" width="712" height="346" rx="12" fill="#FFFFFF" stroke="#E6E2D8"/>
+  <!-- Header -->
+  <text x="44" y="54" font-size="14" font-weight="600" fill="#1E1D1A">OpenRouter · Models</text>
+  <text x="646" y="54" font-size="12" font-weight="600" fill="#2E7D52">Key saved</text>
+  <line x1="24" y1="70" x2="736" y2="70" stroke="#E6E2D8"/>
+  <!-- Active models -->
+  <text x="44" y="96" font-size="11" font-weight="600" fill="#676359">ACTIVE PRIORITY ORDER (APPLIES IMMEDIATELY)</text>
+  <rect x="44" y="108" width="670" height="84" rx="10" fill="#FAF9F5" stroke="#E6E2D8"/>
+  <text x="60" y="134" font-size="12" font-family="ui-monospace, Menlo, monospace" fill="#676359">#1</text>
+  <text x="92" y="134" font-size="13" font-family="ui-monospace, Menlo, monospace" font-weight="600" fill="#1E1D1A">anthropic/claude-sonnet-4.5</text>
+  <line x1="44" y1="150" x2="714" y2="150" stroke="#E6E2D8"/>
+  <text x="60" y="176" font-size="12" font-family="ui-monospace, Menlo, monospace" fill="#676359">#2</text>
+  <text x="92" y="176" font-size="13" font-family="ui-monospace, Menlo, monospace" fill="#1E1D1A">openai/gpt-4.1</text>
+  <text x="676" y="176" font-size="13" fill="#676359">↑  −</text>
+  <!-- Browse catalog -->
+  <text x="44" y="222" font-size="12" font-weight="600" fill="#1E1D1A">▾ Browse OpenRouter models</text>
+  <rect x="44" y="234" width="560" height="32" rx="8" fill="#FAF9F5" stroke="#D7D2C6"/>
+  <text x="56" y="254" font-size="12.5" fill="#676359">Filter models… (e.g. claude, gemini, llama)</text>
+  <rect x="616" y="234" width="98" height="32" rx="8" fill="#FFFFFF" stroke="#D7D2C6"/>
+  <text x="665" y="254" text-anchor="middle" font-size="12.5" font-weight="500" fill="#1E1D1A">Refresh</text>
+  <rect x="44" y="276" width="670" height="72" rx="10" fill="#FAF9F5" stroke="#E6E2D8"/>
+  <text x="60" y="302" font-size="13" font-weight="500" fill="#1E1D1A">Google: Gemini 2.5 Pro</text>
+  <text x="60" y="318" font-size="11" font-family="ui-monospace, Menlo, monospace" fill="#676359">google/gemini-2.5-pro</text>
+  <rect x="646" y="290" width="54" height="26" rx="7" fill="#FFFFFF" stroke="#D7D2C6"/>
+  <text x="673" y="307" text-anchor="middle" font-size="12" font-weight="500" fill="#1E1D1A">Add</text>
+</svg>

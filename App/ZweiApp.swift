@@ -8,6 +8,7 @@ struct ZweiApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .tint(ZweiTheme.accent)
                 .environment(model)
                 .task { await model.start { try model.liveConfiguration() } }
                 // Pick up other devices' changes while the app is in front.
@@ -24,8 +25,9 @@ struct ZweiApp: App {
                 NavigationStack {
                     SettingsView()
                 }
+                .tint(ZweiTheme.accent)
                 .environment(model)
-                .frame(minWidth: 520, minHeight: 560)
+                .frame(minWidth: 560, minHeight: 600)
             }
         #endif
     }

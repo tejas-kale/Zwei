@@ -1,6 +1,20 @@
 import Foundation
 import PiDurableKit
+import Synchronization
 import ZweiDomain
+
+/// Metadata for a model listed by OpenRouter's `/api/v1/models` endpoint.
+public struct OpenRouterModelInfo: Sendable, Hashable, Identifiable {
+    public var id: String
+    public var name: String
+    public var contextLength: Int?
+
+    public init(id: String, name: String, contextLength: Int? = nil) {
+        self.id = id
+        self.name = name
+        self.contextLength = contextLength
+    }
+}
 
 /// How the engine reaches OpenRouter: my ordered model list, through the kit's OpenAI-compatible provider, under
 /// zero data retention.
@@ -69,19 +83,73 @@ public struct OpenRouter: Sendable {
             id: Self.providerID, name: "OpenRouter", baseURL: Self.baseURL, api: .openAICompletions, apiKey: apiKey,
             models: models.map { CustomProvider.Model(id: $0, compat: ["openRouterRouting": .object(Self.zeroRetentionRouting)]) })
     }
+
+    /// Fetches the public catalog of available OpenRouter models from `GET https://openrouter.ai/api/v1/models`.
+    public static func fetchModels(
+        timeout: Duration = .seconds(10),
+        sessionConfiguration: URLSessionConfiguration = .ephemeral
+    ) async throws -> [OpenRouterModelInfo] {
+        let url = baseURL.appendingPathComponent("models")
+        let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = max(2, seconds)
+        let session = URLSession(configuration: sessionConfiguration)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "OpenRouter returned HTTP \(status)."])
+        }
+        return parseModels(from: data)
+    }
+
+    private struct CatalogResponse: Decodable {
+        struct Entry: Decodable {
+            let id: String
+            let name: String?
+            let context_length: Int?
+        }
+        let data: [Entry]?
+    }
+
+    static func parseModels(from data: Data) -> [OpenRouterModelInfo] {
+        guard let decoded = try? JSONDecoder().decode(CatalogResponse.self, from: data),
+            let entries = decoded.data
+        else { return [] }
+        var seen = Set<String>()
+        var result: [OpenRouterModelInfo] = []
+        for entry in entries {
+            let id = entry.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, seen.insert(id).inserted else { continue }
+            let name = entry.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(
+                OpenRouterModelInfo(
+                    id: id,
+                    name: (name?.isEmpty == false ? name! : id),
+                    contextLength: entry.context_length))
+        }
+        return result.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+    }
 }
 
 /// The engine's zero-retention gate: which models a call may go to.
-struct ZeroRetentionGate: Sendable {
+final class ZeroRetentionGate: Sendable {
     /// The OpenRouter models whose registered kit provider carries the zero-retention routing.
-    private let openRouterModels: Set<String>
+    private let openRouterModels: Mutex<Set<String>>
 
     init(registered provider: CustomProvider?) {
-        guard let provider else {
-            openRouterModels = []
-            return
-        }
-        openRouterModels = Set(
+        openRouterModels = Mutex(Self.zdrModels(in: provider))
+    }
+
+    func update(registered provider: CustomProvider?) {
+        let updated = Self.zdrModels(in: provider)
+        openRouterModels.withLock { $0 = updated }
+    }
+
+    private static func zdrModels(in provider: CustomProvider?) -> Set<String> {
+        guard let provider else { return [] }
+        return Set(
             provider.models.filter { model in
                 guard case .object(let routing)? = model.compat?["openRouterRouting"] else { return false }
                 return routing["zdr"] == .bool(true)
@@ -92,7 +160,8 @@ struct ZeroRetentionGate: Sendable {
     /// zero-retention one, with the routing in place.
     func permits(_ model: ModelID) -> Bool {
         guard Self.isOpenRouter(model.provider) else { return true }
-        return model.provider == ModelID.openRouterProvider && openRouterModels.contains(model.model)
+        return model.provider == ModelID.openRouterProvider
+            && openRouterModels.withLock { $0.contains(model.model) }
     }
 
     /// Whether calls to `model` run under a zero-retention guarantee, for the audit log.

@@ -223,4 +223,41 @@ import ZweiEngine
         #expect(harness.engine.missingSetup.contains(.macModelNotConfigured))
         try await harness.waitFor(.macReachabilityChanged(.notConfigured))
     }
+
+    @Test func validatedBaseURLReportsSpecificErrors() {
+        #expect(throws: LMStudioError.emptyAddress) {
+            try LMStudio.validatedBaseURL(from: "   ")
+        }
+        #expect(throws: LMStudioError.hostNotAllowed("192.168.1.5")) {
+            try LMStudio.validatedBaseURL(from: "http://192.168.1.5:1234", allowLoopback: true)
+        }
+        #expect(throws: LMStudioError.hostNotAllowed("127.0.0.1")) {
+            try LMStudio.validatedBaseURL(from: "http://127.0.0.1:1234", allowLoopback: false)
+        }
+        let url = try? LMStudio.validatedBaseURL(from: "127.0.0.1:1234", allowLoopback: true)
+        #expect(url?.absoluteString == "http://127.0.0.1:1234/v1")
+    }
+
+    @Test func fetchModelsAndProbeDiagnosticsReflectServerResponse() async throws {
+        let mac = ScriptedLMStudio(
+            reachability: .reachable,
+            models: ["qwen2.5-14b-instruct", "llama-3.3-70b-instruct", "qwen2.5-14b-instruct"])
+        let client = LMStudio.scripted(mac, model: Self.macModel)
+
+        let models = try await client.fetchModels()
+        #expect(models == ["qwen2.5-14b-instruct", "llama-3.3-70b-instruct"])
+
+        let ok = await client.probeWithDiagnostics()
+        #expect(ok.reachability == .reachable)
+        #expect(ok.detail == nil)
+
+        mac.setReachability(.unreachable)
+        let failed = await client.probeWithDiagnostics()
+        #expect(failed.reachability == .unreachable)
+        #expect(failed.detail?.contains("503") == true)
+
+        await #expect(throws: LMStudioError.httpError(503)) {
+            _ = try await client.fetchModels()
+        }
+    }
 }

@@ -41,17 +41,22 @@ public final class ScriptedLMStudio: Sendable {
 
     private struct State {
         var reachability: ScriptedLMStudioProbe
+        var availableModels: [String]
         var probeCount = 0
         var queue: [ScriptedLMStudioReply] = []
         var requests: [LMStudioRequest] = []
     }
 
-    public init(reachability: ScriptedLMStudioProbe = .reachable) {
-        state = Mutex(State(reachability: reachability))
+    public init(reachability: ScriptedLMStudioProbe = .reachable, models: [String] = []) {
+        state = Mutex(State(reachability: reachability, availableModels: models))
     }
 
     public func setReachability(_ probe: ScriptedLMStudioProbe) {
         state.withLock { $0.reachability = probe }
+    }
+
+    public func setModels(_ models: [String]) {
+        state.withLock { $0.availableModels = models }
     }
 
     /// Queues replies for the next completion requests.
@@ -76,10 +81,10 @@ public final class ScriptedLMStudio: Sendable {
         return configuration
     }
 
-    fileprivate func recordProbe() -> ScriptedLMStudioProbe {
+    fileprivate func recordProbe() -> (ScriptedLMStudioProbe, [String]) {
         state.withLock { state in
             state.probeCount += 1
-            return state.reachability
+            return (state.reachability, state.availableModels)
         }
     }
 
@@ -122,15 +127,20 @@ final class ScriptedLMStudioProtocol: URLProtocol, @unchecked Sendable {
         let box = Box(owner: self)
 
         if request.httpMethod?.uppercased() == "GET", url.path.hasSuffix("/models") {
-            let behaviour = fake?.recordProbe() ?? .unreachable
+            let (behaviour, models) = fake?.recordProbe() ?? (.unreachable, [])
             let loading = Task {
                 switch behaviour {
                 case .reachable:
                     let http = HTTPURLResponse(
                         url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                         headerFields: ["content-type": "application/json"])!
+                    let payload: [String: Any] = [
+                        "object": "list",
+                        "data": models.map { ["id": $0, "object": "model"] },
+                    ]
+                    let body = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"data\":[]}".utf8)
                     box.owner.client?.urlProtocol(box.owner, didReceive: http, cacheStoragePolicy: .notAllowed)
-                    box.owner.client?.urlProtocol(box.owner, didLoad: Data("{\"data\":[]}".utf8))
+                    box.owner.client?.urlProtocol(box.owner, didLoad: body)
                     box.owner.client?.urlProtocolDidFinishLoading(box.owner)
                 case .unreachable:
                     let http = HTTPURLResponse(
