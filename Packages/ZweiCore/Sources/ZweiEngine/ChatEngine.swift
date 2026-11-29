@@ -190,7 +190,11 @@ public actor ChatEngine {
             let callGuard = CallGuard()
             var extensions = [recorder.extension]
             if !configuration.tools.isEmpty {
-                extensions.append(Extension("zwei-tools", tools: configuration.tools.map { $0.kitTool(guard: callGuard) }))
+                let kitTools = configuration.tools.map { $0.kitTool(guard: callGuard) }
+                let hasGmail = configuration.tools.contains { $0.name.hasPrefix("gmail_") }
+                let sections: [PromptSection] =
+                    hasGmail ? [PromptSection("gmail-citations", tag: false, text: GmailTools.citationGuidance)] : []
+                extensions.append(Extension("zwei-tools", tools: kitTools, sections: sections))
             }
             let harness = try await Harness.open(
                 storage, models: models, extensions: extensions, settings: settings)
