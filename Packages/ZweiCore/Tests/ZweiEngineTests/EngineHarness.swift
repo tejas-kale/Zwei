@@ -34,9 +34,11 @@ final class EngineHarness: Sendable {
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
         labelling: Labelling = .none,
         openRouter: OpenRouter? = nil,
+        openRouterKey: String? = "sk-or-test-key",
         lmStudio: LMStudio? = nil,
         auditLog: any AuditLog = InMemoryAuditLog(),
-        tools: [ChatTool] = []
+        tools: [ChatTool] = [],
+        connections: ChatEngine.ConnectionStatus = ChatEngine.ConnectionStatus()
     ) async throws -> EngineHarness {
         let engine = try await ChatEngine.open(
             ChatEngine.Configuration(
@@ -49,7 +51,11 @@ final class EngineHarness: Sendable {
                 openRouter: openRouter,
                 lmStudio: lmStudio,
                 auditLog: auditLog,
-                tools: tools))
+                tools: tools,
+                connections: connections))
+        if openRouter != nil, let openRouterKey {
+            try await engine.setOpenRouterKey(openRouterKey)
+        }
         return EngineHarness(engine: engine, stream: await engine.events())
     }
 

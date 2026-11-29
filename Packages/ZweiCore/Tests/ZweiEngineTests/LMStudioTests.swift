@@ -177,12 +177,12 @@ import ZweiEngine
 
     @Test func macReachabilityCheckAndSetupGapReflectConfiguration() async throws {
         let harness = try await EngineHarness.make(providers: [ScriptedProvider.apple()])
-        #expect(harness.engine.missingSetup == [.macModelNotConfigured])
+        #expect(harness.engine.missingSetup.contains(.macModelNotConfigured))
         #expect(await harness.engine.checkMacReachability() == .notConfigured)
 
         let mac = ScriptedLMStudio(reachability: .reachable)
         try await harness.engine.configureLMStudio(.scripted(mac, model: Self.macModel))
-        #expect(harness.engine.missingSetup.isEmpty)
+        #expect(!harness.engine.missingSetup.contains(.macModelNotConfigured))
         try await harness.waitFor(.macReachabilityChanged(.reachable))
 
         mac.setReachability(.unreachable)
@@ -190,7 +190,7 @@ import ZweiEngine
         try await harness.waitFor(.macReachabilityChanged(.unreachable))
 
         try await harness.engine.configureLMStudio(nil)
-        #expect(harness.engine.missingSetup == [.macModelNotConfigured])
+        #expect(harness.engine.missingSetup.contains(.macModelNotConfigured))
         try await harness.waitFor(.macReachabilityChanged(.notConfigured))
     }
 }

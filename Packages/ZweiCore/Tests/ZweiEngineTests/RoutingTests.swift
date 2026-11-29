@@ -167,16 +167,18 @@ import ZweiEngine
 
         #expect(reply.author == .openRouter(Self.sonnet))
         #expect(apple.requests.isEmpty)
-        #expect(harness.engine.missingSetup.contains(.privateCloudComputeEntitlement))
+        #expect(harness.engine.missingSetup.contains(.privateCloudComputeNotEntitled))
         #expect(
-            harness.engine.missingSetup.first { $0 == .privateCloudComputeEntitlement }?.fallback.contains("OpenRouter")
+            harness.engine.missingSetup.first { $0 == .privateCloudComputeNotEntitled }?.fallback.contains("OpenRouter")
                 == true)
     }
 
-    @Test func withThePCCEntitlementAndMacNothingIsMissing() async throws {
+    @Test func withFullSetupNothingIsMissing() async throws {
         let harness = try await EngineHarness.make(
             providers: [ScriptedProvider.apple()],
-            lmStudio: .scripted(ScriptedLMStudio(), model: "qwen2.5-14b"))
+            openRouter: .scripted(ScriptedOpenRouter(), models: [Self.sonnet]),
+            lmStudio: .scripted(ScriptedLMStudio(), model: "qwen2.5-14b"),
+            connections: ChatEngine.ConnectionStatus(gmailConnected: true, xConnected: true))
         #expect(harness.engine.missingSetup.isEmpty)
     }
 

@@ -33,6 +33,9 @@ public enum ChatEvent: Sendable, Hashable {
     case approvalEnded(ApprovalID)
     /// The Mac's LM Studio reachability changed. Sent on subscribe and after each reachability check.
     case macReachabilityChanged(MacReachability)
+    /// What is missing from setup changed (OpenRouter key, Mac LM Studio, or Gmail/X connections). Sent on subscribe
+    /// and whenever setup state changes.
+    case setupStatusChanged([SetupGap])
 }
 
 /// The engine's watchdog on every provider call (kit issue 4: the kit's own HTTP timeout is an hour, and Apple's
@@ -75,30 +78,56 @@ public enum ChatEngineError: Error, Hashable, Sendable {
     case noPendingApproval(ApprovalID)
 }
 
-/// Something not set up that routing would use, as the app shows it.
-public enum SetupGap: Sendable, Hashable {
+/// Something not set up that routing or tools would use, as the app shows it.
+public enum SetupGap: Sendable, Hashable, CaseIterable {
     /// The app lacks Apple's Private Cloud Compute entitlement.
-    case privateCloudComputeEntitlement
+    case privateCloudComputeNotEntitled
     /// No LM Studio address or model is configured for the Mac step in P2 routing.
     case macModelNotConfigured
+    /// No OpenRouter API key is stored in the Keychain (or no OpenRouter models are configured).
+    case openRouterKeyMissing
+    /// Gmail is not connected.
+    case gmailNotConnected
+    /// X is not connected.
+    case xNotConnected
+
+    /// Whether this gap directly affects model routing, rather than optional tool connections.
+    public var affectsRouting: Bool {
+        switch self {
+        case .privateCloudComputeNotEntitled, .macModelNotConfigured, .openRouterKeyMissing: true
+        case .gmailNotConnected, .xNotConnected: false
+        }
+    }
 
     /// What is missing.
     public var title: String {
         switch self {
-        case .privateCloudComputeEntitlement: "No Private Cloud Compute entitlement"
+        case .privateCloudComputeNotEntitled: "No Private Cloud Compute entitlement"
         case .macModelNotConfigured: "No Mac model configured"
+        case .openRouterKeyMissing: "No OpenRouter API key"
+        case .gmailNotConnected: "Gmail not connected"
+        case .xNotConnected: "X not connected"
         }
     }
 
-    /// What routing does without it.
+    /// What routing or tools fall back to without it.
     public var fallback: String {
         switch self {
-        case .privateCloudComputeEntitlement:
+        case .privateCloudComputeNotEntitled:
             "P0 and P1 chats go straight to OpenRouter, with zero data retention. P2 chats stay on-device "
                 + "(or on your Mac when reachable), and reach OpenRouter only when you approve each call."
         case .macModelNotConfigured:
             "P2 chats that exceed on-device limits skip the Mac and go to Private Cloud Compute, or to OpenRouter "
                 + "only when you approve each call."
+        case .openRouterKeyMissing:
+            "P0 and P1 chats rely on Private Cloud Compute only, with no fallback or stronger model. P2 chats "
+                + "stay on-device, your Mac and Private Cloud Compute, with no OpenRouter fallback."
+        case .gmailNotConnected:
+            "Gmail search and email summary tools are unavailable until you connect Gmail in Settings. Normal "
+                + "chat routing is unaffected."
+        case .xNotConnected:
+            "X search, user posts, bookmarks and lists are unavailable until you connect X in Settings. Normal "
+                + "chat routing is unaffected."
         }
     }
 }

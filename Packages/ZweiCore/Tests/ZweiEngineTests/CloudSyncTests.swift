@@ -248,6 +248,83 @@ import ZweiEngine
         _ = try await mac.settledReply(in: chat.id)
     }
 
+    @Test func auditRecordsSyncAcrossDevicesWithZeroContentFields() async throws {
+        let phoneAudit = SyncedAuditLog(local: InMemoryAuditLog(), cloud: cloud)
+        let macAudit = SyncedAuditLog(local: InMemoryAuditLog(), cloud: cloud)
+
+        let phoneApple = ScriptedProvider.apple()
+        phoneApple.script(.text("Kept private."))
+        let phone = try await EngineHarness.make(
+            providers: [phoneApple],
+            store: SyncedChatStore(local: InMemoryChatStore(), cloud: cloud),
+            auditLog: phoneAudit)
+        let chat = try await phone.engine.newChat()
+        try await phone.engine.send("My secret IBAN is DE89370400440532013000", label: .p2, in: chat.id)
+        _ = try await phone.settledReply(in: chat.id)
+
+        let phoneRecords = try await eventually(.seconds(5)) {
+            let records = try await phoneAudit.records()
+            return records.isEmpty ? nil : records
+        }
+        #expect(phoneRecords.count == 1)
+
+        // Cloud records for the audit log hold only content-free metadata: no encrypted fields, no text.
+        let auditWrites = await cloud.writes.filter { $0.id.type == AuditRecords.recordType }
+        #expect(auditWrites.count == 1)
+        let written = try #require(auditWrites.first)
+        #expect(written.encrypted.isEmpty)
+        #expect(
+            Set(written.plain.keys) == [
+                .timestamp, .tier, .kind, .modelProvider, .modelName, .zeroRetention, .inputTokens, .outputTokens,
+                .succeeded,
+            ])
+        let allStrings = written.plain.values.compactMap(\.string)
+        #expect(!allStrings.contains { $0.contains("DE893704") || $0.contains("Kept private") })
+
+        // The Mac pulls the phone's audit record.
+        let macRecords = try await macAudit.records()
+        #expect(macRecords == phoneRecords)
+
+        // A call on the Mac syncs back to the phone, sorted oldest first with no duplicates.
+        let macApple = ScriptedProvider.apple()
+        macApple.script(.text("Mac answer."))
+        let mac = try await EngineHarness.make(
+            providers: [macApple],
+            store: SyncedChatStore(local: InMemoryChatStore(), cloud: cloud),
+            auditLog: macAudit)
+        try await mac.engine.send("Follow-up on Mac", label: .p2, in: chat.id)
+        _ = try await mac.settledReply(in: chat.id)
+
+        let combinedOnPhone = try await eventually(.seconds(5)) {
+            await phoneAudit.refresh()
+            let records = try await phoneAudit.records()
+            return records.count >= 2 ? records : nil
+        }
+        #expect(combinedOnPhone.count == 2)
+        #expect(Set(combinedOnPhone.map(\.id)).count == 2)
+        #expect(combinedOnPhone[0].time <= combinedOnPhone[1].time)
+    }
+
+    @Test func auditRecordsMadeOfflineSyncOnceTheCloudIsBack() async throws {
+        let phoneAudit = SyncedAuditLog(local: InMemoryAuditLog(), cloud: cloud)
+        let macAudit = SyncedAuditLog(local: InMemoryAuditLog(), cloud: cloud)
+
+        await cloud.setOffline(true)
+        let record = AuditRecord(
+            time: Date(), tier: .p2, kind: .classify, model: .appleOnDevice,
+            zeroRetention: true, tokensIn: 12, tokensOut: 4, succeeded: true)
+        try await phoneAudit.append(record)
+        #expect(await phoneAudit.hasPendingChanges)
+        #expect(await cloud.writes.filter { $0.id.type == AuditRecords.recordType }.isEmpty)
+
+        await cloud.setOffline(false)
+        await phoneAudit.refresh()
+        #expect(await !phoneAudit.hasPendingChanges)
+
+        let macRecords = try await macAudit.records()
+        #expect(macRecords == [record])
+    }
+
     // MARK: Helpers
 
     /// A device: its own engine, local store and in-memory working state, syncing through the shared cloud.
