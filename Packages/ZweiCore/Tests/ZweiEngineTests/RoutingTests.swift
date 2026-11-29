@@ -34,4 +34,98 @@ import ZweiEngine
             return false
         })
     }
+
+    /// PCC failures, in the kit's wording for Apple's errors.
+    static let pccFailures: [ScriptedReply] = [
+        .failure("Private Cloud Compute quota limit reached until 2026-11-30T00:00:00Z: daily limit"),
+        .failure("The input exceeds the context window: 40000 tokens, limit 32768"),
+        .failure("Network error reaching Private Cloud Compute: offline"),
+    ]
+
+    @Test(arguments: pccFailures)
+    func aPCCFailureFallsBackToOpenRouter(_ failure: ScriptedReply) async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(.text("Earlier answer."), failure)
+        let openRouter = ScriptedOpenRouter()
+        openRouter.script(.text("From OpenRouter."))
+        let audit = InMemoryAuditLog()
+        let harness = try await EngineHarness.make(
+            providers: [apple], openRouter: .scripted(openRouter, models: [Self.sonnet, Self.gpt]), auditLog: audit)
+        let chat = try await harness.engine.newChat()
+        try await harness.engine.send("First", label: .p1, in: chat.id)
+        _ = try await harness.settledReply(number: 1, in: chat.id)
+
+        try await harness.engine.send("Second", label: .p1, in: chat.id)
+        let reply = try await harness.settledReply(number: 2, in: chat.id)
+
+        #expect(reply.status == .complete)
+        #expect(reply.text == "From OpenRouter.")
+        #expect(reply.author == .openRouter(Self.sonnet))
+        #expect(apple.receivedPrompts == ["First", "Second"])
+        #expect(openRouter.requests.map(\.model) == [Self.sonnet])
+        #expect(openRouter.requests.map(\.requiresZeroRetention) == [true])
+        // OpenRouter gets the whole chat, with the prompt once.
+        #expect(openRouter.requests.map(\.prompt) == ["Second"])
+        #expect(try await harness.engine.messages(in: chat.id).map(\.text) == ["First", "Earlier answer.", "Second", "From OpenRouter."])
+        let records = try await eventually(.seconds(5)) {
+            let records = try await audit.records()
+            return records.count >= 3 ? records : nil
+        }
+        #expect(records.map(\.model) == [.applePrivateCloudCompute, .applePrivateCloudCompute, .openRouter(Self.sonnet)])
+        #expect(records.map(\.succeeded) == [true, false, true])
+    }
+
+    @Test func aLongChatThatOverflowsPCCEscalatesRatherThanBeingCompacted() async throws {
+        // Enough history (about 30K tokens) that the kit could summarise older turns to make room.
+        let long = String(repeating: "Lots of detail about the trip. ", count: 4_000)
+        let apple = ScriptedProvider.apple(tokensPerSecond: nil)
+        apple.script(
+            .text(long), .failure("The input exceeds the context window: 40000 tokens, limit 32768"),
+            .text("A summary PCC should never be asked for."), .text("PCC should not be asked again."))
+        let openRouter = ScriptedOpenRouter()
+        openRouter.script(.text("From OpenRouter."))
+        let harness = try await EngineHarness.make(
+            providers: [apple], openRouter: .scripted(openRouter, models: [Self.sonnet]))
+        let chat = try await harness.engine.newChat()
+        try await harness.engine.send("Tell me everything", label: .p1, in: chat.id)
+        _ = try await harness.settledReply(number: 1, in: chat.id)
+
+        try await harness.engine.send("And now?", label: .p1, in: chat.id)
+        let reply = try await harness.settledReply(number: 2, in: chat.id)
+
+        #expect(reply.author == .openRouter(Self.sonnet))
+        #expect(reply.text == "From OpenRouter.")
+        #expect(apple.receivedPrompts == ["Tell me everything", "And now?"])
+    }
+
+    @Test func aPCCFailureWithNoOpenRouterEndsTheReplyWithPCCsError() async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(.failure("Network error reaching Private Cloud Compute: offline"))
+        let harness = try await EngineHarness.make(providers: [apple])
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.send("Hi", label: .p1, in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
+
+        #expect(reply.status == .failed(.providerError("Network error reaching Private Cloud Compute: offline")))
+        #expect(reply.author == .applePrivateCloudCompute)
+    }
+
+    @Test func aPCCTimeoutFallsBackToOpenRouter() async throws {
+        let apple = ScriptedProvider.apple()
+        apple.script(.stall(for: .seconds(2)))
+        let openRouter = ScriptedOpenRouter()
+        openRouter.script(.text("From OpenRouter."))
+        let harness = try await EngineHarness.make(
+            providers: [apple], callTimeout: CallTimeout(idle: .milliseconds(300), total: .seconds(5)),
+            openRouter: .scripted(openRouter, models: [Self.sonnet]))
+        let chat = try await harness.engine.newChat()
+
+        try await harness.engine.send("Hi", label: .p0, in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
+
+        #expect(reply.status == .complete)
+        #expect(reply.author == .openRouter(Self.sonnet))
+        #expect(openRouter.requests.map(\.prompt) == ["Hi"])
+    }
 }
