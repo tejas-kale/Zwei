@@ -24,6 +24,10 @@ Engine tests drive `ChatEngine` through its public API against `ScriptedProvider
 provider hook, so the kit's real agent loop runs. `OnDeviceModelTests` and `OnDeviceClassifierTests` use Apple's real on-device model and are
 skipped where the model is unavailable.
 
+OpenRouter tests use `ScriptedOpenRouter`, a fake served on the wire through a `URLProtocol` on the engine's own
+network session, so they can check each request's model, key and `provider.zdr` routing. Audit tests read the
+`InMemoryAuditLog` the engine wrote to.
+
 ## App
 
 ```sh
@@ -45,4 +49,6 @@ To run on a simulator, open `Zwei.xcodeproj` in Xcode and pick an iPhone simulat
 
 The app keeps its data in Application Support (`~/Library/Application Support/Zwei` for an unsandboxed build,
 inside the app's container when sandboxed): `Chats/` (one JSON file per chat) and `working-state.sqlite` (the kit's
-per-device store, which must never be synced).
+per-device store, which must never be synced), and `audit-log.jsonl` (one content-free record per model call). The
+OpenRouter key lives only in the Keychain (service `com.tejaskale.zwei.models`, synced through iCloud Keychain); the
+OpenRouter model list is in user defaults (`openRouterModels`).

@@ -9,6 +9,7 @@ struct ChatListView: View {
     @State private var renaming: ChatSummary?
     @State private var newTitle = ""
     @State private var showingAcknowledgements = false
+    @State private var showingSettings = false
 
     var body: some View {
         List(selection: $selection) {
@@ -41,6 +42,9 @@ struct ChatListView: View {
                 .disabled(!model.isReady)
             }
             ToolbarItem(placement: .secondaryAction) {
+                Button("Settings", systemImage: "gearshape") { showingSettings = true }
+            }
+            ToolbarItem(placement: .secondaryAction) {
                 Button("Acknowledgements", systemImage: "info.circle") { showingAcknowledgements = true }
             }
         }
@@ -53,6 +57,15 @@ struct ChatListView: View {
                 renaming = nil
             }
             Button("Cancel", role: .cancel) { renaming = nil }
+        }
+        .sheet(isPresented: $showingSettings) {
+            NavigationStack {
+                SettingsView()
+                    .toolbar { Button("Done") { showingSettings = false } }
+            }
+            #if os(macOS)
+                .frame(minWidth: 480, minHeight: 520)
+            #endif
         }
         .sheet(isPresented: $showingAcknowledgements) {
             NavigationStack {

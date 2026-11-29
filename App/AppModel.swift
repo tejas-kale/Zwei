@@ -18,12 +18,16 @@ final class AppModel {
 
     private var engine: ChatEngine?
     private var listener: Task<Void, Never>?
+    /// The audit log the engine writes to, for the audit log screen.
+    private(set) var auditLog: (any AuditLog)?
 
     /// Opens the engine and starts following its events.
     func start(_ configuration: () throws -> ChatEngine.Configuration) async {
         guard engine == nil else { return }
         do {
-            let engine = try await ChatEngine.open(configuration())
+            let configuration = try configuration()
+            auditLog = configuration.auditLog
+            let engine = try await ChatEngine.open(configuration)
             self.engine = engine
             let events = await engine.events()
             for chat in await engine.chats() {
@@ -107,6 +111,22 @@ final class AppModel {
     }
 
     @discardableResult
+    /// Saves the OpenRouter key to the Keychain (synced through iCloud Keychain), or removes it when empty.
+    func setOpenRouterKey(_ key: String) async {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        await perform { try await $0.setOpenRouterKey(trimmed.isEmpty ? nil : trimmed) }
+    }
+
+    /// Every audit record, newest first.
+    func auditRecords() async -> [AuditRecord] {
+        do {
+            return try await auditLog?.records().reversed() ?? []
+        } catch {
+            lastError = "The audit log could not be read: \(error)"
+            return []
+        }
+    }
+
     private func perform<T>(_ intent: (ChatEngine) async throws -> T) async -> T? {
         guard let engine else { return nil }
         do {
@@ -133,8 +153,22 @@ extension AppModel {
             labelling: Labelling(
                 classifier: OnDeviceClassifier(),
                 // Training examples hold message text: device-local, never synced.
-                examples: JSONLinesTrainingExampleStore(url: support.appendingPathComponent("training-examples.jsonl"))))
+                examples: JSONLinesTrainingExampleStore(url: support.appendingPathComponent("training-examples.jsonl"))),
+            openRouter: OpenRouter(models: openRouterModels),
+            // The OpenRouter key: Keychain only, synced through iCloud Keychain.
+            credentials: .keychain(service: "com.tejaskale.zwei.models"),
+            auditLog: JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl")))
     }
+
+    /// The OpenRouter models, most preferred first, as set in Settings. Read when the engine opens.
+    static var openRouterModels: [String] {
+        let saved = UserDefaults.standard.string(forKey: openRouterModelsKey) ?? ""
+        let models = saved.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return models.isEmpty ? ["anthropic/claude-sonnet-4.5"] : models
+    }
+
+    static let openRouterModelsKey = "openRouterModels"
 
     /// A model on a scripted fake, for previews.
     static func preview() -> AppModel {
