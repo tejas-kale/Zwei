@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zwei memory: the derived views</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #FFFFFF;  --surface: #FFFFFF;  --sunken: #F2F4F4;
+    --text: #16181A;  --muted: #5A6066;  --border: #D8DBDD;
+    --accent: #0F6E5A;  --accent-ink: #0C5F4E;  --on-accent: #FFFFFF;
+    --good: #1B7A44;  --warn: #8A5A00;  --bad: #B3261E;
+    --series-1: #0F6E5A;  --series-2: #C2410C;  --series-3: #3B5BA9;  --series-4: #8E3B8A;  --series-5: #6B7280;
+    --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-head: ui-serif, "Iowan Old Style", Charter, Georgia, serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --radius: 8px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg: #131516;  --surface: #1B1E20;  --sunken: #0D0F10;
+      --text: #ECEDEE;  --muted: #A1A7AD;  --border: #30353A;
+      --accent: #4FC3A1;  --accent-ink: #6AD1B2;  --on-accent: #06261D;
+      --good: #62C98B;  --warn: #E0B04C;  --bad: #F28B82;
+      --series-1: #4FC3A1;  --series-2: #F29B66;  --series-3: #8FA8F0;  --series-4: #D58BD0;  --series-5: #9CA3AF;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #131516;  --surface: #1B1E20;  --sunken: #0D0F10;
+    --text: #ECEDEE;  --muted: #A1A7AD;  --border: #30353A;
+    --accent: #4FC3A1;  --accent-ink: #6AD1B2;  --on-accent: #06261D;
+    --good: #62C98B;  --warn: #E0B04C;  --bad: #F28B82;
+    --series-1: #4FC3A1;  --series-2: #F29B66;  --series-3: #8FA8F0;  --series-4: #D58BD0;  --series-5: #9CA3AF;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 40px 16px 96px; background: var(--bg); color: var(--text);
+         font: 16px/1.6 var(--font-body); -webkit-font-smoothing: antialiased; }
+  .page { max-width: 1040px; margin: 0 auto; display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 40px; }
+  main > * { max-width: 720px; }
+  h1, h2, h3 { font-family: var(--font-head); line-height: 1.25; margin: 0; }
+  h1 { font-size: 30px; margin-bottom: 8px; }
+  h2 { font-size: 21px; margin: 40px 0 12px; scroll-margin-top: 20px; }
+  p, ul, ol { margin: 0 0 12px; }
+  a { color: var(--accent-ink); }
+  code { font-family: var(--font-mono); font-size: 0.86em; background: var(--sunken); padding: 1px 4px; border-radius: 4px; }
+  .eyebrow, .meta { font: 12px var(--font-mono); color: var(--muted); letter-spacing: 0.04em; }
+  .eyebrow { text-transform: uppercase; margin-bottom: 8px; }
+  .meta { margin-bottom: 20px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .btn { border: 1px solid var(--border); background: var(--surface); border-radius: 6px; padding: 4px 10px; font-size: 13px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .answer, .next { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent);
+                   border-radius: var(--radius); padding: 14px 16px; }
+  .answer > :last-child, .next > :last-child, .note > :last-child { margin-bottom: 0; }
+  .label { font: 600 11px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent-ink); margin-bottom: 4px; }
+  .next { margin-top: 40px; }
+  nav[data-part="nav"] { position: sticky; top: 24px; align-self: start; font-size: 13px; }
+  nav[data-part="nav"] a { display: block; padding: 4px 0 4px 10px; border-left: 2px solid var(--border); color: var(--muted); text-decoration: none; }
+  nav[data-part="nav"] a:hover { color: var(--text); border-color: var(--accent); }
+  nav[data-part="nav"] .btn { margin-top: 16px; }
+  .prov { margin-top: 48px; border-top: 1px solid var(--border); padding-top: 12px; font-size: 13px; color: var(--muted); }
+  .prov summary { cursor: pointer; }
+  .prov dl { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 12px; margin: 12px 0 0; }
+  .prov dt { font-family: var(--font-mono); font-size: 12px; }
+  .prov dd { margin: 0; }
+  .prov ul { margin: 0; padding-left: 18px; }
+  .note { border: 1px solid var(--border); background: var(--sunken); border-radius: var(--radius); padding: 10px 14px; margin: 0 0 12px; font-size: 15px; }
+  .note.warn { border-color: var(--warn); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; margin: 0 0 12px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font: 600 12px var(--font-mono); color: var(--muted); }
+  .scroll { overflow-x: auto; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 0 0 16px; }
+  .stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; }
+  .stat b { display: block; font: 600 18px var(--font-head); }
+  .stat span { font-size: 13px; color: var(--muted); }
+  figure { margin: 0 0 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
+  figure svg { display: block; width: 100%; height: auto; }
+  figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  svg text { font-family: var(--font-body); fill: var(--muted); font-size: 11px; }
+  svg .box { fill: var(--surface); stroke: var(--border); }
+  svg .on { stroke: var(--accent); stroke-width: 2; }
+  svg text.ink { fill: var(--text); }
+  svg text.hd { font-weight: 600; fill: var(--text); font-size: 12px; }
+  svg .edge { stroke: var(--border); fill: none; }
+  svg .edge.on { stroke: var(--accent); stroke-width: 1.5; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: 13px; margin-bottom: 8px; }
+  .controls label { display: inline-flex; gap: 6px; align-items: center; }
+  @media (max-width: 860px) {
+    .page { grid-template-columns: 1fr; gap: 0; }
+    nav[data-part="nav"] { display: none; }
+    body { padding-top: 24px; }
+  }
+  @media print {
+    body { background: #fff; padding: 0; }
+    nav[data-part="nav"], [data-theme-toggle] { display: none; }
+    .page { display: block; }
+    h2, figure, table { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <nav data-part="nav" aria-label="On this page">
+    <a href="#s1">The model</a>
+    <a href="#s2">See each view</a>
+    <a href="#s3">Vocabulary</a>
+    <a href="#s4">Mistakes to avoid</a>
+    <a href="#s5">Neighbouring ideas</a>
+    <button class="btn" type="button" data-theme-toggle>Theme: auto</button>
+  </nav>
+
+  <main>
+    <div class="eyebrow">Concept explainer · Zwei memory</div>
+    <h1>Recent, Timeline and Links: Zwei's derived views</h1>
+    <div class="meta">5 min read · 2026-11-30</div>
+
+    <div class="answer" data-part="answer">
+      <div class="label">Answer</div>
+      <p>The derived views are three indexes that code rebuilds from Topic notes and Source after every change: <b>Recent</b> (what is new), <b>Timeline</b> (when things happened) and <b>Links</b> (what connects to what). Nobody writes them, so they can never drift from the notes, and they give the Reader cheap starting points instead of searching the whole Chat every turn.</p>
+    </div>
+
+    <h2 id="s1">The model</h2>
+    <p>Memory has two written layers and one computed layer. Source records everything that appeared in the Chat. The Writer reads Source and keeps Topic notes, each citing the Source entries it rests on; Core is the one note always in context. The derived views are then computed from those two layers, the way a book's index is computed from its pages.</p>
+    <div class="stats">
+      <div class="stat"><b>1. Source</b><span>Append-only record of the Chat. Written by the app as things happen.</span></div>
+      <div class="stat"><b>2. Topic notes + Core</b><span>Written by the Writer (and your hand edits), citing Source.</span></div>
+      <div class="stat"><b>3. Derived views</b><span>Recomputed by code from 1 and 2. No model, no you.</span></div>
+      <div class="stat"><b>4. Reader</b><span>Starts from Core + Recent, then follows Links or searches.</span></div>
+    </div>
+    <p>Because step 3 is pure code, it is cheap, deterministic and always consistent: forget a note and every view loses it on the next rebuild, with nothing to clean up by hand.</p>
+
+    <h2 id="s2">See each view</h2>
+    <p>A toy memory: six Source entries and three Topic notes. Pick a view to see which items feed it and what it shows.</p>
+    <figure>
+      <div class="controls" role="radiogroup" aria-label="View">
+        <label><input type="radio" name="view" value="recent" checked> Recent</label>
+        <label><input type="radio" name="view" value="timeline"> Timeline</label>
+        <label><input type="radio" name="view" value="links"> Links</label>
+      </div>
+      <svg id="fig" viewBox="0 0 680 300" role="img" aria-label="Source entries on the left, Topic notes in the middle, the selected derived view on the right">
+        <text class="hd" x="10" y="18">Source</text>
+        <text class="hd" x="250" y="18">Topic notes</text>
+        <text class="hd" x="470" y="18" id="vtitle">Recent</text>
+        <g id="edges"></g>
+        <g id="src"></g>
+        <g id="notes"></g>
+        <rect class="box" x="460" y="28" width="212" height="262" rx="6"/>
+        <g id="out"></g>
+      </svg>
+      <figcaption id="cap">Recent shows the newest Source entries and the most recently changed notes: what the Reader sees first each turn.</figcaption>
+    </figure>
+
+    <h2 id="s3">Vocabulary</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Term</th><th>Plain meaning</th><th>Used in a sentence</th></tr></thead>
+      <tbody>
+        <tr><td><b>Derived view</b></td><td>An index computed from notes and Source; never written.</td><td>"Don't let the Writer edit Timeline; it's a derived view, so fix the note it came from."</td></tr>
+        <tr><td><b>Recent</b></td><td>The newest Source entries and most recently changed notes.</td><td>"The Reader answered without a search because the fact was already in Recent."</td></tr>
+        <tr><td><b>Timeline</b></td><td>Dated events across all notes, in date order.</td><td>"'What did I do in March?' is a Timeline query, not a grep."</td></tr>
+        <tr><td><b>Links</b></td><td>Note-to-note references, and note-to-Source citations.</td><td>"Before Forget, Links tells us which other notes cite the same message."</td></tr>
+        <tr><td><b>Rebuild</b></td><td>Recomputing the views after notes or Source change.</td><td>"After a Redaction we rebuild, so the forgotten event leaves Timeline too."</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2 id="s4">Mistakes to avoid</h2>
+    <div class="note warn"><p><b>Treating a view as a store.</b> If anything writes to Timeline directly, it can disagree with the notes, and Forget would have two places to clean. Fix the note; the view follows.</p></div>
+    <div class="note warn"><p><b>Confusing Recent with Core.</b> Core is chosen by the Writer for importance and bounded in size; Recent is chosen by time alone. A fact can be in one and not the other.</p></div>
+    <div class="note warn"><p><b>Expecting Timeline to know undated things.</b> It only holds what a note states with a date. "I moved to Berlin" without a date never appears there.</p></div>
+
+    <h2 id="s5">Neighbouring ideas</h2>
+    <div class="scroll"><table>
+      <thead><tr><th></th><th>Written by</th><th>Answers</th><th>Cost to the Reader</th></tr></thead>
+      <tbody>
+        <tr><td><b>Core</b></td><td>Writer</td><td>What always matters about you</td><td>Always in context</td></tr>
+        <tr><td><b>Topic notes</b></td><td>Writer, your edits</td><td>What Zwei knows on a subject</td><td>One read per note</td></tr>
+        <tr><td><b>Recent</b></td><td>Code</td><td>What just happened</td><td>In context each turn</td></tr>
+        <tr><td><b>Timeline</b></td><td>Code</td><td>When things happened</td><td>One lookup</td></tr>
+        <tr><td><b>Links</b></td><td>Code</td><td>What relates to what; where a claim came from</td><td>One hop per link</td></tr>
+        <tr><td><b>Search over Source</b> (GrepMem)</td><td>Nobody; it is a tool</td><td>Exact words ever said</td><td>Slowest; the fallback</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="next" data-part="next">
+      <div class="label">Next action</div>
+      <p>Go back to the chat and answer the next grilling round on <a href="https://github.com/tejas-kale/Zwei/issues/29">What are memory's parts in Zwei's domain?</a></p>
+    </div>
+
+    <footer class="prov" data-part="provenance">
+      <details>
+        <summary>Provenance: prompt, sources, not checked</summary>
+        <dl>
+          <dt>Prompt</dt><dd data-prov="prompt">"All three. Also, as an aside, using /explain, explain what these derived views are and why they are useful."</dd>
+          <dt>Written</dt><dd>2026-11-30 · Claude Code, Opus 5.5</dd>
+          <dt>Sources</dt><dd data-prov="sources"><ul>
+            <li><a href="https://github.com/Qi202/SoMem">SoMem README</a>: the runtime derives Graph, Timeline and Recent; the Reader starts from Core, Recent and a file inventory.</li>
+            <li><code>GLOSSARY.md</code>: Source, Topic note, Core, Writer, Reader, Forget, Recent, Timeline, Links.</li>
+            <li>Decisions in this session on <a href="https://github.com/tejas-kale/Zwei/issues/29">issue 29</a>.</li>
+          </ul></dd>
+          <dt>Not checked</dt><dd data-prov="not-checked"><ul>
+            <li>How SoMem computes each view in code (only the README was read, not the paper or source).</li>
+            <li>The toy example and the "cost to the Reader" column are illustrative, not measured.</li>
+          </ul></dd>
+        </dl>
+      </details>
+    </footer>
+  </main>
+</div>
+
+<script>
+(function () {
+  var doc = document, root = doc.documentElement;
+  function all(sel, el) { return Array.prototype.slice.call((el || doc).querySelectorAll(sel)); }
+  all('[data-theme-toggle]').forEach(function (btn) {
+    var modes = ['auto', 'light', 'dark'], i = 0;
+    btn.addEventListener('click', function () {
+      i = (i + 1) % 3;
+      if (modes[i] === 'auto') root.removeAttribute('data-theme'); else root.setAttribute('data-theme', modes[i]);
+      btn.textContent = 'Theme: ' + modes[i];
+    });
+  });
+
+  var NS = 'http://www.w3.org/2000/svg';
+  var src = [
+    { id: 'S1', t: '3 Mar: "Signed the Berlin flat lease"' },
+    { id: 'S2', t: '9 Mar: "Ran 10 km in 52 min"' },
+    { id: 'S3', t: '14 Apr: "Moving in on 1 May"' },
+    { id: 'S4', t: '2 Nov: Gmail read, landlord email' },
+    { id: 'S5', t: '28 Nov: "Half-marathon is 15 Mar"' },
+    { id: 'S6', t: '30 Nov: "Remind me about rent"' }
+  ];
+  var notes = [
+    { id: 'N1', t: 'Berlin flat', cites: ['S1', 'S3', 'S4', 'S6'], links: ['N3'], changed: '30 Nov' },
+    { id: 'N2', t: 'Running', cites: ['S2', 'S5'], links: [], changed: '28 Nov' },
+    { id: 'N3', t: 'Core', cites: ['S1', 'S5'], links: ['N1', 'N2'], changed: '28 Nov' }
+  ];
+  var views = {
+    recent: { title: 'Recent', feed: { S5: 1, S6: 1, N1: 1, N2: 1 }, edges: false,
+      out: ['S6 · 30 Nov · rent reminder', 'S5 · 28 Nov · half-marathon', 'Berlin flat · changed 30 Nov', 'Running · changed 28 Nov'],
+      cap: 'Recent shows the newest Source entries and the most recently changed notes: what the Reader sees first each turn.' },
+    timeline: { title: 'Timeline', feed: { N1: 1, N2: 1 }, edges: false,
+      out: ['3 Mar 2026 · lease signed (Berlin flat)', '9 Mar · 10 km in 52 min (Running)', '14 Apr · move date set (Berlin flat)', '1 May · move in (Berlin flat)', '15 Mar 2027 · half-marathon (Running)'],
+      cap: 'Timeline pulls every dated event out of the notes and sorts it, so "what happened in March?" needs no search. Undated facts never appear.' },
+    links: { title: 'Links', feed: { N1: 1, N2: 1, N3: 1, S1: 1, S2: 1, S3: 1, S4: 1, S5: 1, S6: 1 }, edges: true,
+      out: ['Core → Berlin flat, Running', 'Berlin flat → Core', 'S1 cited by Berlin flat, Core', 'S5 cited by Running, Core', 'S4 cited by Berlin flat'],
+      cap: 'Links records which notes cite which Source entries and refer to each other. It lets the Reader follow evidence, and shows what Forget would touch.' }
+  };
+  function el(name, attrs, text) {
+    var e = doc.createElementNS(NS, name);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (text) e.textContent = text;
+    return e;
+  }
+  var gS = doc.getElementById('src'), gN = doc.getElementById('notes'), gE = doc.getElementById('edges'), gO = doc.getElementById('out');
+  var pos = {};
+  src.forEach(function (s, i) {
+    var y = 30 + i * 44; pos[s.id] = { x: 210, y: y + 18 };
+    var r = el('rect', { 'class': 'box', x: 10, y: y, width: 200, height: 36, rx: 5, 'data-id': s.id });
+    gS.appendChild(r);
+    gS.appendChild(el('text', { x: 18, y: y + 22, 'class': 'ink' }, s.id + '  ' + s.t.slice(0, 25) + '…'));
+  });
+  notes.forEach(function (n, i) {
+    var y = 50 + i * 80; pos[n.id] = { x: 250, y: y + 22 };
+    gN.appendChild(el('rect', { 'class': 'box', x: 250, y: y, width: 180, height: 44, rx: 5, 'data-id': n.id }));
+    gN.appendChild(el('text', { x: 260, y: y + 20, 'class': 'ink' }, n.t));
+    gN.appendChild(el('text', { x: 260, y: y + 36 }, 'cites ' + n.cites.join(', ')));
+  });
+  notes.forEach(function (n) {
+    n.cites.forEach(function (c) {
+      gE.appendChild(el('line', { 'class': 'edge', x1: pos[c].x, y1: pos[c].y, x2: pos[n.id].x, y2: pos[n.id].y }));
+    });
+  });
+  function show(v) {
+    var V = views[v];
+    doc.getElementById('vtitle').textContent = V.title;
+    doc.getElementById('cap').textContent = V.cap;
+    all('rect[data-id]').forEach(function (r) { r.classList.toggle('on', !!V.feed[r.getAttribute('data-id')]); });
+    all('line.edge').forEach(function (l) { l.classList.toggle('on', V.edges); });
+    while (gO.firstChild) gO.removeChild(gO.firstChild);
+    V.out.forEach(function (line, i) {
+      gO.appendChild(el('text', { x: 470, y: 56 + i * 30, 'class': 'ink' }, line));
+    });
+  }
+  all('input[name="view"]').forEach(function (r) { r.addEventListener('change', function () { show(r.value); }); });
+  show('recent');
+})();
+</script>
+</body>
+</html>
