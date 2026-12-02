@@ -5,11 +5,12 @@ import Testing
 import ZweiConnectors
 import ZweiDomain
 
-/// Gmail OAuth 2.0 with PKCE: read-only scope only, token exchange, automatic refresh and clean disconnect.
+/// Google OAuth 2.0 with PKCE: parameterised scopes (Gmail + Calendar), one-off re-consent, token exchange,
+/// automatic refresh and clean disconnect.
 @Suite struct GmailOAuthTests {
     static let clientID = "1234567890-abcdef.apps.googleusercontent.com"
 
-    @Test func authorizationRequestUsesPKCEAndOnlyReadOnlyScope() throws {
+    @Test func authorizationRequestUsesPKCEAndDefaultScopes() throws {
         let config = GmailOAuthConfiguration(clientID: Self.clientID)
         let request = GmailOAuth.makeAuthorizationRequest(configuration: config)
 
@@ -24,9 +25,12 @@ import ZweiDomain
         #expect(items["response_type"] == "code")
         #expect(items["access_type"] == "offline")
         #expect(items["prompt"] == "consent")
-        // Only gmail.readonly is ever requested.
-        #expect(items["scope"] == "https://www.googleapis.com/auth/gmail.readonly")
+        // Default scopes include both Gmail read-only and Google Calendar events.
+        let requestedScopes = Set((items["scope"] ?? "").split(whereSeparator: \.isWhitespace).map(String.init))
+        #expect(requestedScopes == Set([GmailOAuth.gmailReadOnlyScope, GmailOAuth.calendarEventsScope]))
         #expect(GmailOAuth.readOnlyScope == "https://www.googleapis.com/auth/gmail.readonly")
+        #expect(GmailOAuth.calendarEventsScope == "https://www.googleapis.com/auth/calendar.events")
+        #expect(request.scopes == GmailOAuth.defaultScopes)
         // PKCE S256 challenge matches SHA-256 of the code verifier.
         #expect(items["code_challenge_method"] == "S256")
         #expect(!request.pkce.codeVerifier.isEmpty)
@@ -37,6 +41,75 @@ import ZweiDomain
         #expect(items["code_challenge"] == expectedChallenge)
         #expect(items["state"] == request.state)
         #expect(!request.state.isEmpty)
+    }
+
+    @Test func authorizationRequestHonoursCustomParameterisedScopes() throws {
+        let customScopes = [GmailOAuth.gmailReadOnlyScope]
+        let config = GmailOAuthConfiguration(clientID: Self.clientID, scopes: customScopes)
+        let request = GmailOAuth.makeAuthorizationRequest(configuration: config)
+
+        let components = try #require(URLComponents(url: request.url, resolvingAgainstBaseURL: false))
+        let items = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        #expect(items["scope"] == GmailOAuth.gmailReadOnlyScope)
+        #expect(request.scopes == customScopes)
+
+        // Per-request override also works without mutating the configuration.
+        let overrideScopes = [GmailOAuth.gmailReadOnlyScope, GmailOAuth.calendarEventsScope]
+        let overrideRequest = GmailOAuth.makeAuthorizationRequest(configuration: config, scopes: overrideScopes)
+        let overrideComponents = try #require(URLComponents(url: overrideRequest.url, resolvingAgainstBaseURL: false))
+        let overrideItems = Dictionary(
+            uniqueKeysWithValues: (overrideComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        #expect(overrideItems["scope"] == overrideScopes.joined(separator: " "))
+        #expect(overrideRequest.scopes == overrideScopes)
+    }
+
+    @Test func existingGmailOnlyUserNeedsOneOffReconsentForCalendar() async throws {
+        let mock = MockOAuthServer()
+        let combinedScope = "\(GmailOAuth.gmailReadOnlyScope) \(GmailOAuth.calendarEventsScope)"
+        mock.enqueue(
+            status: 200,
+            json: [
+                "access_token": "ya29.reconsented",
+                "refresh_token": "1//reconsented-refresh",
+                "expires_in": 3600,
+                "scope": combinedScope,
+                "token_type": "Bearer",
+            ])
+
+        // Existing user connected before Calendar was added: only has gmail.readonly.
+        let store = InMemoryGmailTokenStore(
+            tokens: GmailTokens(
+                accessToken: "ya29.gmail-only",
+                refreshToken: "1//old-refresh",
+                expiresAt: Date().addingTimeInterval(3600),
+                scope: GmailOAuth.gmailReadOnlyScope,
+                clientID: Self.clientID))
+        let config = GmailOAuthConfiguration(clientID: Self.clientID)
+        let client = GmailOAuthClient(configuration: config, tokenStore: store, session: mock.session)
+
+        #expect(try await client.isConnected())
+        #expect(try await client.needsReconsent())
+        #expect(try await client.missingScopes() == [GmailOAuth.calendarEventsScope])
+        #expect(try await client.hasScope(GmailOAuth.gmailReadOnlyScope))
+        #expect(try await !client.hasScope(GmailOAuth.calendarEventsScope))
+
+        // Gmail token still works, while requesting the missing Calendar scope fails with missingScope.
+        #expect(try await client.validAccessToken() == "ya29.gmail-only")
+        await #expect(throws: GmailError.missingScope(GmailOAuth.calendarEventsScope)) {
+            _ = try await client.validAccessToken(requiring: GmailOAuth.calendarEventsScope)
+        }
+
+        // One-off re-consent completes and stores the combined scope.
+        let authRequest = GmailOAuth.makeAuthorizationRequest(configuration: config)
+        let callback = try #require(
+            URL(string: "\(config.redirectURI)?code=reconsent-code&state=\(authRequest.state)"))
+        let refreshed = try await client.handleCallback(url: callback, matching: authRequest)
+
+        #expect(refreshed.hasScopes(GmailOAuth.defaultScopes))
+        #expect(try await !client.needsReconsent())
+        #expect(try await client.missingScopes().isEmpty)
+        #expect(try await client.hasScope(GmailOAuth.calendarEventsScope))
+        #expect(try await client.validAccessToken(requiring: GmailOAuth.calendarEventsScope) == "ya29.reconsented")
     }
 
     @Test func callbackExchangeStoresTokensAndDisconnectRemovesThem() async throws {

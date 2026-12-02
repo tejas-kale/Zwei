@@ -190,6 +190,9 @@ public actor TurnRunner {
                 if configuration.tools.contains(where: { $0.name.hasPrefix("github_") }) {
                     sections.append(PromptSection("github-citations", tag: false, text: GitHubTools.citationGuidance))
                 }
+                if configuration.tools.contains(where: { $0.name.hasPrefix("calendar_") }) {
+                    sections.append(PromptSection("calendar-citations", tag: false, text: CalendarTools.citationGuidance))
+                }
                 extensions.append(Extension("zwei-tools", tools: kitTools, sections: sections))
             }
             // Unfinished kit runs are not resumed: a Turn cut off by an app exit ends as interrupted, and Retry

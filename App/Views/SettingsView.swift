@@ -51,13 +51,13 @@ struct SettingsView: View {
                 Section {
                     NavigationLink {
                         Form { gmailSection }
-                            .navigationTitle("Gmail")
+                            .navigationTitle("Google")
                             .navigationBarTitleDisplayMode(.inline)
                     } label: {
                         LabeledContent {
                             connectionStatusText(model.isGmailConnected)
                         } label: {
-                            Label("Gmail", systemImage: "envelope")
+                            Label("Gmail & Calendar", systemImage: "envelope")
                         }
                     }
 
@@ -206,6 +206,23 @@ struct SettingsView: View {
                 }
             }
 
+            if model.isGmailConnected && model.needsGoogleReconsent {
+                LabeledContent("Google Calendar") {
+                    Button {
+                        Task { await model.reconsentGoogle() }
+                    } label: {
+                        if model.isConnectingGmail {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Re-consent")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(model.isConnectingGmail)
+                }
+            }
+
             if !model.isGmailConnected {
                 TextField("OAuth Client ID", text: gmailClientIDBinding, prompt: Text("Google OAuth Client ID"))
                     .autocorrectionDisabled()
@@ -214,9 +231,9 @@ struct SettingsView: View {
                     #endif
             }
         } header: {
-            Text("Gmail")
+            Text("Gmail & Calendar")
         } footer: {
-            Text("Read-only access. Tokens stay in your iCloud Keychain.")
+            Text("Gmail read-only and Google Calendar access through your Personal-mode Google Cloud project. Tokens stay in your iCloud Keychain.")
         }
     }
 

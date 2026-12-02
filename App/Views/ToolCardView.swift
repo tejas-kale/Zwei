@@ -87,6 +87,8 @@ struct ToolCardView: View {
         case "read_x_user_posts": "X posts"
         case "read_x_bookmarks": "X bookmarks"
         case "read_x_list_posts": "X list"
+        case "calendar_list_events": "Calendar events"
+        case "calendar_get_event": "Calendar event"
         default:
             switch service {
             case .gmail?: "Gmail"

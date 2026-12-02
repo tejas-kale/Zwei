@@ -105,6 +105,7 @@ public enum GmailError: Error, Hashable, Sendable, LocalizedError {
     case apiError(Int, String)
     case messageNotFound(String)
     case threadNotFound(String)
+    case missingScope(String)
     case keychainError(Int32)
 
     public var errorDescription: String? {
@@ -121,6 +122,8 @@ public enum GmailError: Error, Hashable, Sendable, LocalizedError {
         case .apiError(let status, let detail): "Gmail request failed (HTTP \(status)): \(detail)"
         case .messageNotFound(let id): "Gmail message not found: \(id)"
         case .threadNotFound(let id): "Gmail thread not found: \(id)"
+        case .missingScope(let scope):
+            "Google account is missing the required scope (\(scope)). Reconnect Google in Settings to grant access."
         case .keychainError(let status): "Keychain error (\(status))."
         }
     }
