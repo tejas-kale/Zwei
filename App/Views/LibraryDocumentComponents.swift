@@ -28,7 +28,7 @@ struct NoteHeaderView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(onForgetNote == nil)
-                    .help(onForgetNote == nil ? "Forget this note (coming soon)" : "Forget this note")
+                    .help("Forget this note")
                 }
             }
 
@@ -443,7 +443,7 @@ struct LineEditorCard: View {
 // MARK: - Sources Pane
 
 /// Column 3 on macOS (and the "Sources" sheet on iOS): lists the Source entries a note or line rests on, each with
-/// "Show in Chat" and a reserved "Forget this message" slot.
+/// "Show in Chat" and "Forget this message".
 struct SourcesPaneView: View {
     let sources: [NoteDocument.SourceReference]
     let totalNoteSourceCount: Int
@@ -452,6 +452,8 @@ struct SourcesPaneView: View {
     let onClearLineFilter: () -> Void
     let onShowInChat: (EntryID) -> Void
     var onForgetEntry: ((EntryID) -> Void)? = nil
+    /// "Forget line" for the line the pane is filtered to (Mac).
+    var onForgetLine: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -460,6 +462,11 @@ struct SourcesPaneView: View {
                     .font(.headline)
                 Spacer()
                 if isFilteredToLine {
+                    if let onForgetLine {
+                        Button("Forget line", role: .destructive, action: onForgetLine)
+                            .font(.caption)
+                            .buttonStyle(.borderless)
+                    }
                     Button("Show all (\(totalNoteSourceCount))", action: onClearLineFilter)
                         .font(.caption)
                         .buttonStyle(.borderless)
@@ -560,7 +567,7 @@ struct SourceReferenceCard: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(onForget == nil)
-                .help(onForget == nil ? "Forget this message (coming soon)" : "Forget this message")
+                .help("Forget this message")
             }
         }
         .padding(12)
@@ -587,6 +594,17 @@ struct SourceReferenceCard: View {
 
         @State private var selectedLineForSheet: NoteDocument.Line?
         @State private var showingAllSources = false
+        @State private var forgetting: ForgetRequest?
+
+        /// Closes any open sheet, then opens the Forget preview (iOS presents one sheet at a time).
+        private func forget(_ target: ForgetTarget) {
+            selectedLineForSheet = nil
+            showingAllSources = false
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                forgetting = ForgetRequest(target: target)
+            }
+        }
 
         var body: some View {
             if let note = model.note(named: noteID) {
@@ -597,6 +615,8 @@ struct SourceReferenceCard: View {
                         NoteHeaderView(
                             document: document,
                             onNavigateNote: onNavigateNote
+,
+                            onForgetNote: document.canForget ? { forget(.note(note.id)) } : nil
                         )
 
                         Divider()
@@ -647,7 +667,9 @@ struct SourceReferenceCard: View {
                         onSaveEdit: { newText in
                             try await onSaveEdit(note, line.index, newText)
                             selectedLineForSheet = nil
-                        }
+                        },
+                        onForgetLine: { forget(.line(noteID: note.id, lineIndex: line.index)) },
+                        onForgetEntry: { entryID in forget(.entry(entryID)) }
                     )
                     .presentationDetents([.medium, .large])
                 }
@@ -662,7 +684,8 @@ struct SourceReferenceCard: View {
                             onShowInChat: { entryID in
                                 showingAllSources = false
                                 onShowInChat(entryID)
-                            }
+                            },
+                            onForgetEntry: { entryID in forget(.entry(entryID)) }
                         )
                         .background(ZweiTheme.canvas)
                         .navigationTitle("Sources")
@@ -675,13 +698,16 @@ struct SourceReferenceCard: View {
                     }
                     .presentationDetents([.medium, .large])
                 }
+                .sheet(item: $forgetting) { request in
+                    ForgetPreviewView(request: request)
+                }
             } else {
                 ContentUnavailableView("Note not found", systemImage: "doc.text")
             }
         }
     }
 
-    /// iPhone line sheet: shows the line, Edit, reserved Forget line, and the line's sources with "Show in Chat".
+    /// iPhone line sheet: shows the line, Edit, Forget line, and the line's sources with "Show in Chat".
     private struct iOSLineSheetView: View {
         let note: TopicNote
         let document: NoteDocument
@@ -690,6 +716,7 @@ struct SourceReferenceCard: View {
         let onShowInChat: (EntryID) -> Void
         let onSaveEdit: (String) async throws -> Void
         var onForgetLine: (() -> Void)? = nil
+        var onForgetEntry: ((EntryID) -> Void)? = nil
 
         @State private var isEditing = false
 
@@ -765,7 +792,8 @@ struct SourceReferenceCard: View {
                                     SourceReferenceCard(
                                         source: source,
                                         isHighlighted: highlightedSourceID == source.entryID,
-                                        onShowInChat: { onShowInChat(source.entryID) }
+                                        onShowInChat: { onShowInChat(source.entryID) },
+                                        onForget: onForgetEntry.map { handler in { handler(source.entryID) } }
                                     )
                                 }
                             }

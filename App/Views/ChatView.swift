@@ -11,6 +11,7 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var forcedBrain: Brain?
     @State private var inspectingTurnCalls: EntryID?
+    @State private var forgetting: ForgetRequest?
     @State private var showingPalette = false
     @State private var selectedEntryID: EntryID?
     @State private var highlightedEntryID: EntryID?
@@ -67,7 +68,8 @@ struct ChatView: View {
                                     onCancelProposal: { model.cancelProposal(entry.id) },
                                     onRetryProposal: { proposalID in model.retryProposal(proposalID) },
                                     onReviseProposal: { isComposerFocused = true },
-                                    onUndoWrite: { writeID in model.undoWrite(writeID: writeID, in: entry.id) }
+                                    onUndoWrite: { writeID in model.undoWrite(writeID: writeID, in: entry.id) },
+                                    onForget: { forgetting = ForgetRequest(target: .entry(entry.id)) }
                                 )
                                 .id(entry.id)
                             }
@@ -219,6 +221,9 @@ struct ChatView: View {
         }
         .sheet(item: $inspectingTurnCalls) { turnID in
             TurnCallsSheet(turnID: turnID)
+        }
+        .sheet(item: $forgetting) { request in
+            ForgetPreviewView(request: request)
         }
     }
 
@@ -435,6 +440,7 @@ struct EntryRow: View {
     let onRetryProposal: (EntryID) -> Void
     let onReviseProposal: () -> Void
     let onUndoWrite: (UUID) -> Void
+    var onForget: () -> Void = {}
 
     @State private var isHovered = false
     @State private var isPopoverOpen = false
@@ -463,6 +469,8 @@ struct EntryRow: View {
             #if os(macOS)
                 .onHover { hovering in isHovered = hovering }
             #endif
+        case .forgotten:
+            ForgottenMarkerRow(entry: entry)
         default:
             EmptyView()
         }
@@ -513,6 +521,7 @@ struct EntryRow: View {
                         alignment: .trailing,
                         onReact: onReact,
                         onShowInLibrary: onShowInLibrary,
+                        onForget: onForget,
                         showCalls: showCalls,
                         isPopoverOpen: $isPopoverOpen
                     )
@@ -545,6 +554,7 @@ struct EntryRow: View {
                         alignment: .leading,
                         onReact: onReact,
                         onShowInLibrary: onShowInLibrary,
+                        onForget: onForget,
                         showCalls: showCalls,
                         isPopoverOpen: $isPopoverOpen
                     )
@@ -564,6 +574,7 @@ struct EntryRow: View {
                         alignment: .leading,
                         onReact: onReact,
                         onShowInLibrary: onShowInLibrary,
+                        onForget: onForget,
                         showCalls: showCalls,
                         isPopoverOpen: $isPopoverOpen
                     )

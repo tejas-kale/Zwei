@@ -106,6 +106,8 @@ extension TurnRunner {
             conversation = try await harness.createConversation(agent: agent) { tx, id in
                 for draft in drafts { try await tx.append(draft, to: id) }
             }
+            // Rebuilt (after Forget, a reorder, or a lost state): drop what the old conversations held.
+            if let conversation { try source.deleteKitConversations(keeping: Int(conversation.id.rawValue)) }
         }
         guard let conversation else { preconditionFailure("A working conversation was found or created") }
         saveWorkingState(
@@ -182,6 +184,7 @@ extension TurnRunner {
     /// summaries with Item IDs so follow-up Turns can call `read_item`), and replies that answered (a stopped reply
     /// only if it has text). Entries of other kinds are left out until their tickets say how they read.
     static func history(_ entries: [SourceEntry]) -> [PiDurableKit.EntryDraft] {
+        let entries = entries.filter { !$0.isForgotten }
         var itemsByToolCall: [SourceEntryID: [SourceEntry]] = [:]
         var turnsWithToolCalls: Set<SourceEntryID> = []
         for entry in entries {

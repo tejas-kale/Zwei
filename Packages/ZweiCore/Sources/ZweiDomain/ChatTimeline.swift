@@ -27,6 +27,8 @@ public struct ChatTimeline: Hashable, Sendable {
 
     /// - Parameter window: Source entries in Source order (oldest first).
     public init(_ window: [SourceEntry], calendar: Calendar = .current) {
+        // Forget's redacted entries are not shown; their Forgotten marker stands in for them.
+        let window = window.filter { !$0.isForgotten }
         var latest: [EntryID: SourceEntry] = [:]
         var toolCallIDs: Set<EntryID> = []
         var groupedReactions: [EntryID: [SourceEntry]] = [:]
