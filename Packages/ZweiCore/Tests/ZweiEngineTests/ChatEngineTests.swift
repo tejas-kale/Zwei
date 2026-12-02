@@ -10,7 +10,7 @@ import ZweiEngine
         let harness = try await EngineHarness.make(providers: [apple])
 
         let chat = try await harness.engine.newChat()
-        try await harness.engine.send("Hi", label: .p1, in: chat.id)
+        try await harness.engine.send("Hi", in: chat.id)
         let reply = try await harness.settledReply(in: chat.id)
 
         #expect(reply.text == "Hello from the fake model, which streams this reply a few words at a time so the view can show it growing.")
@@ -24,7 +24,6 @@ import ZweiEngine
         let messages = try await harness.engine.messages(in: chat.id)
         #expect(messages.map(\.role) == [.user, .assistant])
         #expect(messages.first?.text == "Hi")
-        #expect(messages.first?.label == .p1)
         #expect(apple.receivedPrompts == ["Hi"])
     }
 
@@ -39,7 +38,7 @@ import ZweiEngine
         #expect(await engine.chats().map(\.id) == [second.id, first.id])
 
         // A new message moves its chat to the top, and the first message names an untitled chat.
-        try await engine.send("Plan the trip to Pune\nwith details", label: .p1, in: first.id)
+        try await engine.send("Plan the trip to Pune\nwith details", in: first.id)
         _ = try await harness.settledReply(in: first.id)
         #expect(await engine.chats().map(\.id) == [first.id, second.id])
         #expect(await engine.chats().first?.title == "Plan the trip to Pune")
@@ -52,23 +51,5 @@ import ZweiEngine
         try await harness.waitFor(.chatDeleted(first.id))
         try await harness.waitFor(.chatListChanged(await engine.chats()))
         await #expect(throws: ChatEngineError.chatNotFound(first.id)) { try await engine.messages(in: first.id) }
-    }
-
-    @Test func chatsSurviveReopeningTheEngine() async throws {
-        let store = InMemoryChatStore()
-        let apple = ScriptedProvider.apple()
-        apple.script(.text("Stored."))
-        let first = try await EngineHarness.make(providers: [apple], store: store)
-        let chat = try await first.engine.newChat(title: "Keep me")
-        try await first.engine.send("Remember this", label: .p2, in: chat.id)
-        _ = try await first.settledReply(in: chat.id)
-        try await first.engine.close()
-
-        let second = try await EngineHarness.make(providers: [ScriptedProvider.apple()], store: store)
-        #expect(await second.engine.chats().map(\.title) == ["Keep me"])
-        let messages = try await second.engine.messages(in: chat.id)
-        #expect(messages.map(\.text) == ["Remember this", "Stored."])
-        #expect(messages.first?.label == .p2)
-        #expect(messages.last?.author == .appleOnDevice)
     }
 }

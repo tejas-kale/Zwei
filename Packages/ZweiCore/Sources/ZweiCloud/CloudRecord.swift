@@ -35,31 +35,11 @@ public enum PlainField: String, Sendable, Hashable, CaseIterable {
     case updatedAt
     /// `user` or `assistant`.
     case role
-    /// The privacy label a user message was sent with: `P0`, `P1` or `P2`.
-    case label
     /// The provider and model that wrote a reply, such as `apple` and `on-device`.
     case authorProvider
     case authorModel
     /// How a message settled: `complete`, `stopped`, `failed.timedOut`, `failed.providerError` or `failed.interrupted`.
     case status
-    /// The chat's tier (`P0`, `P1` or `P2`): its taint, which only ever rises. Devices merge it by taking the higher.
-    case tier
-    /// When an audit-logged model call happened.
-    case timestamp
-    /// What an audit-logged model call was for: `classify`, `chat` or `summarise`.
-    case kind
-    /// The provider id of an audit-logged model call.
-    case modelProvider
-    /// The model id of an audit-logged model call.
-    case modelName
-    /// Whether an audit-logged model call ran under zero retention (`1` or `0`).
-    case zeroRetention
-    /// Input token count of an audit-logged model call.
-    case inputTokens
-    /// Output token count of an audit-logged model call.
-    case outputTokens
-    /// Whether an audit-logged model call succeeded (`1` or `0`).
-    case succeeded
 }
 
 /// The fields CloudKit stores end-to-end encrypted (`CKRecord.encryptedValues`), whether or not Advanced Data

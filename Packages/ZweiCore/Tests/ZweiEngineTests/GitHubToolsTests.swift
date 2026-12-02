@@ -33,7 +33,7 @@ import ZweiEngine
         }
     }
 
-    @Test func allGitHubToolsAreReadOnlyAndP1() {
+    @Test func allGitHubToolsAreReadOnly() {
         let tools = GitHubTools.make(client: StubGitHubClient())
         #expect(tools.map(\.name) == [
             "github_list_repos",
@@ -41,7 +41,6 @@ import ZweiEngine
             "github_get_issue",
             "github_list_notifications",
         ])
-        #expect(tools.allSatisfy { $0.outputTier == .p1 })
     }
 
     @Test func toolsFormatRepositoriesIssuesAndNotConnectedCleanly() async throws {

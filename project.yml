@@ -10,15 +10,6 @@ options:
 packages:
   ZweiCore:
     path: Packages/ZweiCore
-  mlx-swift-lm:
-    url: https://github.com/ml-explore/mlx-swift-lm
-    from: "3.32.3"
-  swift-huggingface:
-    url: https://github.com/huggingface/swift-huggingface
-    from: "0.5.0"
-  swift-transformers:
-    url: https://github.com/huggingface/swift-transformers
-    from: "1.0.0"
 settings:
   base:
     CURRENT_PROJECT_VERSION: "13"
@@ -33,27 +24,9 @@ targets:
     sources: [App]
     info:
       path: App/Info.plist
-      properties:
-        NSLocalNetworkUsageDescription: Zwei connects to LM Studio on your Mac over your local network or Tailscale to run private models.
-        NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
-          NSExceptionDomains:
-            ts.net:
-              NSIncludesSubdomains: true
-              NSExceptionAllowsInsecureHTTPLoads: true
     dependencies:
       - package: ZweiCore
         product: ZweiCore
-      - package: mlx-swift-lm
-        product: MLXLMCommon
-      - package: mlx-swift-lm
-        product: MLXVLM
-      - package: mlx-swift-lm
-        product: MLXHuggingFace
-      - package: swift-huggingface
-        product: HuggingFace
-      - package: swift-transformers
-        product: Tokenizers
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.tejaskale.zwei

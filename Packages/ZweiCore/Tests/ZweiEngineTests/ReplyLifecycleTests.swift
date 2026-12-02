@@ -11,9 +11,9 @@ import ZweiEngine
         let harness = try await EngineHarness.make(providers: [apple])
         let chat = try await harness.engine.newChat()
 
-        try await harness.engine.send("My colour is teal", label: .p1, in: chat.id)
+        try await harness.engine.send("My colour is teal", in: chat.id)
         _ = try await harness.settledReply(number: 1, in: chat.id)
-        try await harness.engine.send("What is my colour?", label: .p1, in: chat.id)
+        try await harness.engine.send("What is my colour?", in: chat.id)
         _ = try await harness.settledReply(number: 2, in: chat.id)
 
         #expect(apple.requests.last?.transcript.map(\.text) == ["My colour is teal", "Teal it is.", "What is my colour?"])
@@ -26,7 +26,7 @@ import ZweiEngine
         let harness = try await EngineHarness.make(providers: [apple])
         let chat = try await harness.engine.newChat()
 
-        try await harness.engine.send("Tell me a long story", label: .p1, in: chat.id)
+        try await harness.engine.send("Tell me a long story", in: chat.id)
         try await harness.waitForStreaming(in: chat.id)
         try await harness.engine.stop(in: chat.id)
         let reply = try await harness.settledReply(in: chat.id)
@@ -43,10 +43,10 @@ import ZweiEngine
         apple.script(.text("First answer."), .failure("Rate limit reached: test"), .text("Second answer."))
         let harness = try await EngineHarness.make(providers: [apple])
         let chat = try await harness.engine.newChat()
-        try await harness.engine.send("One", label: .p1, in: chat.id)
+        try await harness.engine.send("One", in: chat.id)
         _ = try await harness.settledReply(number: 1, in: chat.id)
 
-        try await harness.engine.send("Two", label: .p1, in: chat.id)
+        try await harness.engine.send("Two", in: chat.id)
         let failed = try await harness.settledReply(number: 2, in: chat.id)
         guard case .failed(.providerError(let detail)) = failed.status else {
             Issue.record("Expected a provider error, got \(failed.status)")
@@ -71,7 +71,7 @@ import ZweiEngine
         let harness = try await EngineHarness.make(providers: [apple])
         let chat = try await harness.engine.newChat()
         await #expect(throws: ChatEngineError.nothingToRetry(chat.id)) { try await harness.engine.retry(in: chat.id) }
-        try await harness.engine.send("Hi", label: .p1, in: chat.id)
+        try await harness.engine.send("Hi", in: chat.id)
         _ = try await harness.settledReply(in: chat.id)
         await #expect(throws: ChatEngineError.nothingToRetry(chat.id)) { try await harness.engine.retry(in: chat.id) }
     }
@@ -85,7 +85,7 @@ import ZweiEngine
         let chat = try await harness.engine.newChat()
 
         let started = ContinuousClock.now
-        try await harness.engine.send("Hello?", label: .p1, in: chat.id)
+        try await harness.engine.send("Hello?", in: chat.id)
         let timedOut = try await harness.settledReply(number: 1, in: chat.id)
         #expect(timedOut.status == .failed(.timedOut))
         #expect(ContinuousClock.now - started < .seconds(2))
@@ -98,37 +98,14 @@ import ZweiEngine
         #expect(ContinuousClock.now - started < .seconds(4))
     }
 
-    @Test func aReplyCutOffByAnAppExitIsMarkedInterruptedAndCanBeRetried() async throws {
-        let chat = ChatSummary(title: "Cut off", createdAt: Date())
-        let store = InMemoryChatStore([
-            StoredChat(
-                summary: chat,
-                messages: [
-                    ChatMessage(
-                        chatID: chat.id, role: .user, text: "Still there?", label: .p1, status: .complete,
-                        createdAt: Date()),
-                    ChatMessage(chatID: chat.id, role: .assistant, text: "Half a", status: .streaming, createdAt: Date()),
-                ])
-        ])
-        let apple = ScriptedProvider.apple()
-        apple.script(.text("Yes."))
-        let harness = try await EngineHarness.make(providers: [apple], store: store)
-
-        #expect(try await harness.engine.messages(in: chat.id).last?.status == .failed(.interrupted))
-        try await harness.engine.retry(in: chat.id)
-        let reply = try await harness.settledReply(in: chat.id)
-        #expect(reply.text == "Yes.")
-        #expect(apple.receivedPrompts == ["Still there?"])
-    }
-
     @Test func aSecondSendWaitsForTheReplyInFlight() async throws {
         let apple = ScriptedProvider.apple(tokensPerSecond: 10)
         apple.script(.text("A slow and steady answer that takes a while."))
         let harness = try await EngineHarness.make(providers: [apple])
         let chat = try await harness.engine.newChat()
-        try await harness.engine.send("First", label: .p1, in: chat.id)
+        try await harness.engine.send("First", in: chat.id)
         await #expect(throws: ChatEngineError.replyInProgress(chat.id)) {
-            try await harness.engine.send("Second", label: .p1, in: chat.id)
+            try await harness.engine.send("Second", in: chat.id)
         }
         try await harness.engine.stop(in: chat.id)
     }

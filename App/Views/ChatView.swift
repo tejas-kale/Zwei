@@ -1,54 +1,28 @@
 import SwiftUI
 import ZweiDomain
 
-/// One chat: centred editorial conversation stream and a Claude-inspired floating composer with a model picker.
+/// The Chat: centred editorial conversation stream and a floating composer. A stub until the single Chat lands on
+/// Source.
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     let chat: ChatID
-    var onSelectChat: (ChatID) -> Void = { _ in }
     @State private var draft = ""
     @FocusState private var isComposerFocused: Bool
 
     var body: some View {
         let messages = model.messages(in: chat)
         VStack(spacing: 0) {
-            if model.tier(of: chat) == .p2 {
-                P2HeaderStrip(macReachability: model.macReachability)
-            }
-
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         if messages.isEmpty {
                             emptyState
                         } else {
-                            let chatTier = model.tier(of: chat)
                             ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                                let isLast = index == messages.count - 1
-                                let pairedReply: ChatMessage? =
-                                    if message.role == .user, index + 1 < messages.count,
-                                        messages[index + 1].role == .assistant
-                                    {
-                                        messages[index + 1]
-                                    } else {
-                                        nil
-                                    }
                                 MessageRow(
                                     message: message,
-                                    pairedReply: pairedReply,
-                                    chatTier: chatTier,
-                                    isLast: isLast,
-                                    canAskStronger: isLast && model.canAskStronger(in: chat),
-                                    canForkToMac: isLast && model.canForkToMac(in: chat),
-                                    retry: { model.retry(in: chat) },
-                                    askStronger: { model.askStronger(in: chat) },
-                                    forkToMac: {
-                                        Task {
-                                            if let forked = await model.forkToMac(in: chat) {
-                                                onSelectChat(forked)
-                                            }
-                                        }
-                                    }
+                                    isLast: index == messages.count - 1,
+                                    retry: { model.retry(in: chat) }
                                 )
                                 .id(message.id)
                             }
@@ -79,18 +53,10 @@ struct ChatView: View {
                 }
             }
 
-            if let approval = model.approvals[chat] {
-                ApprovalCard(
-                    approval: approval, approve: { model.approve(approval) }, deny: { model.deny(approval) }
-                )
-                .frame(maxWidth: ZweiTheme.readingMaxWidth)
-                .padding(.bottom, 8)
-            }
-
             composer
         }
         .background(ZweiTheme.canvas)
-        .navigationTitle(model.chats.first { $0.id == chat }?.title ?? "")
+        .navigationTitle("Zwei")
     }
 
     private var emptyState: some View {
@@ -98,21 +64,14 @@ struct ChatView: View {
             Text("What’s on your mind?")
                 .font(.system(size: 26, weight: .medium, design: .serif))
                 .foregroundStyle(.primary)
-            Text("Messages stay private by tier — or pick a model below.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 80)
     }
 
-    private var composerPlaceholder: String {
-        model.tier(of: chat) == .p2 ? "Reply privately…" : "Message Zwei…"
-    }
-
     private var composer: some View {
-        VStack(spacing: 10) {
-            TextField(composerPlaceholder, text: $draft, axis: .vertical)
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Message Zwei…", text: $draft, axis: .vertical)
                 .focused($isComposerFocused)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
@@ -126,50 +85,33 @@ struct ChatView: View {
                     send()
                     return .handled
                 }
-                .task(id: trimmedDraft) {
-                    // Label the draft once typing pauses.
-                    let text = trimmedDraft
-                    guard !text.isEmpty else { return }
-                    try? await Task.sleep(for: .milliseconds(300))
-                    guard !Task.isCancelled else { return }
-                    await model.labelDraft(text, in: chat)
+
+            if model.isReplying(in: chat) {
+                Button {
+                    model.stop(in: chat)
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(ZweiTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-
-            HStack(spacing: 8) {
-                LabelChip(
-                    chat: chat, draft: model.draftLabel(for: trimmedDraft, in: chat), isEmpty: trimmedDraft.isEmpty)
-
-                Spacer()
-
-                ModelPickerMenu()
-
-                if model.isReplying(in: chat) {
-                    Button {
-                        model.stop(in: chat)
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(ZweiTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Stop")
-                } else {
-                    Button(action: send) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(
-                                trimmedDraft.isEmpty ? Color.secondary.opacity(0.35) : ZweiTheme.accent,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(trimmedDraft.isEmpty)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .accessibilityLabel("Send")
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop")
+            } else {
+                Button(action: send) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            trimmedDraft.isEmpty ? Color.secondary.opacity(0.35) : ZweiTheme.accent,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .buttonStyle(.plain)
+                .disabled(trimmedDraft.isEmpty)
+                .keyboardShortcut(.return, modifiers: .command)
+                .accessibilityLabel("Send")
             }
         }
         .padding(.horizontal, 14)
@@ -191,8 +133,7 @@ struct ChatView: View {
     private func send() {
         let text = trimmedDraft
         guard !text.isEmpty, !model.isReplying(in: chat) else { return }
-        // Not yet labelled: send as P2 (fail closed).
-        model.send(text, label: model.draftLabel(for: text, in: chat)?.label ?? .p2, in: chat)
+        model.send(text, in: chat)
         draft = ""
         #if os(iOS)
             isComposerFocused = false
@@ -200,190 +141,15 @@ struct ChatView: View {
     }
 }
 
-/// Compact model picker menu in the composer bar: Auto (by privacy tier) or any configured model.
-struct ModelPickerMenu: View {
-    @Environment(AppModel.self) private var model
-
-    private var currentTitle: String {
-        guard let selected = model.preferredModel else { return "Auto" }
-        return shortName(for: selected)
-    }
-
-    var body: some View {
-        Menu {
-            Button {
-                model.preferredModel = nil
-            } label: {
-                if model.preferredModel == nil {
-                    Label("Auto (by privacy tier)", systemImage: "checkmark")
-                } else {
-                    Text("Auto (by privacy tier)")
-                }
-            }
-
-            Divider()
-
-            ForEach(model.availablePickerModels, id: \.self) { candidate in
-                Button {
-                    model.preferredModel = candidate
-                } label: {
-                    if model.preferredModel == candidate {
-                        Label(candidate.displayName, systemImage: "checkmark")
-                    } else {
-                        Text(candidate.displayName)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Text(currentTitle)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(ZweiTheme.canvas.opacity(0.8), in: .capsule)
-            .overlay(Capsule().stroke(ZweiTheme.border, lineWidth: 1))
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Model: \(currentTitle)")
-    }
-
-    private func shortName(for id: ModelID) -> String {
-        switch id {
-        case .appleOnDevice: "On-Device"
-        case .applePrivateCloudCompute: "Apple PCC"
-        case .gemma4E2B: "Gemma 4 E2B"
-        case .gemma4E4B: "Gemma 4 E4B"
-        default:
-            if id.provider == ModelID.lmStudioProvider {
-                "\(id.model) · Mac"
-            } else {
-                id.model.split(separator: "/").last.map(String.init) ?? id.model
-            }
-        }
-    }
-}
-
-/// The privacy label chip in the composer. Tap to raise P1 to P2 at once; lowering P2 to P1 asks first, and a
-/// rule-forced P2 explains why it cannot be lowered.
-struct LabelChip: View {
-    @Environment(AppModel.self) private var model
-    let chat: ChatID
-    /// The engine's label for the current text; `nil` until it has been classified.
-    let draft: DraftLabel?
-    let isEmpty: Bool
-    @State private var confirmingLower = false
-    @State private var explainingRules = false
-
-    private var label: Tier { draft?.label ?? .p2 }
-
-    var body: some View {
-        Button(action: tap) {
-            HStack(spacing: 4) {
-                if draft == nil, !isEmpty {
-                    ProgressView().controlSize(.mini)
-                } else if label == .p2 {
-                    Image(systemName: "lock.fill").font(.system(size: 9))
-                }
-                Text("\(label.displayName) · \(label.name)")
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(label == .p2 ? ZweiTheme.p2 : .secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                label == .p2 ? ZweiTheme.p2.opacity(0.14) : Color.secondary.opacity(0.12),
-                in: .capsule)
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(draft == nil)
-        .accessibilityLabel("Privacy label \(label.name)")
-        .accessibilityHint(label == .p1 ? "Raises the label to P2" : "Asks before lowering the label to P1")
-        .confirmationDialog("Lower to P1?", isPresented: $confirmingLower) {
-            Button("Lower to P1", role: .destructive) { model.relabel(to: .p1, confirmed: true, in: chat) }
-            Button("Keep P2", role: .cancel) {}
-        } message: {
-            Text("P1 messages can be answered by cloud models.")
-        }
-        .alert("This message stays P2", isPresented: $explainingRules) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("It contains \(ruleDescription), so Zwei treats it as sensitive.")
-        }
-    }
-
-    private func tap() {
-        guard let draft else { return }
-        if draft.label == .p1 {
-            model.relabel(to: .p2, in: chat)
-        } else if draft.isForcedByRules {
-            explainingRules = true
-        } else {
-            confirmingLower = true
-        }
-    }
-
-    private var ruleDescription: String {
-        guard case .rules(let rules) = draft?.reason else { return "sensitive details" }
-        return rules.map { rule in
-            switch rule {
-            case .emailAddress: "an email address"
-            case .iban: "an IBAN"
-            case .phoneNumber: "a phone number"
-            case .keyLikeString: "something like a key or password"
-            }
-        }.formatted(.list(type: .and))
-    }
-}
-
 struct MessageRow: View {
     let message: ChatMessage
-    let pairedReply: ChatMessage?
-    let chatTier: Tier
     let isLast: Bool
-    let canAskStronger: Bool
-    let canForkToMac: Bool
     let retry: () -> Void
-    let askStronger: () -> Void
-    let forkToMac: () -> Void
-
-    @State private var isHoveringUserPrompt = false
-    @State private var showingPromptInfo = false
 
     var body: some View {
         if message.role == .user {
             HStack(alignment: .center, spacing: 8) {
                 Spacer(minLength: 48)
-
-                Button {
-                    showingPromptInfo.toggle()
-                } label: {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .padding(4)
-                }
-                .buttonStyle(.plain)
-                #if os(macOS)
-                    .opacity(isHoveringUserPrompt || showingPromptInfo ? 0.75 : 0)
-                    .animation(.easeInOut(duration: 0.15), value: isHoveringUserPrompt || showingPromptInfo)
-                #else
-                    .opacity(showingPromptInfo ? 0.85 : 0.35)
-                #endif
-                .accessibilityLabel("Prompt details")
-                .popover(isPresented: $showingPromptInfo, arrowEdge: .leading) {
-                    PromptDetailsPopover(message: message, reply: pairedReply, chatTier: chatTier)
-                }
-
                 Text(message.text)
                     .font(Self.messageFont)
                     .lineSpacing(4)
@@ -396,9 +162,6 @@ struct MessageRow: View {
                             topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 4,
                             topTrailingRadius: 16, style: .continuous))
             }
-            #if os(macOS)
-                .onHover { isHoveringUserPrompt = $0 }
-            #endif
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 if message.text.isEmpty && message.status == .streaming {
@@ -438,30 +201,6 @@ struct MessageRow: View {
                             .foregroundStyle(.secondary)
                     }
                     status
-                    if canAskStronger {
-                        Button("Stronger model", systemImage: "sparkles", action: askStronger)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(ZweiTheme.accent)
-                            .buttonStyle(.plain)
-                    }
-                }
-
-                if canForkToMac {
-                    Button(action: forkToMac) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("Ask Mac model")
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(ZweiTheme.surface, in: .capsule)
-                        .overlay(Capsule().stroke(ZweiTheme.border, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 2)
                 }
             }
         }
@@ -497,74 +236,6 @@ struct MessageRow: View {
         #else
             .body
         #endif
-    }
-}
-
-/// Popover showing routing, privacy tier, model, and execution location for one user prompt.
-private struct PromptDetailsPopover: View {
-    let message: ChatMessage
-    let reply: ChatMessage?
-    let chatTier: Tier
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Request details")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            Divider()
-
-            detailRow("Prompt tier", value: message.label?.name ?? "Unlabelled")
-            detailRow("Chat tier", value: chatTier.name)
-            detailRow("Model", value: reply?.author?.model ?? "Pending…")
-            detailRow("Processed on", value: locationDescription(for: reply?.author))
-            detailRow("Status", value: statusDescription(for: reply?.status))
-            detailRow("Sent", value: message.createdAt.formatted(date: .abbreviated, time: .shortened))
-        }
-        .padding(14)
-        .frame(minWidth: 260)
-    }
-
-    private func detailRow(_ label: String, value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .font(.caption.weight(.medium))
-                .multilineTextAlignment(.trailing)
-        }
-    }
-
-    private func locationDescription(for author: ModelID?) -> String {
-        guard let author else { return "Pending…" }
-        switch author {
-        case .appleOnDevice:
-            return "On-device (Apple)"
-        case .applePrivateCloudCompute:
-            return "Apple Private Cloud Compute"
-        case .gemma4E2B, .gemma4E4B:
-            return "On-device (MLX · Gemma 4)"
-        default:
-            if author.provider == ModelID.lmStudioProvider {
-                return "Your Mac (LM Studio)"
-            } else if author.provider == ModelID.openRouterProvider {
-                return "OpenRouter (Zero retention)"
-            } else {
-                return author.provider
-            }
-        }
-    }
-
-    private func statusDescription(for status: MessageStatus?) -> String {
-        switch status {
-        case .complete: "Complete"
-        case .streaming: "Streaming"
-        case .stopped: "Stopped"
-        case .failed(let failure): "Failed (\(failure.message))"
-        case nil: "Pending"
-        }
     }
 }
 
@@ -758,7 +429,7 @@ private struct StreamingPulse: View {
 #Preview {
     let model = AppModel.preview()
     NavigationStack {
-        if let chat = model.chats.first { ChatView(chat: chat.id) }
+        if let chat = model.chat { ChatView(chat: chat) }
     }
     .environment(model)
 }

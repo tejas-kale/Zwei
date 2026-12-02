@@ -28,34 +28,20 @@ final class EngineHarness: Sendable {
 
     static func make(
         providers: [ScriptedProvider],
-        routing: ChatEngine.Configuration.Routing = .byTier(privateCloudCompute: .entitled),
-        store: (any ChatStore)? = nil,
+        model: ModelID = .applePrivateCloudCompute,
         workingState: ChatEngine.Configuration.WorkingState = .inMemory,
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
-        labelling: Labelling = .none,
-        openRouter: OpenRouter? = nil,
-        openRouterKey: String? = "sk-or-test-key",
-        lmStudio: LMStudio? = nil,
-        auditLog: any AuditLog = InMemoryAuditLog(),
         tools: [ChatTool] = [],
         connections: ChatEngine.ConnectionStatus = ChatEngine.ConnectionStatus()
     ) async throws -> EngineHarness {
         let engine = try await ChatEngine.open(
             ChatEngine.Configuration(
-                store: store ?? InMemoryChatStore(),
                 workingState: workingState,
                 providers: .scripted(providers),
-                routing: routing,
+                model: model,
                 callTimeout: callTimeout,
-                labelling: labelling,
-                openRouter: openRouter,
-                lmStudio: lmStudio,
-                auditLog: auditLog,
                 tools: tools,
                 connections: connections))
-        if openRouter != nil, let openRouterKey {
-            try await engine.setOpenRouterKey(openRouterKey)
-        }
         return EngineHarness(engine: engine, stream: await engine.events())
     }
 
@@ -113,19 +99,6 @@ final class EngineHarness: Sendable {
         }
     }
 
-    /// Waits for the n-th (1-based) approval request in `chat`.
-    func approvalRequest(number n: Int = 1, in chat: ChatID, timeout: Duration = .seconds(10)) async throws
-        -> ApprovalRequest
-    {
-        try await eventually(timeout) {
-            let requests = self.events.compactMap { event -> ApprovalRequest? in
-                if case .approvalRequested(let request) = event, request.chatID == chat { return request }
-                return nil
-            }
-            return requests.count >= n ? requests[n - 1] : nil
-        }
-    }
-
     /// Waits until the engine has emitted `event`.
     func waitFor(_ event: ChatEvent, timeout: Duration = .seconds(5)) async throws {
         _ = try await eventually(timeout) { self.events.contains(event) ? true : nil }
@@ -134,7 +107,7 @@ final class EngineHarness: Sendable {
 
 extension ScriptedProvider {
     /// A fake of Apple's provider, answering for both its models (on-device and Private Cloud Compute) from one
-    /// script. Which model a call went to shows in the reply's author and the audit log.
+    /// script. Which model a call went to shows in the reply's author.
     static func apple(tokensPerSecond: Double? = 200) -> ScriptedProvider {
         ScriptedProvider(id: "apple", models: ["on-device", "private-cloud-compute"], tokensPerSecond: tokensPerSecond)
     }

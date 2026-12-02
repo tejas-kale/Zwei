@@ -3,8 +3,7 @@ import ZweiDomain
 
 /// Builds Zwei's read-only GitHub ``ChatTool``s on top of any ``GitHubClient``.
 ///
-/// All GitHub tools are strictly read-only and declare `outputTier: .p1` because they can return private repository
-/// metadata, issues, pull requests, and notifications.
+/// All GitHub tools are strictly read-only.
 public enum GitHubTools {
     /// System-prompt guidance included when GitHub tools are registered.
     public static let citationGuidance =
@@ -20,8 +19,7 @@ public enum GitHubTools {
                 name: "github_list_repos",
                 description:
                     "List the user's recently updated GitHub repositories (read-only). Include each repository's https://github.com/... link when answering.",
-                parameters: [:],
-                outputTier: .p1
+                parameters: [:]
             ) { _ in
                 await runGitHub {
                     let repos = try await client.listRepositories(limit: 20)
@@ -34,8 +32,7 @@ public enum GitHubTools {
                     "Search GitHub issues and pull requests (read-only). Supports GitHub qualifiers like 'is:pr is:open author:@me', 'is:issue assignee:@me', or 'repo:owner/name query'.",
                 parameters: [
                     "query": "GitHub issue/PR search query (e.g. 'is:pr is:open author:@me' or 'repo:owner/name bug')"
-                ],
-                outputTier: .p1
+                ]
             ) { arguments in
                 let query = (arguments["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !query.isEmpty else { return "Please provide a non-empty GitHub search query." }
@@ -51,8 +48,7 @@ public enum GitHubTools {
                 parameters: [
                     "repo": "Repository in 'owner/name' format",
                     "number": "Issue or pull request number (e.g. '42')",
-                ],
-                outputTier: .p1
+                ]
             ) { arguments in
                 let repoText = (arguments["repo"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let numberText = (arguments["number"] ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "# \n\t"))
@@ -74,8 +70,7 @@ public enum GitHubTools {
                     "List the user's unread GitHub notifications (read-only). Pass include_read='true' to include read notifications.",
                 parameters: [
                     "include_read": "'false' for unread only (recommended), or 'true' to include read notifications"
-                ],
-                outputTier: .p1
+                ]
             ) { arguments in
                 let includeRead = (arguments["include_read"] ?? "false")
                     .trimmingCharacters(in: .whitespacesAndNewlines)

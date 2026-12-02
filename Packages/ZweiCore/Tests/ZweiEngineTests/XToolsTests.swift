@@ -97,16 +97,12 @@ import ZweiEngine
         }
     }
 
-    @Test func exposesOnlyReadOnlyToolsWithExpectedTiers() {
+    @Test func exposesOnlyReadOnlyTools() {
         let client = CountingFakeXClient()
         let tools = XTools.make(client: client)
 
         let byName = Dictionary(uniqueKeysWithValues: tools.map { ($0.name, $0) })
         #expect(Set(byName.keys) == ["search_x_posts", "read_x_user_posts", "read_x_bookmarks", "read_x_list_posts"])
-        #expect(byName["search_x_posts"]?.outputTier == .p0)
-        #expect(byName["read_x_user_posts"]?.outputTier == .p0)
-        #expect(byName["read_x_bookmarks"]?.outputTier == .p1)
-        #expect(byName["read_x_list_posts"]?.outputTier == .p1)
 
         // Never expose any write tool (post, reply, like, delete, etc.).
         let forbidden = ["post_x", "reply", "like", "retweet", "delete", "create", "follow", "write"]
@@ -117,7 +113,7 @@ import ZweiEngine
         }
     }
 
-    @Test func publicPostToolsIncludeCanonicalURLsAndKeepP0ChatAtP0() async throws {
+    @Test func publicPostToolsIncludeCanonicalURLs() async throws {
         let fake = CountingFakeXClient(
             searchPosts: [
                 XPost(id: "1001", text: "Swift 6 concurrency tips", authorUsername: "swiftlang", createdAt: "2026-11-29T09:00:00Z")
@@ -128,10 +124,6 @@ import ZweiEngine
                 ]
             ]
         )
-        let store = InMemoryChatStore()
-        let p0Chat = StoredChat(summary: ChatSummary(title: "Public chat", createdAt: Date(), tier: .p0))
-        try await store.save(p0Chat)
-
         let apple = ScriptedProvider.apple()
         apple.script(
             .toolCall("search_x_posts", ["query": "Swift 6"]),
@@ -140,15 +132,15 @@ import ZweiEngine
         )
 
         let harness = try await EngineHarness.make(
-            providers: [apple], store: store, tools: XTools.make(client: fake)
+            providers: [apple], tools: XTools.make(client: fake)
         )
-        try await harness.engine.send("What is new on X?", label: .p0, in: p0Chat.summary.id)
-        let reply = try await harness.settledReply(in: p0Chat.summary.id)
+        let chat = try await harness.engine.newChat()
+        try await harness.engine.send("What is new on X?", in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
 
         #expect(reply.status == .complete)
         #expect(fake.searchCallCount == 1)
         #expect(fake.userPostCallCount == 1)
-        #expect(await harness.engine.chats().first?.tier == .p0)
 
         let allToolOutputs = apple.requests.flatMap(\.toolResults).joined(separator: "\n")
         #expect(allToolOutputs.contains("https://x.com/swiftlang/status/1001"))
@@ -156,7 +148,7 @@ import ZweiEngine
         #expect(allToolOutputs.localizedCaseInsensitiveContains("link"))
     }
 
-    @Test func bookmarksAndListToolsTaintP0ChatToP1AndNeverToP2() async throws {
+    @Test func bookmarksAndListToolsIncludeCanonicalURLs() async throws {
         let fake = CountingFakeXClient(
             bookmarks: [
                 XPost(id: "2001", text: "Interesting paper on privacy", authorUsername: "researcher")
@@ -170,10 +162,6 @@ import ZweiEngine
                 ]
             ]
         )
-        let store = InMemoryChatStore()
-        let p0Chat = StoredChat(summary: ChatSummary(title: "Public start", createdAt: Date(), tier: .p0))
-        try await store.save(p0Chat)
-
         let apple = ScriptedProvider.apple()
         apple.script(
             .toolCall("read_x_bookmarks", [:]),
@@ -182,14 +170,13 @@ import ZweiEngine
         )
 
         let harness = try await EngineHarness.make(
-            providers: [apple], store: store, tools: XTools.make(client: fake)
+            providers: [apple], tools: XTools.make(client: fake)
         )
-        try await harness.engine.send("Check my bookmarks and AI News list", label: .p0, in: p0Chat.summary.id)
-        let reply = try await harness.settledReply(in: p0Chat.summary.id)
+        let chat = try await harness.engine.newChat()
+        try await harness.engine.send("Check my bookmarks and AI News list", in: chat.id)
+        let reply = try await harness.settledReply(in: chat.id)
 
         #expect(reply.status == .complete)
-        try await harness.waitFor(.chatTierRaised(p0Chat.summary.id, .p1))
-        #expect(await harness.engine.chats().first?.tier == .p1)
         #expect(fake.bookmarkCallCount == 1)
         #expect(fake.listPostCallCount == 1)
 
@@ -224,7 +211,7 @@ import ZweiEngine
         let harness = try await EngineHarness.make(providers: [apple], tools: tools)
         let chat = try await harness.engine.newChat()
 
-        try await harness.engine.send("Search and check Bob", label: .p1, in: chat.id)
+        try await harness.engine.send("Search and check Bob", in: chat.id)
         let first = try await harness.settledReply(number: 1, in: chat.id)
         #expect(first.status == .complete)
         #expect(fake.totalPostsRead == 5)
@@ -235,7 +222,7 @@ import ZweiEngine
 
         // Adjust cap in settings to 2 and send a second turn.
         cap.withLock { $0 = 2 }
-        try await harness.engine.send("Check Bob again", label: .p1, in: chat.id)
+        try await harness.engine.send("Check Bob again", in: chat.id)
         let second = try await harness.settledReply(number: 2, in: chat.id)
         #expect(second.status == .complete)
         #expect(fake.totalPostsRead == 7) // 5 from turn 1 + 2 from turn 2
@@ -243,8 +230,6 @@ import ZweiEngine
 
     @Test func notConnectedReturnsClearMessageWithoutLeakingTokens() async throws {
         let fake = CountingFakeXClient(errorToThrow: XClientError.notConnected)
-        let store = InMemoryChatStore()
-        let audit = InMemoryAuditLog()
         let apple = ScriptedProvider.apple()
         apple.script(
             .toolCall("read_x_bookmarks", [:]),
@@ -252,10 +237,10 @@ import ZweiEngine
         )
 
         let harness = try await EngineHarness.make(
-            providers: [apple], store: store, auditLog: audit, tools: XTools.make(client: fake)
+            providers: [apple], tools: XTools.make(client: fake)
         )
         let chat = try await harness.engine.newChat()
-        try await harness.engine.send("Show my bookmarks", label: .p1, in: chat.id)
+        try await harness.engine.send("Show my bookmarks", in: chat.id)
         let reply = try await harness.settledReply(in: chat.id)
 
         #expect(reply.status == .complete)

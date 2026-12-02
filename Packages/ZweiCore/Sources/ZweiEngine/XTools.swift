@@ -2,8 +2,7 @@ import Foundation
 import Synchronization
 import ZweiDomain
 
-/// Builds Zwei's read-only X tools (`ChatTool`s), enforcing a per-request posts-read cap and declaring the
-/// privacy tier of each tool's output (public posts P0, bookmarks and lists P1).
+/// Builds Zwei's read-only X tools (`ChatTool`s), enforcing a per-request posts-read cap.
 ///
 /// Zwei never exposes write tools for X (no posting, replying, liking, or modifying lists/bookmarks).
 public enum XTools {
@@ -30,8 +29,7 @@ public enum XTools {
                     "Search recent public posts on X matching a query. Read-only. \(citationInstruction)",
                 parameters: [
                     "query": "Search query for recent public posts on X"
-                ],
-                outputTier: .p0
+                ]
             ) { arguments, context in
                 let query = (arguments["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !query.isEmpty else { return "Please provide a non-empty search query." }
@@ -45,8 +43,7 @@ public enum XTools {
                     "Read a user's recent public posts on X. Read-only. \(citationInstruction)",
                 parameters: [
                     "username": "X username, with or without a leading @"
-                ],
-                outputTier: .p0
+                ]
             ) { arguments, context in
                 let username = (arguments["username"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !username.isEmpty else { return "Please provide an X username." }
@@ -58,8 +55,7 @@ public enum XTools {
                 name: "read_x_bookmarks",
                 description:
                     "Read posts from the owner's personal X bookmarks. Read-only. \(citationInstruction)",
-                parameters: [:],
-                outputTier: .p1
+                parameters: [:]
             ) { _, context in
                 try await readWithBudget(budget: budget, requestID: context.requestID) { limit in
                     try await client.bookmarks(maxResults: limit)
@@ -71,8 +67,7 @@ public enum XTools {
                     "Read recent posts from one of the owner's X lists, or list available lists when left blank. Read-only. \(citationInstruction)",
                 parameters: [
                     "list": "Name or ID of one of your X lists, or empty string to list your lists"
-                ],
-                outputTier: .p1
+                ]
             ) { arguments, context in
                 let requested = (arguments["list"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 do {

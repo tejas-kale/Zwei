@@ -3,7 +3,6 @@ import ZweiDomain
 
 /// Builds Zwei's read-only Gmail ``ChatTool``s on top of any ``GmailClient``.
 ///
-/// Every Gmail tool declares `outputTier: .p2`, so reading or searching mail immediately taints the chat P2.
 /// Read tools also return structured ``EmailCitation``s (sender, subject, date) that the engine attaches to the reply.
 public enum GmailTools {
     /// System-prompt guidance included when Gmail tools are registered.
@@ -26,8 +25,7 @@ public enum GmailTools {
                 "Search the user's Gmail messages (read-only). Supports full Gmail search syntax: use 'in:sent' for emails sent by the user (e.g. 'in:sent newer_than:1d'), 'in:inbox' for received mail, 'from:...', 'to:...', 'newer_than:7d', etc. Returns matching messages with message ID, thread ID, sender, recipient, labels (e.g. SENT, INBOX), subject, date and snippet. Only treat messages with the SENT label as sent by the user. Always cite sender, subject and date for any emails used.",
             parameters: [
                 "query": "Gmail search query (e.g. 'in:sent newer_than:1d', 'from:landlord', 'to:alice@example.com', 'newer_than:7d', or keywords)",
-            ],
-            outputTier: .p2
+            ]
         ) { arguments in
             let query = arguments["query"] ?? ""
             let results = try await client.searchMessages(query: query, maxResults: 10)
@@ -62,8 +60,7 @@ public enum GmailTools {
                 "Read the full content of one Gmail message by its message ID (read-only). Always cite the sender, subject and date of the email in your answer.",
             parameters: [
                 "message_id": "The Gmail message ID returned by gmail_search",
-            ],
-            outputTier: .p2
+            ]
         ) { arguments in
             let id = arguments["message_id"] ?? ""
             let message = try await client.readMessage(id: id)
@@ -78,8 +75,7 @@ public enum GmailTools {
                 "Read all messages in a Gmail thread by its thread ID (read-only). Always cite the sender, subject and date of each email used in your answer.",
             parameters: [
                 "thread_id": "The Gmail thread ID returned by gmail_search",
-            ],
-            outputTier: .p2
+            ]
         ) { arguments in
             let id = arguments["thread_id"] ?? ""
             let thread = try await client.readThread(id: id)
