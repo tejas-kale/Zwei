@@ -27,6 +27,16 @@ struct WorkflowDraftCard: View {
                 Text(payload.workflow.name).font(.headline)
                 Text(payload.workflow.triggerSummary).font(.subheadline)
                 if !payload.isDeletion {
+                    if let watch = payload.workflow.watch {
+                        Text(watch.filter).font(.caption.monospaced()).textSelection(.enabled)
+                        if let items = payload.previewItems {
+                            Text("Recent matches").font(.caption.weight(.semibold))
+                            if items.isEmpty { Text("No matching Items found.").font(.caption).foregroundStyle(.secondary) }
+                            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                                Text(item.subtitle.map { "\(item.title) · \($0)" } ?? item.title).font(.caption)
+                            }
+                        }
+                    }
                     Text(payload.workflow.prompt).font(.callout).foregroundStyle(.secondary)
                     Text(details(payload.workflow)).font(.caption).foregroundStyle(.secondary)
                 }

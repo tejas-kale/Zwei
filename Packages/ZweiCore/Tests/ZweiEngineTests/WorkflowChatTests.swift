@@ -1,11 +1,25 @@
 import Foundation
 import Testing
+import ZweiConnectors
 import ZweiDomain
 import ZweiEngine
 import ZweiSource
 
 /// Making Workflows and acknowledging Posts from the Chat, through ``TurnRunner`` with ``WorkflowTools``.
 @Suite struct WorkflowChatTests {
+    @Test func aWatchDraftShowsItsFilterAndRecentMatchesBeforeConfirmation() async throws {
+        let source = try SourceStore.open(at: nil, device: EngineHarness.device)
+        let gmail = FakeGmailClient(messages: [GmailMessage(id: "1", threadID: "t", sender: "anna@example.com", subject: "Hello", date: "today", body: "Hi")])
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(.toolCall("draft_watch", ["workflow_id": "new", "name": "Anna", "prompt": "Tell me", "service": "gmail", "sentence": "Emails from Anna", "filter": "from:anna", "connectors": "gmail", "brain": "auto"]), .text("Please confirm."))
+        let harness = try await EngineHarness.make(providers: [gemini], source: source, tools: WorkflowTools.make(source: source, watchPoller: WatchPoller(gmail: gmail)))
+        _ = try await harness.engine.send("Tell me when Anna emails")
+        _ = try await harness.settledReply()
+        let draft = try #require(WorkflowCatalog(try source.entries(ofKinds: [.workflowDraft, .workflowConfirm])).openDrafts.first?.workflow)
+        #expect(draft.workflow.watch?.filter == "from:anna")
+        #expect(draft.previewItems?.map(\.title) == ["Hello"])
+    }
+
     @Test func askingForAMorningBriefDraftsAWorkflowThatExistsOnceConfirmed() async throws {
         let source = try SourceStore.open(at: nil, device: EngineHarness.device)
         let gemini = ScriptedProvider.gemini()

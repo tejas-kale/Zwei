@@ -963,7 +963,7 @@ extension AppModel {
                     postsReadCap: { AppModel.xPostsReadCap }
                 )
                 + GitHubTools.make(client: githubClient)
-                + WorkflowTools.make(source: source),
+                + WorkflowTools.make(source: source, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: githubClient)),
             writeRegistry: writeRegistry,
             proposalCloud: memoryCloud)
     }
