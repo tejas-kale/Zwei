@@ -27,6 +27,43 @@ import ZweiSource
         throw CancellationError()
     }
 
+    @Test func automaticWarmLimitCompactionRunsWriterBeforeDroppingContext() async throws {
+        let source = try SourceStore.open(at: nil, device: EngineHarness.device)
+        var last: SourceEntryID?
+        for index in 0..<8 {
+            let message = try source.append(.message("OLD_\(index) " + String(repeating: "context ", count: 200)))
+            last = try source.append(NewEntry(
+                kind: .reply, target: message.id, text: "OLD_REPLY_\(index)",
+                status: .complete, author: Brain.hydrogen.model)).id
+        }
+        let processedThrough = try #require(last)
+        let cursor = Mutex<SourceEntryID?>(nil)
+        let preparations = Mutex(0)
+        let gemini = ScriptedProvider.gemini(tokensPerSecond: nil)
+        gemini.script(.text("Done"))
+        let engine = try await TurnRunner.open(TurnRunner.Configuration(
+            source: source, providers: .scripted([gemini]),
+            workingContext: WorkingContextPolicy(warmMaxTokens: 2_000, keepRecentTokens: 200),
+            writerCursor: { cursor.withLock { $0 } },
+            prepareForCompaction: {
+                preparations.withLock { $0 += 1 }
+                cursor.withLock { $0 = processedThrough }
+                _ = try? source.append(NewEntry(kind: .memoryUpdated, text: "Core from the warm-limit Writer"))
+            }))
+        defer { Task { try? await engine.close() } }
+
+        let message = try await engine.send("Current question", force: .hydrogen)
+        let reply = try await waitForReply(to: message.id, in: source)
+        #expect(reply.status == .complete)
+        #expect(preparations.withLock { $0 } > 0)
+        let request = try #require(gemini.requests.first)
+        let context = request.transcript.map(\.text).joined(separator: "\n")
+        #expect(context.contains("[Compacted earlier Chat context]"))
+        #expect(context.contains("Core from the warm-limit Writer"))
+        #expect(!context.contains("OLD_0"))
+        #expect(context.contains("Current question"))
+    }
+
     // MARK: 1. Thinking is medium on every Brain
 
     @Test func thinkingIsMediumOnEveryBrain() async throws {

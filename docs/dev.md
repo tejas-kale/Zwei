@@ -70,7 +70,8 @@ its seam rather than reaching across.
   a reply's tokens. Working context (#57, `WorkingContextPolicy.swift`): `Configuration.workingContext` holds Core
   placement, the ~128K warm limit, the ~16K verbatim tail and the cache-idle threshold. A cold Turn (Brain changed,
   idle, or almost no cached tokens last time) runs `prepareForCompaction` (the Writer) and compacts before sending;
-  `CompactionSummarizer` writes the summary in `beforeCompact` and drops only what `writerCursor` has passed. Kit
+  `CompactionSummarizer` writes the summary in `beforeCompact` and drops only what `writerCursor` has passed.
+  Kit-initiated threshold and overflow compactions also run `prepareForCompaction` in that hook before reading the cursor. Kit
   entries carry their Source entry's id in `data["zweiSourceID"]`; a Turn's message goes in as kind `zwei.user`.
 - **Writes (#61)**: Write clients and tools live in `ZweiConnectors/Writes/` (`WriteToolRegistry`, with
   `Fake*WriteClient`s for tests); the domain types (`WriteOperation`, `ProposalPayload`, `WriteResultPayload`) in
