@@ -9,7 +9,8 @@ extension ChatTool {
     /// entry pointing at the Turn plus one ``EntryKind/item`` entry per Item pointing at the tool call, with shared
     /// full text stored once per version), and returns details, preview and Item IDs to the Brain.
     func kitTool(
-        calls: ToolCalls, source: SourceStore, activity: ActivityRecorder? = nil, writes: TurnWriteCoordinator? = nil
+        calls: ToolCalls, source: SourceStore, activity: ActivityRecorder? = nil, writes: TurnWriteCoordinator? = nil,
+        callSource: CallSource = .chat, callReference: CallReference? = nil
     ) -> Tool {
         let properties = JSONObject(
             uniqueKeysWithValues: parameters.map { ($0.key, JSONValue.object(JSONSchema.string($0.value).json)) })
@@ -31,8 +32,8 @@ extension ChatTool {
                     activity?.recordConnectorCall(
                         service: connectorService,
                         operation: toolName,
-                        source: .chat,
-                        reference: .turn(toolContext.turn),
+                        source: callSource,
+                        reference: callReference ?? .turn(toolContext.turn),
                         quotaCost: quotaCost,
                         latencyMs: ActivityRecorder.elapsedMs(since: startedAt),
                         outcome: .succeeded
@@ -43,8 +44,8 @@ extension ChatTool {
                     activity?.recordConnectorCall(
                         service: connectorService,
                         operation: toolName,
-                        source: .chat,
-                        reference: .turn(toolContext.turn),
+                        source: callSource,
+                        reference: callReference ?? .turn(toolContext.turn),
                         latencyMs: ActivityRecorder.elapsedMs(since: startedAt),
                         outcome: .failed(reason: ActivityRecorder.sanitizedFailureReason(String(describing: error)))
                     )

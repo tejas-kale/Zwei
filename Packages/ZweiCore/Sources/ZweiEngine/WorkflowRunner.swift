@@ -1,0 +1,465 @@
+import CryptoKit
+import Foundation
+import PiDurableKit
+import Synchronization
+import ZweiConnectors
+import ZweiDomain
+import ZweiMemory
+import ZweiSource
+
+/// How one due Run ended.
+public enum WorkflowRunOutcome: Hashable, Sendable {
+    /// The Run wrote its Post (and maybe a Proposal under it).
+    case posted(ZweiDomain.EntryID)
+    /// Nothing worth posting.
+    case quiet
+    /// The Run failed; another attempt is due at `retryAt` (nil if the claim could not be updated).
+    case failed(reason: String, retryAt: Date?)
+    /// The last attempt failed: this device posted the failure notice.
+    case gaveUp(ZweiDomain.EntryID)
+}
+
+/// Runs Workflows on their Schedule (§5.3–5.7, §5.9): one Run per due time, claimed through CloudKit so only one
+/// device runs it, in a fresh throwaway context, ending in at most one Post.
+///
+/// **Context.** Each Run starts a new in-memory kit harness (nothing touches the Zwei file's kit tables, so it never
+/// competes with the ``TurnRunner``'s harness; kit issue 5): Core, the Workflow's prompt and its unacknowledged
+/// earlier Posts, with the Reader's tools to search Source and open notes and the read tools of the connectors the
+/// Workflow may use. Compaction is off; a context past ``Configuration/contextCap`` tokens fails the Run.
+///
+/// **Brain.** A pinned Brain if the Workflow has one; otherwise Routing chooses between Lite and Hydrogen only.
+///
+/// **Output.** The Post carries the Run's tool results; its Item entries hang off tool calls pointing at it. Write
+/// tools never run: every Write the model asks for is staged into one Proposal under the Post, and confirming it
+/// acknowledges the Post. Unacknowledged earlier Posts are folded in and become Superseded.
+public actor WorkflowRunner {
+    /// About 64K tokens (§5.3).
+    public static let defaultContextCap = 64_000
+    /// What the model answers when a Run has nothing worth posting.
+    public static let nothingToPost = "NOTHING_TO_POST"
+
+    public struct Configuration: Sendable {
+        public var source: SourceStore
+        public var notes: any NoteStore
+        /// Holds the Workflow claims (record type ``WorkflowClaimManager/recordType``).
+        public var cloud: any MemoryCloudDatabase
+        public var providers: TurnRunner.Configuration.Providers
+        /// Chooses between Lite and Hydrogen for unpinned Runs. Defaults to Decision-1 over those two for `.gemini`
+        /// and Hydrogen for `.scripted`.
+        public var router: (any BrainRouter)?
+        /// Connector read tools; a Run gets those of the connectors its Workflow may use.
+        public var tools: [ChatTool]
+        /// Write tools, offered so a Run can propose; they never run inside a Run.
+        public var writeRegistry: WriteToolRegistry?
+        public var activity: ActivityStore?
+        public var callTimeout: CallTimeout
+        /// Tokens a Run's context may reach before the Run fails.
+        public var contextCap: Int
+        public var retryPolicy: WorkflowRetryPolicy
+        public var claimDuration: TimeInterval
+        public var renewalInterval: Duration
+        /// A Run this long after its due time says in its Post that it was late.
+        public var lateAfter: TimeInterval
+        public var calendar: Calendar
+        public var clock: @Sendable () -> Date
+
+        public init(
+            source: SourceStore, notes: any NoteStore = EmptyNoteStore(), cloud: any MemoryCloudDatabase,
+            providers: TurnRunner.Configuration.Providers, router: (any BrainRouter)? = nil, tools: [ChatTool] = [],
+            writeRegistry: WriteToolRegistry? = nil, activity: ActivityStore? = nil,
+            callTimeout: CallTimeout = .standard, contextCap: Int = WorkflowRunner.defaultContextCap,
+            retryPolicy: WorkflowRetryPolicy = WorkflowRetryPolicy(),
+            claimDuration: TimeInterval = WorkflowClaim.defaultDuration,
+            renewalInterval: Duration = WorkflowClaim.defaultRenewalInterval, lateAfter: TimeInterval = 15 * 60,
+            calendar: Calendar = .current, clock: @escaping @Sendable () -> Date = Date.init
+        ) {
+            self.source = source
+            self.notes = notes
+            self.cloud = cloud
+            self.providers = providers
+            self.router = router
+            self.tools = tools
+            self.writeRegistry = writeRegistry
+            self.activity = activity
+            self.callTimeout = callTimeout
+            self.contextCap = contextCap
+            self.retryPolicy = retryPolicy
+            self.claimDuration = claimDuration
+            self.renewalInterval = renewalInterval
+            self.lateAfter = lateAfter
+            self.calendar = calendar
+            self.clock = clock
+        }
+    }
+
+    private let configuration: Configuration
+    private let claims: WorkflowClaimManager
+    private let router: any BrainRouter
+    private var isRunning = false
+
+    public init(_ configuration: Configuration) {
+        self.configuration = configuration
+        claims = WorkflowClaimManager(cloud: configuration.cloud)
+        if let router = configuration.router {
+            self.router = router
+        } else {
+            switch configuration.providers {
+            case .gemini(let apiKey, let baseURL):
+                router = Decision1Router(apiKey: apiKey, baseURL: baseURL, availableBrains: [.lite, .hydrogen])
+            case .scripted:
+                router = FixedBrainRouter(.hydrogen)
+            }
+        }
+    }
+
+    /// The Workflows in force, folded from Source.
+    public nonisolated func workflows() -> [Workflow] {
+        WorkflowCatalog((try? configuration.source.entries(ofKinds: [.workflowDraft, .workflowConfirm])) ?? [])
+            .workflows
+    }
+
+    /// The Post id for a Workflow's due time: the same on every device, so a Run is never posted twice (§5.10).
+    public static func postID(workflowID: String, due: Date) -> ZweiDomain.EntryID {
+        let key = "zwei.workflow.post|\(workflowID)|\(Int64((due.timeIntervalSince1970 * 1000).rounded()))"
+        var bytes = Array(SHA256.hash(data: Data(key.utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        let uuid = UUID(
+            uuid: (
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
+                bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+            ))
+        return SourceEntryID(uuid)
+    }
+
+    /// Runs every Workflow that is due now and that this device can claim. Returns one outcome per Run it ran.
+    @discardableResult
+    public func runDue() async -> [WorkflowRunOutcome] {
+        guard !isRunning else { return [] }
+        isRunning = true
+        defer { isRunning = false }
+        var outcomes: [WorkflowRunOutcome] = []
+        for workflow in workflows() {
+            let now = configuration.clock()
+            guard let due = workflow.dueTime(at: now, calendar: configuration.calendar) else { continue }
+            if let outcome = await runIfClaimed(workflow, due: due) { outcomes.append(outcome) }
+        }
+        return outcomes
+    }
+
+    private func runIfClaimed(_ workflow: Workflow, due: Date) async -> WorkflowRunOutcome? {
+        let source = configuration.source
+        let claim: WorkflowClaim
+        do {
+            guard
+                case .claimed(let claimed) = try await claims.tryClaim(
+                    workflowID: workflow.id, due: due, by: source.device, now: configuration.clock(),
+                    duration: configuration.claimDuration)
+            else { return nil }
+            claim = claimed
+        } catch {
+            return nil
+        }
+        let postID = Self.postID(workflowID: workflow.id, due: due)
+        if (try? source.entry(postID)) != nil {
+            // Another device's Post for this due time has already synced in.
+            try? await claims.finish(claim, now: configuration.clock())
+            return nil
+        }
+
+        let active = Mutex(claim)
+        let claims = claims
+        let configuration = configuration
+        let renewer = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: configuration.renewalInterval)
+                if Task.isCancelled { break }
+                let current = active.withLock { $0 }
+                if let renewed = try? await claims.renew(
+                    current, now: configuration.clock(), duration: configuration.claimDuration)
+                {
+                    active.withLock { $0 = renewed }
+                }
+            }
+        }
+        let result = await execute(workflow, due: due, postID: postID)
+        renewer.cancel()
+        let held = active.withLock { $0 }
+        let now = configuration.clock()
+
+        switch result {
+        case .post(let draft, let proposal):
+            do {
+                let post = try source.append(draft)
+                if var proposal {
+                    proposal.target = post.id
+                    try source.append(proposal)
+                }
+                try? await claims.finish(held, now: now)
+                return .posted(post.id)
+            } catch {
+                return await fail(workflow, due: due, claim: held, reason: "Source: \(error.localizedDescription)")
+            }
+        case .quiet:
+            try? await claims.finish(held, now: now)
+            return .quiet
+        case .failed(let reason):
+            return await fail(workflow, due: due, claim: held, reason: reason)
+        }
+    }
+
+    private func fail(_ workflow: Workflow, due: Date, claim: WorkflowClaim, reason: String) async -> WorkflowRunOutcome {
+        let now = configuration.clock()
+        do {
+            switch try await claims.fail(claim, now: now, policy: configuration.retryPolicy) {
+            case .willRetry(let at):
+                return .failed(reason: reason, retryAt: at)
+            case .gaveUp:
+                let notice = try configuration.source.append(
+                    NewEntry(
+                        kind: .post,
+                        text: "\(workflow.name): Run failed. \(reason)",
+                        post: PostPayload(
+                            workflowID: workflow.id, workflowName: workflow.name, isFailure: true, dueAt: due),
+                        id: Self.postID(workflowID: workflow.id, due: due)))
+                return .gaveUp(notice.id)
+            }
+        } catch {
+            return .failed(reason: reason, retryAt: nil)
+        }
+    }
+
+    // MARK: One Run
+
+    private enum RunResult {
+        case post(NewEntry, proposal: NewEntry?)
+        case quiet
+        case failed(String)
+    }
+
+    private func execute(_ workflow: Workflow, due: Date, postID: SourceEntryID) async -> RunResult {
+        let source = configuration.source
+        let now = configuration.clock()
+        let runID = postID.description
+        let earlier = ChatTimeline(
+            (try? source.entries(ofKinds: [.post, .reaction, .postAcknowledge, .proposal, .proposalConfirm])) ?? []
+        ).unacknowledgedPosts(ofWorkflow: workflow.id)
+        let wasLate = now.timeIntervalSince(due) >= configuration.lateAfter
+        let prompt = Self.prompt(
+            workflow: workflow, core: try? configuration.notes.core(), earlier: earlier, due: due, wasLate: wasLate)
+
+        // Tools: the Reader's, the Workflow's connectors' reads, and their Writes (staged, never run).
+        let allowed = Set(workflow.connectors.map { $0.lowercased() })
+        func permitted(_ tool: ChatTool) -> Bool {
+            guard let service = ActivityRecorder.connectorService(for: tool.name) else { return true }
+            return allowed.contains(service)
+        }
+        var chatTools = ReaderTools.make(source: source, notes: configuration.notes)
+        chatTools += configuration.tools.filter(permitted)
+        if let registry = configuration.writeRegistry {
+            let names = Set(chatTools.map(\.name))
+            chatTools += registry.tools(now: configuration.clock).filter { permitted($0) && !names.contains($0.name) }
+        }
+        if chatTools.contains(where: { ActivityRecorder.connectorService(for: $0.name) != nil }) {
+            chatTools.append(ReadItemTool.make(source: source))
+        }
+
+        // The cap: the starting context, then every tool result, then what the model reports it was sent.
+        let cap = configuration.contextCap
+        let budget = Mutex(Self.estimatedTokens(prompt + Self.guidance + chatTools.map(\.description).joined()))
+        let capExceeded = Mutex(false)
+        if budget.withLock({ $0 }) > cap { return .failed(Self.capFailure(cap)) }
+        chatTools = chatTools.map { tool in
+            var counted = tool
+            let execute = tool.execute
+            counted.execute = { arguments, context in
+                let output = try await execute(arguments, context)
+                let added = Self.estimatedTokens(
+                    output.text + output.items.map { [$0.title, $0.preview].compactMap { $0 }.joined() }.joined())
+                let total = budget.withLock { $0 += added; return $0 }
+                if total > cap {
+                    capExceeded.withLock { $0 = true }
+                    throw WorkflowRunError.contextCapReached
+                }
+                return output
+            }
+            return counted
+        }
+
+        let brain: Brain
+        if let pinned = workflow.pinnedBrain {
+            brain = pinned
+        } else {
+            let routed = (try? await router.route(message: workflow.prompt, recentEntries: [])) ?? .hydrogen
+            brain = routed == .neon ? .hydrogen : routed
+        }
+
+        do {
+            let models = Models(
+                credentials: InMemoryCredentialStore(), builtinProviders: false, catalog: nil, runtime: .shared)
+            let scripted: [ScriptedProvider]
+            switch configuration.providers {
+            case .gemini(let apiKey, let baseURL):
+                scripted = []
+                try await models.register(GeminiProvider.provider(apiKey: apiKey, baseURL: baseURL))
+            case .scripted(let providers):
+                scripted = providers
+                for provider in providers { try await provider.install(into: models) }
+            }
+            let toolCalls = ToolCalls()
+            let activityRecorder = configuration.activity.map { store in
+                ActivityRecorder(
+                    store: store,
+                    spendMonitor: SpendMonitor(source: source, activity: store, budgetProvider: nil),
+                    clock: configuration.clock)
+            }
+            let callSource = CallSource.workflow(id: workflow.id, name: workflow.name)
+            let writes = TurnWriteCoordinator(tools: chatTools, registry: configuration.writeRegistry)
+            let kitTools = chatTools.map {
+                $0.kitTool(
+                    calls: toolCalls, source: source, activity: activityRecorder, writes: writes,
+                    callSource: callSource, callReference: .run(runID))
+            }
+            let usage = Mutex((input: 0, output: 0, cached: 0, peakInput: 0))
+            let extensions = [
+                Extension(
+                    "zwei-workflow-run", tools: kitTools,
+                    sections: [
+                        PromptSection("run-guidance", tag: false, text: Self.guidance),
+                        PromptSection("reader-guidance", tag: false, text: ReaderTools.guidance),
+                        PromptSection("items-guidance", tag: false, text: ReadItemTool.guidance),
+                    ],
+                    hooks: [
+                        Hook.beforeTool { call, context in await writes.beforeTool(call, context: context) },
+                        Hook.beforeRequest { _, context in
+                            activityRecorder?.markRequestStart(in: context.conversationId)
+                            return nil
+                        },
+                        Hook.afterResponse { message, context in
+                            let override = scripted.first { $0.id == message.provider.rawValue }?.takeDeliveredUsage()
+                            let input = override?.input ?? message.usage.input
+                            let output = override?.output ?? message.usage.output
+                            let cached = override?.cached ?? message.usage.cacheRead
+                            usage.withLock {
+                                $0.input += input
+                                $0.output += output
+                                $0.cached += cached
+                                $0.peakInput = max($0.peakInput, input + cached)
+                            }
+                            activityRecorder?.recordModelResponse(
+                                message, usageOverride: override, in: context.conversationId)
+                        },
+                    ]),
+            ]
+            let settings = Settings(
+                stream: Settings.Stream(maxRetries: 0),
+                retry: Settings.Retry(enabled: false),
+                compaction: Settings.Compaction(enabled: false),
+                progress: Settings.Progress(partialInterval: .milliseconds(50)))
+            let harness = try await Harness.open(
+                .memory, models: models, extensions: extensions, settings: settings, resume: false)
+            defer { Task { try? await harness.close() } }
+
+            let conversation = try await harness.createConversation(
+                agent: AgentChange(
+                    model: ModelRef(provider: ProviderID(Brain.provider), modelId: brain.modelID),
+                    thinkingLevel: .medium))
+            toolCalls.expect(conversation.id, turn: postID)
+            activityRecorder?.expect(conversation.id, source: callSource, reference: .run(runID))
+            writes.beginTurn(conversation: conversation.id, turnID: postID, userMessage: "")
+            let events = try await harness.watchEvents(conversation.id)
+            let submission = try await conversation.submit(prompt, whenBusy: .reject)
+            let outcome = await TurnRunner.drive(
+                submission, events: events, harness: harness, timeout: configuration.callTimeout,
+                onProgress: { _ in })
+            let (staged, _) = writes.takeTurnWriteArtifacts(in: conversation.id)
+            let captured = toolCalls.takeResults(conversation.id)
+            let totals = usage.withLock { $0 }
+
+            if capExceeded.withLock({ $0 }) || totals.peakInput > cap { return .failed(Self.capFailure(cap)) }
+            switch outcome {
+            case .timedOut:
+                Task { try? await conversation.abort() }
+                return .failed("The model took too long to answer")
+            case .failed(let detail):
+                return .failed(detail)
+            case .answered(let text, let author, _):
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let quiet = trimmed.isEmpty || trimmed == Self.nothingToPost
+                if quiet && staged.isEmpty { return .quiet }
+                let answeredBrain = author?.brain ?? brain
+                let metadata = TurnMetadata(
+                    origin: workflow.pinnedBrain == nil ? .routed : .forced,
+                    inputTokens: totals.input > 0 ? totals.input : nil,
+                    outputTokens: totals.output > 0 ? totals.output : nil,
+                    cachedTokens: totals.cached > 0 ? totals.cached : nil,
+                    estimatedCostUSD: GeminiPricing.estimateCostUSD(
+                        brain: answeredBrain, inputTokens: totals.input, outputTokens: totals.output,
+                        cachedTokens: totals.cached))
+                let post = NewEntry(
+                    kind: .post,
+                    text: quiet ? TurnRunner.summarizeProposal(staged) : text,
+                    author: author ?? brain.model,
+                    toolResults: captured.results,
+                    citations: captured.citations,
+                    turn: metadata,
+                    post: PostPayload(
+                        workflowID: workflow.id, workflowName: workflow.name, runID: runID, dueAt: due,
+                        supersedes: earlier.isEmpty ? nil : earlier.map(\.id), wasLate: wasLate ? true : nil),
+                    id: postID)
+                let proposal =
+                    staged.isEmpty
+                    ? nil
+                    : NewEntry(
+                        kind: .proposal, target: postID, text: TurnRunner.summarizeProposal(staged),
+                        proposal: ProposalPayload(writes: staged, turnID: postID))
+                return .post(post, proposal: proposal)
+            }
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    // MARK: Prompt
+
+    static let guidance = """
+        You are running one of the user's Workflows on its own, with nobody watching. Do what the Workflow asks and \
+        write the Post the user will read in their Chat: short, specific, with links where you have them. Write it as \
+        your final answer. If there is genuinely nothing worth telling the user, answer exactly \(nothingToPost). You \
+        cannot change anything in any service: a Write tool you call is not run but added to one Proposal under your \
+        Post, for the user to confirm. Fold anything still relevant from your earlier unacknowledged Posts into this one.
+        """
+
+    static func prompt(workflow: Workflow, core: TopicNote?, earlier: [SourceEntry], due: Date, wasLate: Bool) -> String {
+        let time = ISO8601DateFormatter()
+        var sections: [String] = []
+        if let core, !core.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sections.append("## Core\n\(core.body)")
+        }
+        sections.append("## Workflow: \(workflow.name) (\(workflow.schedule.summary))\n\(workflow.prompt)")
+        if !earlier.isEmpty {
+            let list = earlier.map { "### Post of \(time.string(from: $0.writtenAt))\n\($0.text)" }
+            sections.append(
+                "## Your earlier Posts the user has not acknowledged (fold them into this one)\n"
+                    + list.joined(separator: "\n\n"))
+        }
+        var when = "This Run is for \(time.string(from: due))."
+        if wasLate {
+            when += " It is running late (the Mac was asleep or off): say so briefly in the Post."
+        }
+        sections.append(when)
+        return sections.joined(separator: "\n\n")
+    }
+
+    static func estimatedTokens(_ text: String) -> Int { (text.utf8.count + 3) / 4 }
+
+    static func capFailure(_ cap: Int) -> String {
+        "The Run's context passed its \(cap / 1000 > 0 ? "\(cap / 1000)K" : "\(cap)")-token cap"
+    }
+}
+
+enum WorkflowRunError: Error, LocalizedError {
+    case contextCapReached
+
+    var errorDescription: String? { "The Run's context is full; stop calling tools." }
+}
