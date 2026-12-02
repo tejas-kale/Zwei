@@ -11,7 +11,8 @@ import ZweiDomain
 /// - `zwei_local`: small per-device values that never sync (the engine's working-state pointer, sync state).
 /// - PiDurableKit's tables, under the `kit_` prefix (``kitTablePrefix``), which ZweiEngine opens on the same file.
 ///
-/// Entries are never updated or deleted here. Redaction (Forget) will be the only rewrite and gets its own method.
+/// Entries are never deleted here, and never updated but for one rewrite: a Forgotten marker (appended or synced in)
+/// redacts the entries it lists (ADR 0001).
 ///
 /// Order is by time written, then device (``SourceEntry/ordered(_:before:)``). ``append(_:)`` clamps an entry's time
 /// to land strictly after the newest entry this device has seen, so a Turn's reply always follows its message.
@@ -50,6 +51,13 @@ public final class SourceStore: Sendable {
         let db = try Connection(path: url?.path(percentEncoded: false) ?? ":memory:")
         try db.execute(Self.schema)
         try Self.migrateIfNeeded(db)
+        // Forget must leave no trace: with secure-delete, FTS5 removes a redacted entry's terms from its index rather
+        // than recording a tombstone beside them (SQLite 3.42+; older versions keep the default).
+        try? db.execute(
+            """
+            INSERT INTO source_fts (source_fts, rank) VALUES ('secure-delete', 1);
+            INSERT INTO item_contents_fts (item_contents_fts, rank) VALUES ('secure-delete', 1);
+            """)
         let newest = try db.query("SELECT MAX(written_ms) FROM source_entries") { $0.int64(0) }.first ?? 0
         let reorders = try db.query("SELECT value FROM zwei_local WHERE key = 'source.reorderCount'") {
             Int(String(decoding: $0.blob(0) ?? Data(), as: UTF8.self)) ?? 0
@@ -90,9 +98,10 @@ public final class SourceStore: Sendable {
                 kind: draft.kind, writtenAt: Self.date(millis), device: device, target: draft.target,
                 text: draft.text, status: draft.status, author: draft.author, toolResults: draft.toolResults,
                 citations: draft.citations, turn: draft.turn, toolCall: draft.toolCall, item: draft.item,
-                post: draft.post)
+                post: draft.post, forget: draft.forget)
             try Self.write(entry, millis: millis, to: db)
             state.newestMillis = millis
+            try Self.applyForget(entry, to: db, state: &state)
             return (entry, Array(state.subscribers.values))
         }
         for subscriber in subscribers { subscriber.yield(entry) }
@@ -108,28 +117,34 @@ public final class SourceStore: Sendable {
             id: entry.id, kind: entry.kind, writtenAt: Self.date(millis), device: entry.device, target: entry.target,
             text: entry.text, status: entry.status, author: entry.author, toolResults: entry.toolResults,
             citations: entry.citations, turn: entry.turn, toolCall: entry.toolCall, item: entry.item,
-            post: entry.post)
-        let subscribers = try state.withLock { state -> [AsyncStream<SourceEntry>.Continuation]? in
+            post: entry.post, forgottenAt: entry.forgottenAt, forget: entry.forget)
+        let written = try state.withLock { state -> (SourceEntry, [AsyncStream<SourceEntry>.Continuation])? in
             let db = try state.open()
             let exists = try db.query("SELECT 1 FROM source_entries WHERE id = ?", [.text(entry.id.description)]) {
                 _ in true
             }
             guard exists.isEmpty else { return nil }
-            try Self.write(stored, millis: millis, to: db)
+            // An entry Forget already redacted (its marker synced in first) is stored redacted.
+            let forgottenMillis = try db.query(
+                "SELECT forgotten_ms FROM source_redactions WHERE id = ?", [.text(entry.id.description)]
+            ) { $0.int64(0) }.first
+            let toWrite = forgottenMillis.map { stored.redacted(at: Self.date($0)) } ?? stored
+            try Self.write(toWrite, millis: millis, to: db)
+            try Self.applyForget(toWrite, to: db, state: &state)
             if millis < state.newestMillis {
                 state.reorderCount += 1
                 try Self.setLocal(Data(String(state.reorderCount).utf8), for: "source.reorderCount", in: db)
             }
             state.newestMillis = max(state.newestMillis, millis)
-            return Array(state.subscribers.values)
+            return (toWrite, Array(state.subscribers.values))
         }
-        guard let subscribers else { return false }
-        for subscriber in subscribers { subscriber.yield(stored) }
+        guard let (written, subscribers) = written else { return false }
+        for subscriber in subscribers { subscriber.yield(written) }
         return true
     }
 
-    /// How many entries have landed before the newest one already here (late sync). Code that caches a view of
-    /// Source by position, such as the engine's kit conversation, rebuilds when this changes.
+    /// How many entries have landed before the newest one already here (late sync), plus one for every Forget. Code
+    /// that caches a view of Source by position, such as the engine's kit conversation, rebuilds when this changes.
     public var reorderCount: Int { state.withLock { $0.reorderCount } }
 
     // MARK: Reading
@@ -208,6 +223,64 @@ public final class SourceStore: Sendable {
             ORDER BY MIN(score)
             LIMIT ?
             """, [.text(query), .text(query), .int(Int64(limit))])
+    }
+
+    // MARK: Redaction
+
+    /// Every entry a Forgotten marker in this Source has redacted, including ones not (yet) synced here.
+    public func redactedEntryIDs() -> Set<EntryID> {
+        let ids =
+            (try? state.withLock { state in
+                try state.open().query("SELECT id FROM source_redactions") { $0.text(0) ?? "" }
+            }) ?? []
+        return Set(ids.compactMap(UUID.init(uuidString:)).map(EntryID.init))
+    }
+
+    /// Deletes the content rows (entries, submissions, tasks) of every kit conversation in this file but `keeping`,
+    /// so a rebuilt working state leaves nothing of the old one behind (ADR 0002: after Forget each device deletes
+    /// its kit conversation rows and rebuilds from the redacted Source). Does nothing when the kit's tables are not
+    /// in this file (an in-memory Source).
+    public func deleteKitConversations(keeping conversation: Int) throws {
+        try state.withLock { state in
+            let db = try state.open()
+            let prefix = Self.kitTablePrefix
+            for table in ["entries", "submissions", "tasks"] {
+                let name = prefix + table
+                let exists = try db.query(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [.text(name)]
+                ) { _ in true }
+                guard !exists.isEmpty else { continue }
+                try db.run("DELETE FROM \(name) WHERE conversation_id != ?", [.int(Int64(conversation))])
+            }
+        }
+    }
+
+    /// Redacts what a Forgotten marker lists, once: each listed entry is rewritten without its content (and recorded,
+    /// so a copy that syncs in later is stored redacted), and every stored version of each listed Item is deleted.
+    private static func applyForget(_ marker: SourceEntry, to db: Connection, state: inout State) throws {
+        guard marker.kind == .forgotten, !marker.isForgotten, let forget = marker.forget else { return }
+        let millis = Self.millis(marker.writtenAt)
+        for id in forget.entryIDs {
+            try db.run(
+                "INSERT INTO source_redactions (id, forgotten_ms) VALUES (?, ?) ON CONFLICT(id) DO NOTHING",
+                [.text(id.description), .int(millis)])
+            let bodies = try db.query("SELECT body FROM source_entries WHERE id = ?", [.text(id.description)]) {
+                $0.blob(0) ?? Data()
+            }
+            guard let body = bodies.first,
+                let entry = try? JSONDecoder().decode(SourceEntry.self, from: body), !entry.isForgotten
+            else { continue }
+            try db.run(
+                "UPDATE source_entries SET text = '', body = ?, item_version_id = NULL WHERE id = ?",
+                [.blob(try JSONEncoder().encode(entry.redacted(at: marker.writtenAt))), .text(id.description)])
+        }
+        for item in forget.items {
+            try db.run(
+                "DELETE FROM item_contents WHERE service = ? AND service_id = ?",
+                [.text(item.service.rawValue), .text(item.serviceID)])
+        }
+        state.reorderCount += 1
+        try Self.setLocal(Data(String(state.reorderCount).utf8), for: "source.reorderCount", in: db)
     }
 
     // MARK: Item contents
@@ -367,6 +440,7 @@ public final class SourceStore: Sendable {
 
     private static let schema = """
         PRAGMA journal_mode = WAL;
+        PRAGMA secure_delete = ON;
         CREATE TABLE IF NOT EXISTS source_entries (
             rowid INTEGER PRIMARY KEY,
             id TEXT NOT NULL UNIQUE,
@@ -411,6 +485,7 @@ public final class SourceStore: Sendable {
             INSERT INTO item_contents_fts (item_contents_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
         END;
         CREATE TABLE IF NOT EXISTS zwei_local (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS source_redactions (id TEXT PRIMARY KEY, forgotten_ms INTEGER NOT NULL);
         """
 }
 
