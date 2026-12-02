@@ -90,6 +90,20 @@ _Avoid_: Pin, lock, override
 When the routed Brain fails before the Turn has produced output or called a tool, the Turn moves to the next Brain up and the reply says so.
 _Avoid_: Fallback, retry
 
+## Writes
+
+**Write**:
+Any change Zwei makes at a connected service, such as sending mail, posting, commenting, moving an event or marking mail read. Every Write needs your explicit permission: a message that leaves nothing material to guess, or a confirmed Proposal.
+_Avoid_: Action, mutation, side effect
+
+**Proposal**:
+A card in the Chat showing exactly which Writes Zwei would make, all or nothing. It stays open until you Confirm or cancel it, or a revised Proposal replaces it.
+_Avoid_: Approval request, draft, pending action
+
+**Confirm**:
+Your act of giving permission for a Proposal's Writes, by tapping Confirm or by a reply that plainly accepts it, on either device.
+_Avoid_: Approve, allow
+
 ## Derived views
 
 Views rebuilt from Topic notes and Source; neither the Writer nor you write them.
