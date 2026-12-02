@@ -37,6 +37,8 @@ final class AppModel {
     private(set) var inFlight: InFlightReply?
     /// The last intent that failed, for an alert.
     var lastError: String?
+    /// Proposals another device claimed first, shown as confirmed here before its Source entries arrive.
+    private(set) var proposalsClaimedElsewhere: [EntryID: DeviceID] = [:]
     /// Whether Source is open (the Chat can show).
     private(set) var isReady = false
     /// Whether a Gemini key is saved. Without one the Chat cannot send.
@@ -187,6 +189,9 @@ final class AppModel {
             if configuration.monthlyBudgetUSD == nil {
                 configuration.monthlyBudgetUSD = { AppModel.monthlyBudgetUSD }
             }
+            if configuration.proposalCloud == nil {
+                configuration.proposalCloud = memoryCloud
+            }
             configuration.workingContext = AppModel.workingContextPolicy
             var writer: MemoryWriter?
             if let memoryNotes, let memoryCloud {
@@ -247,7 +252,10 @@ final class AppModel {
     /// Reactions targeting an entry currently in the window so they fold immediately.
     private func insert(_ entry: SourceEntry) {
         guard !window.contains(where: { $0.id == entry.id }) else { return }
-        let targetsVisible = entry.kind == .reaction
+        let targetsVisible = (entry.kind == .reaction
+            || entry.kind == .proposalConfirm
+            || entry.kind == .proposalCancel
+            || entry.kind == .writeUndo)
             && entry.target.map { target in window.contains(where: { $0.id == target }) } == true
         if !targetsVisible {
             if let first = window.first, hasOlder, SourceEntry.ordered(entry, before: first) { return }
@@ -420,6 +428,35 @@ final class AppModel {
 
     func retry() {
         Task { await perform { try await $0.retry() } }
+    }
+
+    func confirmProposal(_ proposalID: EntryID) {
+        Task {
+            if case .alreadyClaimed(let device) = await perform({ try await $0.confirmProposal(proposalID) }) {
+                proposalsClaimedElsewhere[proposalID] = device
+            }
+        }
+    }
+
+    /// A Proposal's state in the Chat: from Source, or confirmed elsewhere when another device won the claim.
+    func proposalState(_ proposalID: EntryID, in timeline: ChatTimeline) -> ProposalState {
+        let state = timeline.proposalState(for: proposalID)
+        if state.isOpen, let device = proposalsClaimedElsewhere[proposalID] {
+            return .confirmed(by: device, at: Date())
+        }
+        return state
+    }
+
+    func cancelProposal(_ proposalID: EntryID) {
+        Task { await perform { try await $0.cancelProposal(proposalID) } }
+    }
+
+    func retryProposal(_ proposalID: EntryID) {
+        Task { _ = await perform { try await $0.retryProposal(proposalID) } }
+    }
+
+    func undoWrite(writeID: UUID, in resultEntryID: EntryID) {
+        Task { await perform { try await $0.undoWrite(writeID: writeID, in: resultEntryID) } }
     }
 
     // MARK: Gemini key
@@ -744,18 +781,28 @@ extension AppModel {
         return store
     }
 
-    /// The runner on Gemini, with the connector tools.
+    /// The runner on Gemini, with the connector read and Write tools.
     func liveConfiguration(source: SourceStore, geminiKey: String) -> TurnRunner.Configuration {
-        TurnRunner.Configuration(
+        let xClient = LiveXClient(oauthProvider: { AppModel.xOAuth })
+        let githubClient = LiveGitHubClient()
+        let writeRegistry = WriteToolRegistry(
+            gmail: gmailClient as? any GmailWriteClient,
+            calendar: calendarClient as? any CalendarWriteClient,
+            github: githubClient,
+            x: xClient
+        )
+        return TurnRunner.Configuration(
             source: source,
             providers: .gemini(apiKey: geminiKey),
             tools: GmailTools.tools(client: gmailClient)
                 + CalendarTools.tools(client: calendarClient)
                 + XTools.make(
-                    client: LiveXClient(oauthProvider: { AppModel.xOAuth }),
+                    client: xClient,
                     postsReadCap: { AppModel.xPostsReadCap }
                 )
-                + GitHubTools.make(client: LiveGitHubClient()))
+                + GitHubTools.make(client: githubClient),
+            writeRegistry: writeRegistry,
+            proposalCloud: memoryCloud)
     }
 
     /// This device's id on the Source entries it writes: made once and kept in UserDefaults, which is per device.

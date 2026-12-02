@@ -57,7 +57,11 @@ public actor TurnRunner {
         public var writerCursor: (@Sendable () async -> ZweiDomain.EntryID?)?
         /// Optional hook run just before compaction so the Writer can process new Source entries first (§2.4).
         public var prepareForCompaction: (@Sendable () async -> Void)?
-        /// Clock used for cache-idle cold detection.
+        /// Registry of Write tools and clients across Gmail, Calendar, GitHub and X.
+        public var writeRegistry: WriteToolRegistry?
+        /// CloudKit database used to claim Proposals across devices (`.ifServerRecordUnchanged`).
+        public var proposalCloud: (any MemoryCloudDatabase)?
+        /// Clock for Undo expiry windows, Proposal claim timestamps and cache-idle cold detection.
         public var clock: @Sendable () -> Date
 
         public init(
@@ -70,7 +74,9 @@ public actor TurnRunner {
             workingContext: WorkingContextPolicy = WorkingContextPolicy(),
             writerCursor: (@Sendable () async -> ZweiDomain.EntryID?)? = nil,
             prepareForCompaction: (@Sendable () async -> Void)? = nil,
-            clock: @escaping @Sendable () -> Date = { Date() }
+            writeRegistry: WriteToolRegistry? = nil,
+            proposalCloud: (any MemoryCloudDatabase)? = nil,
+            clock: @escaping @Sendable () -> Date = Date.init
         ) {
             self.source = source
             self.notes = notes
@@ -85,6 +91,8 @@ public actor TurnRunner {
             self.workingContext = workingContext
             self.writerCursor = writerCursor
             self.prepareForCompaction = prepareForCompaction
+            self.writeRegistry = writeRegistry
+            self.proposalCloud = proposalCloud
             self.clock = clock
         }
     }
@@ -112,6 +120,8 @@ public actor TurnRunner {
     private let activityRecorder: ActivityRecorder?
     private let usageTracker: TurnUsageTracker
     private let spendMonitor: SpendMonitor
+    let writeCoordinator: TurnWriteCoordinator
+    let proposalClaimManager: ProposalClaimManager?
     private let lockedPath: String?
     private let connectionStatus: Mutex<ConnectionStatus>
     private var subscribers: [UUID: AsyncStream<TurnEvent>.Continuation] = [:]
@@ -273,30 +283,47 @@ public actor TurnRunner {
                     }
                 },
             ]
-            if !configuration.tools.isEmpty {
-                var allTools = configuration.tools
+            var allConfiguredTools = configuration.tools
+            if let writeRegistry = configuration.writeRegistry {
+                let existingNames = Set(allConfiguredTools.map(\.name))
+                let writeTools = writeRegistry.tools(now: configuration.clock).filter { !existingNames.contains($0.name) }
+                allConfiguredTools.append(contentsOf: writeTools)
+            }
+            let writeCoordinator = TurnWriteCoordinator(tools: allConfiguredTools, registry: configuration.writeRegistry)
+            if !allConfiguredTools.isEmpty {
+                var allTools = allConfiguredTools
                 if !allTools.contains(where: { $0.name == ReadItemTool.name }) {
                     allTools.append(ReadItemTool.make(source: configuration.source))
                 }
                 let kitTools = allTools.map {
-                    $0.kitTool(calls: toolCalls, source: configuration.source, activity: activityRecorder)
+                    $0.kitTool(
+                        calls: toolCalls, source: configuration.source, activity: activityRecorder,
+                        writes: writeCoordinator)
                 }
                 var sections: [PromptSection] = [
                     PromptSection("items-guidance", tag: false, text: ReadItemTool.guidance)
                 ]
-                if configuration.tools.contains(where: { $0.name.hasPrefix("gmail_") }) {
+                if allConfiguredTools.contains(where: { $0.isWrite }) {
+                    sections.append(PromptSection("writes-guidance", tag: false, text: WriteToolRegistry.guidance))
+                }
+                if allConfiguredTools.contains(where: { $0.name.hasPrefix("gmail_") }) {
                     sections.append(PromptSection("gmail-citations", tag: false, text: GmailTools.citationGuidance))
                 }
-                if configuration.tools.contains(where: { $0.name.contains("_x_") }) {
+                if allConfiguredTools.contains(where: { $0.name.contains("_x_") || $0.name.hasPrefix("x_") }) {
                     sections.append(PromptSection("x-citations", tag: false, text: XTools.citationGuidance))
                 }
-                if configuration.tools.contains(where: { $0.name.hasPrefix("github_") }) {
+                if allConfiguredTools.contains(where: { $0.name.hasPrefix("github_") }) {
                     sections.append(PromptSection("github-citations", tag: false, text: GitHubTools.citationGuidance))
                 }
-                if configuration.tools.contains(where: { $0.name.hasPrefix("calendar_") }) {
+                if allConfiguredTools.contains(where: { $0.name.hasPrefix("calendar_") }) {
                     sections.append(PromptSection("calendar-citations", tag: false, text: CalendarTools.citationGuidance))
                 }
-                extensions.append(Extension("zwei-tools", tools: kitTools, sections: sections))
+                let writeHooks: [Hook] = [
+                    Hook.beforeTool { call, context in
+                        await writeCoordinator.beforeTool(call, context: context)
+                    }
+                ]
+                extensions.append(Extension("zwei-tools", tools: kitTools, sections: sections, hooks: writeHooks))
             }
             // Unfinished kit runs are not resumed: a Turn cut off by an app exit ends as interrupted, and Retry
             // starts it afresh.
@@ -305,8 +332,8 @@ public actor TurnRunner {
                 settings: Self.kitSettings(for: configuration.workingContext), resume: false)
             let runner = TurnRunner(
                 configuration: configuration, harness: harness, toolCalls: toolCalls,
-                activityRecorder: activityRecorder, usageTracker: usageTracker,
-                spendMonitor: spendMonitor, lockedPath: lockedPath)
+                activityRecorder: activityRecorder, usageTracker: usageTracker, spendMonitor: spendMonitor,
+                writeCoordinator: writeCoordinator, lockedPath: lockedPath)
             try await runner.start()
             return runner
         } catch {
@@ -317,8 +344,8 @@ public actor TurnRunner {
 
     private init(
         configuration: Configuration, harness: Harness, toolCalls: ToolCalls,
-        activityRecorder: ActivityRecorder?, usageTracker: TurnUsageTracker,
-        spendMonitor: SpendMonitor, lockedPath: String?
+        activityRecorder: ActivityRecorder?, usageTracker: TurnUsageTracker, spendMonitor: SpendMonitor,
+        writeCoordinator: TurnWriteCoordinator, lockedPath: String?
     ) {
         self.configuration = configuration
         source = configuration.source
@@ -337,6 +364,8 @@ public actor TurnRunner {
         self.activityRecorder = activityRecorder
         self.usageTracker = usageTracker
         self.spendMonitor = spendMonitor
+        self.writeCoordinator = writeCoordinator
+        self.proposalClaimManager = configuration.proposalCloud.map(ProposalClaimManager.init(cloud:))
         self.lockedPath = lockedPath
         connectionStatus = Mutex(configuration.connections)
         toolCalls.setOnToolCalled { [weak self] turn, name in
@@ -442,7 +471,7 @@ public actor TurnRunner {
 
     /// Appends to Source and announces the entry at once, so it reaches views in order with the reply's events.
     @discardableResult
-    private func append(_ draft: NewEntry) throws -> SourceEntry {
+    func append(_ draft: NewEntry) throws -> SourceEntry {
         let entry = try source.append(draft)
         announced.insert(entry.id)
         emit(.entryAdded(entry))
@@ -471,6 +500,12 @@ public actor TurnRunner {
     public func send(_ text: String, force: Brain? = nil) async throws -> SourceEntry {
         guard turn == nil else { throw TurnError.replyInProgress }
         let message = try append(.message(text))
+        // A reply that plainly accepts the latest open Proposal confirms it; if it cannot, the Brain answers it.
+        if configuration.writeRegistry != nil, ProposalReplyClassifier.isPlainAcceptance(text),
+            let openProposal = latestOpenProposal(), (try? await confirmProposal(openProposal.id)) != nil
+        {
+            return message
+        }
         await startTurn(for: message, force: force, retrying: false)
         return message
     }
@@ -551,6 +586,8 @@ public actor TurnRunner {
             let (conversation, fed) = try await workingConversation(for: turn.message, model: model, retrying: retrying)
             turn.conversation.withLock { $0 = conversation }
             toolCalls.expect(conversation.id, turn: turn.message.id)
+            writeCoordinator.beginTurn(
+                conversation: conversation.id, turnID: turn.message.id, userMessage: turn.message.text)
             activityRecorder?.expect(conversation.id, source: .chat, reference: .turn(turn.message.id))
             usageTracker.reset(conversation.id)
             let events = try await harness.watchEvents(conversation.id)
@@ -746,6 +783,32 @@ public actor TurnRunner {
                 recordFed(
                     conversation, before: fedBefore, turn: turn.message, reply: reply,
                     lastRequest: lastRequestSnapshot)
+                let (stagedWrites, directResults) = writeCoordinator.takeTurnWriteArtifacts(in: conversation.id)
+                if !directResults.isEmpty {
+                    let summary = Self.summarizeWriteResults(directResults)
+                    try append(
+                        NewEntry(
+                            kind: .writeResult,
+                            target: turn.message.id,
+                            text: summary,
+                            writeResult: WriteResultPayload(proposalID: nil, results: directResults)
+                        ))
+                }
+                if !stagedWrites.isEmpty {
+                    let previousOpen = latestOpenProposal()
+                    let summary = Self.summarizeProposal(stagedWrites)
+                    try append(
+                        NewEntry(
+                            kind: .proposal,
+                            target: turn.message.id,
+                            text: summary,
+                            proposal: ProposalPayload(
+                                writes: stagedWrites,
+                                supersedes: previousOpen?.id,
+                                turnID: turn.message.id
+                            )
+                        ))
+                }
             }
         } catch {
             // Source could not be written (closed under us); the Turn is lost on this device.
