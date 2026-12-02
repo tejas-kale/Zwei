@@ -193,9 +193,12 @@ public actor WorkflowRunner {
                     by: configuration.source.device, now: now, duration: configuration.claimDuration) else { continue }
                 claim = held
             } catch { continue }
+            let prior = claim.watchState.flatMap { state in
+                state.service == watch.service && state.filter == watch.filter ? state : nil
+            }
             let batch: WatchPollBatch
             do {
-                batch = try await poller.poll(watch, cursor: claim.watchState?.cursor)
+                batch = try await poller.poll(watch, cursor: prior?.cursor)
                 _ = try? configuration.activity?.record(ActivityCall(startedAt: now, device: configuration.source.device,
                     kind: .connector(service: watch.service, operation: "poll"),
                     source: .watch(workflowID: workflow.id, workflowName: workflow.name), reference: .watch(workflow.id),
@@ -208,7 +211,7 @@ public actor WorkflowRunner {
                 _ = try? await claims.fail(claim, now: configuration.clock(), policy: configuration.retryPolicy)
                 continue
             }
-            var state = claim.watchState ?? WatchState()
+            var state = prior ?? WatchState(service: watch.service, filter: watch.filter)
             let fresh: [(ItemDraft, WatchHandled)] = batch.items.map { item in
                 let version = ItemContent.make(service: item.service, serviceID: item.serviceID, fullText: item.fullText, url: item.url).versionID.rawValue
                 return (item, WatchHandled(key: "\(item.service.rawValue):\(item.serviceID)", version: version))

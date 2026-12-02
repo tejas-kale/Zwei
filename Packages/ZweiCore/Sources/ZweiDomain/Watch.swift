@@ -32,8 +32,12 @@ public struct WatchHandled: Hashable, Codable, Sendable {
 public struct WatchState: Hashable, Codable, Sendable {
     public var cursor: String?
     public var handled: [WatchHandled]
-    public init(cursor: String? = nil, handled: [WatchHandled] = []) {
+    public var service: String?
+    public var filter: String?
+    public init(cursor: String? = nil, handled: [WatchHandled] = [], service: String? = nil, filter: String? = nil) {
         self.cursor = cursor
         self.handled = handled
+        self.service = service
+        self.filter = filter
     }
 }
