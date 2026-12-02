@@ -327,6 +327,71 @@ final class AppModel {
         }
     }
 
+    func setWorkflowPaused(_ paused: Bool, id: String) {
+        guard let source else { return }
+        do {
+            try WorkflowManagement.setPaused(paused, id: id, in: source)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+        } catch { lastError = error.localizedDescription }
+    }
+
+    @discardableResult
+    func saveWorkflow(_ workflow: Workflow, previewedWatch: WatchSpec? = nil) -> Bool {
+        guard let source else { return false }
+        do {
+            guard try WorkflowTools.catalog(source).workflow(id: workflow.id) != nil else {
+                throw WorkflowManagement.Failure.missingWorkflow
+            }
+            try WorkflowManagement.save(workflow, in: source, previewedWatch: previewedWatch)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    func deleteWorkflow(id: String) {
+        guard let source else { return }
+        do {
+            try WorkflowManagement.delete(id: id, in: source)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+        } catch { lastError = error.localizedDescription }
+    }
+
+    func recentWorkflowRuns(id: String) -> [WorkflowManagement.RecentRun] {
+        guard let source else { return [] }
+        return (try? WorkflowManagement.recentRuns(id: id, in: source, activity: activity)) ?? []
+    }
+
+    /// Preview only: no Watch cursor or handled Item version changes until a Run completes.
+    func previewWatch(_ watch: WatchSpec, workflowID: String) async throws -> [ItemDraft] {
+        let startedAt = Date()
+        let start = ContinuousClock.now
+        var outcome: CallOutcome = .succeeded
+        defer {
+            if let activity {
+                let elapsed = start.duration(to: .now).components
+                let latency = Int(elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000)
+                _ = try? activity.record(ActivityCall(startedAt: startedAt, device: activity.device,
+                    kind: .connector(service: watch.service, operation: "watch_preview"),
+                    source: .watch(workflowID: workflowID,
+                        workflowName: workflows.first { $0.id == workflowID }?.name ?? "Watch preview"),
+                    reference: .watch(workflowID), latencyMs: latency, outcome: outcome))
+            }
+        }
+        do {
+            return try await WatchPoller(gmail: gmailClient, calendar: calendarClient, github: LiveGitHubClient())
+                .preview(watch)
+        } catch {
+            outcome = .failed(reason: "preview_failed")
+            throw error
+        }
+    }
+
     /// On the Mac, runs due Workflows every minute while the app is open (in the menu bar, window closed or not),
     /// in this process beside the Chat's runner (§5.7). The iPhone only catches up: overdue Runs run when you open
     /// the app and from its `BGProcessingTask` (§5.12); claims keep either from posting twice.

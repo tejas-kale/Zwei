@@ -1,5 +1,6 @@
 import SwiftUI
 import ZweiDomain
+import ZweiConnectors
 
 #if os(macOS)
     import AppKit
@@ -61,10 +62,11 @@ struct WorkflowDraftCard: View {
     }
 }
 
-/// Settings → Workflows: the Mac's login-item status and the Workflows in force. The Workflows screen (#65) grows
-/// here: pause, edit, delete and recent Runs.
+/// Settings → Workflows: manage Workflows alongside the Mac's login-item status and wake guide.
 struct WorkflowsSettingsSection: View {
     @Environment(AppModel.self) private var model
+    @State private var editing: Workflow?
+    @State private var deleting: Workflow?
 
     var body: some View {
         Section {
@@ -78,9 +80,24 @@ struct WorkflowsSettingsSection: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(model.workflows) { workflow in
-                    LabeledContent(workflow.name) {
-                        Text(workflow.isPaused ? "Paused" : workflow.triggerSummary).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 10) {
+                        LabeledContent(workflow.name) {
+                            Text(workflow.isPaused ? "Paused" : workflow.triggerSummary).foregroundStyle(.secondary)
+                        }
+                        Text(workflow.prompt).font(.callout).foregroundStyle(.secondary)
+                        HStack {
+                            Button(workflow.isPaused ? "Resume" : "Pause") {
+                                model.setWorkflowPaused(!workflow.isPaused, id: workflow.id)
+                            }
+                            Button("Edit") { editing = workflow }
+                            Spacer()
+                            Button("Delete", role: .destructive) { deleting = workflow }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        WorkflowRecentRuns(workflowID: workflow.id)
                     }
+                    .padding(.vertical, 4)
                 }
             }
         } header: {
@@ -90,9 +107,188 @@ struct WorkflowsSettingsSection: View {
                 "Workflows run on your Mac, which opens at login and stays in the menu bar with its window closed. Each Run ends in at most one Post in the Chat. A Run due while the Mac sleeps happens when it wakes, and its Post says it was late; your iPhone also catches up on overdue Runs when you open Zwei."
             )
         }
+        .sheet(item: $editing) { workflow in
+            NavigationStack { WorkflowEditor(workflow: workflow) }
+                .frame(minWidth: 340, minHeight: 450)
+        }
+        .confirmationDialog("Delete \(deleting?.name ?? "Workflow")?",
+            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            titleVisibility: .visible) {
+                Button("Delete Workflow", role: .destructive) {
+                    if let deleting { model.deleteWorkflow(id: deleting.id) }
+                    deleting = nil
+                }
+                Button("Cancel", role: .cancel) { deleting = nil }
+            } message: { Text("Its earlier Posts stay in the Chat. It will make no more Runs.") }
         #if os(macOS)
             WakeMacGuideSection()
         #endif
+    }
+}
+
+private struct WorkflowRecentRuns: View {
+    @Environment(AppModel.self) private var model
+    let workflowID: String
+
+    var body: some View {
+        let _ = model.activityRevision
+        let _ = model.window
+        let runs = model.recentWorkflowRuns(id: workflowID)
+        DisclosureGroup("Recent Runs") {
+            if runs.isEmpty {
+                Text("No Runs yet.").foregroundStyle(.secondary)
+            }
+            ForEach(runs) { run in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(run.date, format: .dateTime.day().month().hour().minute())
+                        Spacer()
+                        Text(run.status).foregroundStyle(run.post?.post?.isFailure == true ? .red : .secondary)
+                    }
+                    if let post = run.post {
+                        Text(post.text).font(.caption).lineLimit(4).textSelection(.enabled)
+                    }
+                    if !run.calls.isEmpty {
+                        Text("\(run.calls.count) Calls · \(SpendFormatter.estimatedUSD(run.calls.reduce(0) { $0 + $1.estimatedCostUSD }))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 3)
+            }
+        }
+        .font(.callout)
+    }
+}
+
+private struct WorkflowEditor: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State var workflow: Workflow
+    private let originalWatch: WatchSpec?
+    @State private var previewedWatch: WatchSpec?
+    @State private var previewItems: [ItemDraft] = []
+    @State private var isPreviewing = false
+    @State private var previewError: String?
+
+    init(workflow: Workflow) {
+        _workflow = State(initialValue: workflow)
+        originalWatch = workflow.watch
+    }
+
+    var body: some View {
+        Form {
+            Section("Workflow") {
+                TextField("Name", text: $workflow.name)
+                TextEditor(text: $workflow.prompt).frame(minHeight: 90).accessibilityLabel("Run prompt")
+                Toggle("Paused", isOn: $workflow.isPaused)
+            }
+            if let watch = workflow.watch {
+                Section("Watch · \(watch.service == "github" ? "GitHub" : watch.service.capitalized)") {
+                    TextField("Plain sentence", text: watchField(\.sentence))
+                    TextField("Service filter", text: watchField(\.filter))
+                        .font(.system(.body, design: .monospaced))
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                    Button(isPreviewing ? "Previewing…" : "Preview matching Items") {
+                        Task { await preview() }
+                    }.disabled(isPreviewing)
+                    if let previewError { Text(previewError).foregroundStyle(.red).font(.callout) }
+                    if previewedWatch == workflow.watch {
+                        if previewItems.isEmpty {
+                            Text("No recent matches. This filter can still match future Items.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        ForEach(Array(previewItems.enumerated()), id: \.offset) { _, item in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.title).font(.callout)
+                                if let subtitle = item.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
+                                if !item.preview.isEmpty { Text(item.preview).font(.caption).lineLimit(3) }
+                            }
+                        }
+                    } else {
+                        Text("Preview the current filter before saving a change.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if workflow.schedule != nil {
+            Section("Schedule") {
+                Stepper("Hour: \(workflow.schedule?.hour ?? 8)", value: schedule.hour, in: 0...23)
+                Stepper("Minute: \(workflow.schedule?.minute ?? 0)", value: schedule.minute, in: 0...59)
+                ForEach(WorkflowSchedule.Weekday.allCases, id: \.self) { day in
+                    Toggle(dayName(day), isOn: Binding(get: {
+                        schedule.wrappedValue.weekdays?.contains(day) ?? true
+                    }, set: { enabled in
+                        var days = schedule.wrappedValue.weekdays ?? Set(WorkflowSchedule.Weekday.allCases)
+                        if enabled { days.insert(day) } else { days.remove(day) }
+                        // Keep at least one selected day; an empty set means daily in the stored model.
+                        if !days.isEmpty { schedule.wrappedValue.weekdays = days.count == 7 ? nil : days }
+                    }))
+                }
+            }
+            }
+            Section("Reads") {
+                ForEach(["gmail", "calendar", "github", "x"], id: \.self) { service in
+                    Toggle(service == "github" ? "GitHub" : service.capitalized,
+                        isOn: Binding(get: { workflow.connectors.contains(service) }, set: { enabled in
+                            workflow.connectors.removeAll { $0 == service }
+                            if enabled { workflow.connectors.append(service) }
+                        }))
+                }
+                Picker("Brain", selection: $workflow.pinnedBrain) {
+                    Text("Auto · Lite or Hydrogen").tag(Brain?.none)
+                    ForEach(Brain.allCases, id: \.self) { brain in Text(brain.displayName).tag(Optional(brain)) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Edit Workflow")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") {
+                    if model.saveWorkflow(workflow, previewedWatch: previewedWatch) { dismiss() }
+                }
+                    .disabled(workflow.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || workflow.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || isPreviewing
+                        || (workflow.watch != originalWatch && workflow.watch != previewedWatch))
+            }
+        }
+    }
+
+    private func watchField(_ keyPath: WritableKeyPath<WatchSpec, String>) -> Binding<String> {
+        Binding(get: { workflow.watch?[keyPath: keyPath] ?? "" }, set: { value in
+            guard var watch = workflow.watch else { return }
+            watch[keyPath: keyPath] = value
+            workflow.watch = watch
+            previewError = nil
+        })
+    }
+
+    private func preview() async {
+        guard let watch = workflow.watch else { return }
+        isPreviewing = true
+        previewError = nil
+        previewedWatch = nil
+        defer { isPreviewing = false }
+        do {
+            let items = try await model.previewWatch(watch, workflowID: workflow.id)
+            guard workflow.watch == watch else { return }
+            previewItems = items
+            previewedWatch = watch
+        } catch { previewError = error.localizedDescription }
+    }
+
+    private var schedule: Binding<WorkflowSchedule> {
+        Binding(get: { workflow.schedule ?? WorkflowSchedule(hour: 8, minute: 0) },
+                set: { workflow.schedule = $0 })
+    }
+
+    private func dayName(_ day: WorkflowSchedule.Weekday) -> String {
+        Calendar.current.weekdaySymbols[day.rawValue - 1]
     }
 }
 
