@@ -33,6 +33,8 @@ targets:
     dependencies:
       - package: ZweiCore
         product: ZweiCore
+      - target: NotificationService
+        platformFilter: iOS
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.tejaskale.zwei
@@ -50,6 +52,26 @@ targets:
         "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": App/Zwei-iOS.entitlements
         # Chat sync through CloudKit needs the iCloud entitlement, which only signed builds carry (CloudKit crashes an
         # app without it). So ZWEI_CLOUDKIT is set only when CODE_SIGNING_ALLOWED is YES, the default.
+        ZWEI_CLOUDKIT_CONDITION_YES: ZWEI_CLOUDKIT
+        ZWEI_CLOUDKIT_CONDITION_NO: ""
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(ZWEI_CLOUDKIT_CONDITION_$(CODE_SIGNING_ALLOWED))"
+
+  NotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NotificationService
+        excludes: ["*.entitlements"]
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tejaskale.zwei.NotificationService
+        CODE_SIGN_ENTITLEMENTS: NotificationService/NotificationService.entitlements
         ZWEI_CLOUDKIT_CONDITION_YES: ZWEI_CLOUDKIT
         ZWEI_CLOUDKIT_CONDITION_NO: ""
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(ZWEI_CLOUDKIT_CONDITION_$(CODE_SIGNING_ALLOWED))"

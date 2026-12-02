@@ -29,7 +29,7 @@ public struct CloudRecordID: Sendable, Hashable, Codable, CustomStringConvertibl
     public var description: String { "\(zoneName)/\(type)/\(name)" }
 }
 
-/// The fields CloudKit may store in plain text: envelope metadata only, never anything the user or a model wrote.
+/// The fields CloudKit may store in plain text: envelope metadata and explicitly permitted Post alert metadata.
 ///
 /// Plain fields can be indexed, queried and sorted, which is why timestamps and ids live here. Adding a case is a
 /// privacy decision: anything that could hold content belongs in ``EncryptedField`` instead.
@@ -94,8 +94,8 @@ public enum SourceSyncSchema {
         CloudRecordID(zoneName: zoneName, type: entryRecordType, name: id.description)
     }
 
-    /// Encodes a ``SourceEntry`` as a ``CloudRecord``, keeping envelope metadata in plain fields and all content in
-    /// end-to-end encrypted fields.
+    /// Encodes a ``SourceEntry`` as a ``CloudRecord``. The permitted Workflow name and alert flag are plain; Post
+    /// text and all other content remain end-to-end encrypted.
     public static func record(for entry: SourceEntry, phonePushEnabled: Bool = false) throws -> CloudRecord {
         var record = CloudRecord(id: recordID(for: entry.id))
         record[plain: .kind] = .string(entry.kind.rawValue)

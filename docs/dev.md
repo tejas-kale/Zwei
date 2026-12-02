@@ -21,6 +21,7 @@ audit log; #49 built the walking skeleton: one Chat on Source, Turns on Hydrogen
 - `App/`: the SwiftUI app. `AppModel` opens Source, keeps a window of it (newest 100 entries, older pages on scroll
   up) and folds `TurnEvent`s onto it; views render it and send intents. Three places in a `TabView`: Chat, Library
   (empty) and Settings (the Gemini key and Connections).
+- `NotificationService/`: iOS notification service extension, fetching the encrypted Post first line when CloudKit is available and retaining the fallback on failure. Its CloudKit diagnostics omit Post content.
 - `project.yml`: the xcodegen spec. `Zwei.xcodeproj` is generated and git-ignored.
 
 ### Module seams
