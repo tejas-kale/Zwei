@@ -125,7 +125,8 @@ returns to Chat. This supersedes the earlier three-tab navigation from [the code
 ### Settings
 
 Grouped in this order on both devices: **Connectors**, **Workflows**, **Gemini**, **Spend**, then **Memory**,
-working context and **Help** (user refinement, 2026-12-02). Workflows contains the Mac login-item status and
+working context and **Help** (user refinement, 2026-12-02). Settings is a category menu: each group opens its own
+view, so Connectors opens the connector list and Gemini opens key setup. Workflows contains the Mac login-item status and
 "Wake Mac for Workflows" guide. Cache idle is a numeric minutes field with no stepper. Setup and documentation
 links, including the AI Studio key page, live together in Help.
 

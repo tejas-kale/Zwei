@@ -34,28 +34,34 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            connectionsSection
-            Section("Workflows") {
+            Section {
                 NavigationLink {
-                    Form { WorkflowsSettingsSection() }
-                        .formStyle(.grouped)
-                        .navigationTitle("Workflows")
+                    Form { connectionsSection }.formStyle(.grouped).navigationTitle("Connectors")
+                } label: { Label("Connectors", systemImage: "point.3.connected.trianglepath.dotted") }
+                NavigationLink {
+                    Form { WorkflowsSettingsSection() }.formStyle(.grouped).navigationTitle("Workflows")
                 } label: { Label("Workflows", systemImage: "clock.arrow.circlepath") }
-            }
-            geminiSection
-            spendSection
-            Section("Memory") {
+                NavigationLink {
+                    Form { geminiSection }.formStyle(.grouped).navigationTitle("Gemini")
+                } label: { Label("Gemini", systemImage: "sparkles") }
+                NavigationLink {
+                    SpendView()
+                } label: { Label("Spend", systemImage: "chart.bar") }
                 Button(action: openMemory) {
                     HStack {
-                        Label("Core & Topic notes", systemImage: "books.vertical")
+                        Label("Memory", systemImage: "books.vertical")
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                     }
                 }
                 .buttonStyle(.plain)
+                NavigationLink {
+                    Form { workingContextSection }.formStyle(.grouped).navigationTitle("Working context")
+                } label: { Label("Working context", systemImage: "text.bubble") }
+                NavigationLink {
+                    Form { helpSection }.formStyle(.grouped).navigationTitle("Help")
+                } label: { Label("Help", systemImage: "questionmark.circle") }
             }
-            workingContextSection
-            helpSection
         }
         .formStyle(.grouped)
         #if os(macOS)
@@ -96,30 +102,6 @@ struct SettingsView: View {
             Link("Zwei guide", destination: AppModel.docsURL)
             Link("Connectors setup", destination: AppModel.connectionsDocsURL)
             Link("Get a Gemini key in AI Studio", destination: AppModel.geminiKeyURL)
-        }
-    }
-
-    // MARK: Spend & Activity
-
-    private var spendSection: some View {
-        let _ = model.activityRevision
-        let summary = model.currentMonthSpendSummary()
-        return Section {
-            NavigationLink {
-                SpendView()
-            } label: {
-                LabeledContent {
-                    Text(SpendFormatter.estimatedUSD(summary.totalEstimatedUSD))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                } label: {
-                    Label("Spend & Activity", systemImage: "chart.bar")
-                }
-            }
-        } header: {
-            Text("Spend")
-        } footer: {
-            Text("Spend values are estimates, based on Gemini token counts and list prices.")
         }
     }
 
