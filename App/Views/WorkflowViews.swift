@@ -1,5 +1,6 @@
 import SwiftUI
 import ZweiDomain
+import ZweiConnectors
 
 #if os(macOS)
     import AppKit
@@ -153,6 +154,16 @@ private struct WorkflowEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State var workflow: Workflow
+    private let originalWatch: WatchSpec?
+    @State private var previewedWatch: WatchSpec?
+    @State private var previewItems: [ItemDraft] = []
+    @State private var isPreviewing = false
+    @State private var previewError: String?
+
+    init(workflow: Workflow) {
+        _workflow = State(initialValue: workflow)
+        originalWatch = workflow.watch
+    }
 
     var body: some View {
         Form {
@@ -160,6 +171,37 @@ private struct WorkflowEditor: View {
                 TextField("Name", text: $workflow.name)
                 TextEditor(text: $workflow.prompt).frame(minHeight: 90).accessibilityLabel("Run prompt")
                 Toggle("Paused", isOn: $workflow.isPaused)
+            }
+            if let watch = workflow.watch {
+                Section("Watch · \(watch.service == "github" ? "GitHub" : watch.service.capitalized)") {
+                    TextField("Plain sentence", text: watchField(\.sentence))
+                    TextField("Service filter", text: watchField(\.filter))
+                        .font(.system(.body, design: .monospaced))
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                    Button(isPreviewing ? "Previewing…" : "Preview matching Items") {
+                        Task { await preview() }
+                    }.disabled(isPreviewing)
+                    if let previewError { Text(previewError).foregroundStyle(.red).font(.callout) }
+                    if previewedWatch == workflow.watch {
+                        if previewItems.isEmpty {
+                            Text("No recent matches. This filter can still match future Items.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        ForEach(Array(previewItems.enumerated()), id: \.offset) { _, item in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.title).font(.callout)
+                                if let subtitle = item.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
+                                if !item.preview.isEmpty { Text(item.preview).font(.caption).lineLimit(3) }
+                            }
+                        }
+                    } else {
+                        Text("Preview the current filter before saving a change.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             if workflow.schedule != nil {
             Section("Schedule") {
@@ -196,11 +238,38 @@ private struct WorkflowEditor: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") { if model.saveWorkflow(workflow) { dismiss() } }
+                Button("Save") {
+                    if model.saveWorkflow(workflow, previewedWatch: previewedWatch) { dismiss() }
+                }
                     .disabled(workflow.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || workflow.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        || workflow.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || isPreviewing
+                        || (workflow.watch != originalWatch && workflow.watch != previewedWatch))
             }
         }
+    }
+
+    private func watchField(_ keyPath: WritableKeyPath<WatchSpec, String>) -> Binding<String> {
+        Binding(get: { workflow.watch?[keyPath: keyPath] ?? "" }, set: { value in
+            guard var watch = workflow.watch else { return }
+            watch[keyPath: keyPath] = value
+            workflow.watch = watch
+            previewError = nil
+        })
+    }
+
+    private func preview() async {
+        guard let watch = workflow.watch else { return }
+        isPreviewing = true
+        previewError = nil
+        previewedWatch = nil
+        defer { isPreviewing = false }
+        do {
+            let items = try await model.previewWatch(watch, workflowID: workflow.id)
+            guard workflow.watch == watch else { return }
+            previewItems = items
+            previewedWatch = watch
+        } catch { previewError = error.localizedDescription }
     }
 
     private var schedule: Binding<WorkflowSchedule> {

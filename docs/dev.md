@@ -107,6 +107,10 @@ its seam rather than reaching across.
   the same `WorkflowCatalog` fold as Chat drafts; these sync on both devices. Recent Runs combines Posts with
   Activity's Calls, so a Run without a Post still appears during Activity's 90-day retention. "No Post" does not
   claim a Run has finished: it may be quiet or still running. The login-item status and Mac wake guide stay here.
+  A Watch editor uses `WatchPoller.preview` through `AppModel.previewWatch` with the live connector clients,
+  without advancing polling progress. Previews appear in Activity. A changed filter must have a successful
+  preview matching its current service, sentence and raw filter before `WorkflowManagement.save` accepts it;
+  an empty result is a valid preview, and a late response to an older filter cannot enable Save.
 
 ## Core tests (about 10 s cold, under 2 s warm)
 
