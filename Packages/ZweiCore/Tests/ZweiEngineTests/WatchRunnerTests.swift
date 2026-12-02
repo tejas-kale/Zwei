@@ -8,6 +8,27 @@ import ZweiMemory
 import ZweiSource
 
 @Suite struct WatchRunnerTests {
+    @Test func aPreviouslyPostedBatchIsSettledWithoutRunningAgain() async throws {
+        let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
+        let workflow = Workflow(id: "watch", name: "Notifications", prompt: "Summarise", watch: WatchSpec(service: "github", sentence: "Unread", filter: "all:false"))
+        let draft = try source.append(NewEntry(kind: .workflowDraft, text: "draft", workflow: WorkflowDraftPayload(workflow: workflow)))
+        try source.append(NewEntry(kind: .workflowConfirm, target: draft.id, text: "Confirmed"))
+        let item = ItemDraft(service: .github, kind: .notification, serviceID: "1", title: "Review", subtitle: "owner/repo", fullText: "Review\nowner/repo\nmention\nIssue\n2026-01-01T00:00:00Z", url: URL(string: "https://github.com/owner/repo"))
+        let version = ItemContent.make(service: item.service, serviceID: item.serviceID, fullText: item.fullText, url: item.url).versionID.rawValue
+        let postID = WorkflowRunner.postID(workflowID: "watch", batch: [WatchHandled(key: "github:1", version: version)])
+        try source.append(NewEntry(kind: .post, text: "Already posted", id: postID))
+        let github = LiveGitHubClient(tokenStore: InMemoryGitHubTokenStore(initial: "test")) { request in
+            let json = #"[{"id":"1","reason":"mention","unread":true,"updated_at":"2026-01-01T00:00:00Z","subject":{"title":"Review","type":"Issue","url":null},"repository":{"full_name":"owner/repo","html_url":"https://github.com/owner/repo"}}]"#
+            return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Last-Modified": "Tue, 02 Dec 2025 00:00:00 GMT"])!)
+        }
+        let model = ScriptedProvider.gemini()
+        let cloud = InMemoryMemoryCloudDatabase()
+        let runner = WorkflowRunner(.init(source: source, cloud: cloud, providers: .scripted([model]), watchPoller: WatchPoller(github: github)))
+        await runner.pollWatches()
+        #expect(model.requests.isEmpty)
+        #expect(try await WorkflowClaimManager(cloud: cloud).fetch(workflowID: "watch")?.watchState?.handled.count == 1)
+    }
+
     @Test func phoneChecksOnlyWhenMacPollIsStale() async throws {
         let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
         let workflow = Workflow(id: "watch", name: "Notifications", prompt: "Summarise", watch: WatchSpec(service: "github", sentence: "Unread", filter: "all:false"))

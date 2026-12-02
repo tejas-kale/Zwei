@@ -200,36 +200,6 @@ public actor WorkflowRunner {
                     by: configuration.source.device, now: now, duration: configuration.claimDuration) else { continue }
                 claim = held
             } catch { continue }
-            let prior = claim.watchState.flatMap { state in
-                state.service == watch.service && state.filter == watch.filter ? state : nil
-            }
-            let batch: WatchPollBatch
-            do {
-                batch = try await poller.poll(watch, cursor: prior?.cursor)
-                _ = try? configuration.activity?.record(ActivityCall(startedAt: now, device: configuration.source.device,
-                    kind: .connector(service: watch.service, operation: "poll"),
-                    source: .watch(workflowID: workflow.id, workflowName: workflow.name), reference: .watch(workflow.id),
-                    latencyMs: Int(configuration.clock().timeIntervalSince(now) * 1000)))
-            } catch {
-                _ = try? configuration.activity?.record(ActivityCall(startedAt: now, device: configuration.source.device,
-                    kind: .connector(service: watch.service, operation: "poll"),
-                    source: .watch(workflowID: workflow.id, workflowName: workflow.name), reference: .watch(workflow.id),
-                    latencyMs: Int(configuration.clock().timeIntervalSince(now) * 1000), outcome: .failed(reason: "poll failed")))
-                _ = try? await claims.fail(claim, now: configuration.clock(), policy: configuration.retryPolicy)
-                continue
-            }
-            var state = prior ?? WatchState(service: watch.service, filter: watch.filter)
-            let fresh: [(ItemDraft, WatchHandled)] = batch.items.map { item in
-                let version = ItemContent.make(service: item.service, serviceID: item.serviceID, fullText: item.fullText, url: item.url).versionID.rawValue
-                return (item, WatchHandled(key: "\(item.service.rawValue):\(item.serviceID)", version: version))
-            }.filter { !state.handled.contains($0.1) }
-            state.cursor = batch.cursor
-            if configuration.watchDevice == .mac { state.lastMacPollAt = now }
-            guard !fresh.isEmpty else {
-                try? await claims.finish(claim, now: configuration.clock(), watchState: state)
-                continue
-            }
-            let postID = Self.postID(workflowID: workflow.id, batch: fresh.map(\.1))
             let active = Mutex(claim)
             let claims = claims
             let configuration = configuration
@@ -243,8 +213,50 @@ public actor WorkflowRunner {
                     }
                 }
             }
+            let prior = claim.watchState.flatMap { state in
+                state.service == watch.service && state.filter == watch.filter ? state : nil
+            }
+            let batch: WatchPollBatch
+            do {
+                batch = try await poller.poll(watch, cursor: prior?.cursor)
+                _ = try? configuration.activity?.record(ActivityCall(startedAt: now, device: configuration.source.device,
+                    kind: .connector(service: watch.service, operation: "poll"),
+                    source: .watch(workflowID: workflow.id, workflowName: workflow.name), reference: .watch(workflow.id),
+                    latencyMs: Int(configuration.clock().timeIntervalSince(now) * 1000)))
+            } catch {
+                renewer.cancel()
+                await renewer.value
+                _ = try? configuration.activity?.record(ActivityCall(startedAt: now, device: configuration.source.device,
+                    kind: .connector(service: watch.service, operation: "poll"),
+                    source: .watch(workflowID: workflow.id, workflowName: workflow.name), reference: .watch(workflow.id),
+                    latencyMs: Int(configuration.clock().timeIntervalSince(now) * 1000), outcome: .failed(reason: "poll failed")))
+                _ = try? await claims.fail(active.withLock { $0 }, now: configuration.clock(), policy: configuration.retryPolicy)
+                continue
+            }
+            var state = prior ?? WatchState(service: watch.service, filter: watch.filter)
+            let fresh: [(ItemDraft, WatchHandled)] = batch.items.map { item in
+                let version = ItemContent.make(service: item.service, serviceID: item.serviceID, fullText: item.fullText, url: item.url).versionID.rawValue
+                return (item, WatchHandled(key: "\(item.service.rawValue):\(item.serviceID)", version: version))
+            }.filter { !state.handled.contains($0.1) }
+            state.cursor = batch.cursor
+            if configuration.watchDevice == .mac { state.lastMacPollAt = now }
+            guard !fresh.isEmpty else {
+                renewer.cancel()
+                await renewer.value
+                try? await claims.finish(active.withLock { $0 }, now: configuration.clock(), watchState: state)
+                continue
+            }
+            let postID = Self.postID(workflowID: workflow.id, batch: fresh.map(\.1))
+            if (try? configuration.source.entry(postID)) != nil {
+                renewer.cancel()
+                await renewer.value
+                for (_, handled) in fresh { state.handled.removeAll { $0.key == handled.key }; state.handled.append(handled) }
+                try? await claims.finish(active.withLock { $0 }, now: configuration.clock(), watchState: state)
+                continue
+            }
             let result = await execute(workflow, claim: claim, postID: postID, matched: fresh.map(\.0))
             renewer.cancel()
+            await renewer.value
             let held = active.withLock { $0 }
             switch result {
             case .post(let draft, let proposal):
