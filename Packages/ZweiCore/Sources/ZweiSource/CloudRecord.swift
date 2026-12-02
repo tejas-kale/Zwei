@@ -42,6 +42,9 @@ public enum PlainField: String, Sendable, Hashable, CaseIterable, Codable {
     case device
     /// The target entry's UUID string, when this entry points back at another.
     case target
+    /// Post metadata explicitly permitted for visible notification routing and fallback text.
+    case phonePushEnabled
+    case workflowName
 }
 
 /// The fields CloudKit stores end-to-end encrypted (`CKRecord.encryptedValues`), whether or not Advanced Data
@@ -93,13 +96,17 @@ public enum SourceSyncSchema {
 
     /// Encodes a ``SourceEntry`` as a ``CloudRecord``, keeping envelope metadata in plain fields and all content in
     /// end-to-end encrypted fields.
-    public static func record(for entry: SourceEntry) throws -> CloudRecord {
+    public static func record(for entry: SourceEntry, phonePushEnabled: Bool = false) throws -> CloudRecord {
         var record = CloudRecord(id: recordID(for: entry.id))
         record[plain: .kind] = .string(entry.kind.rawValue)
         record[plain: .writtenAt] = .date(entry.writtenAt)
         record[plain: .device] = .string(entry.device.rawValue)
         if let target = entry.target {
             record[plain: .target] = .string(target.description)
+        }
+        if entry.kind == .post {
+            record[plain: .phonePushEnabled] = .int(phonePushEnabled ? 1 : 0)
+            if let name = entry.post?.workflowName { record[plain: .workflowName] = .string(name) }
         }
         record[encrypted: .text] = .string(entry.text)
         record[encrypted: .payload] = .data(try JSONEncoder().encode(entry))

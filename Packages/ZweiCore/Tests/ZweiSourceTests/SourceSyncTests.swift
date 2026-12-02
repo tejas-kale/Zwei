@@ -53,6 +53,16 @@ import ZweiSource
         #expect(decoded == reply)
     }
 
+    @Test func aPostRecordExposesOnlyItsAlertRoutingAndWorkflowName() throws {
+        let post = SourceEntry(kind: .post, writtenAt: Date(), device: mac, text: "Private first line",
+                               post: PostPayload(workflowID: "brief", workflowName: "Morning brief"))
+        let record = try SourceSyncSchema.record(for: post, phonePushEnabled: true)
+        #expect(record[plain: .phonePushEnabled] == .int(1))
+        #expect(record[plain: .workflowName] == .string("Morning brief"))
+        #expect(record[encrypted: .text] == .string("Private first line"))
+        #expect(try SourceSyncSchema.entry(from: record) == post)
+    }
+
     // MARK: State persistence across restart
 
     @Test func syncEngineStateIsPersistedAndRestoredAcrossRestart() async throws {
