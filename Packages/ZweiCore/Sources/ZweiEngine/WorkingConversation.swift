@@ -88,7 +88,12 @@ extension TurnRunner {
         guard var state = loadWorkingState(), state.conversation == Int(conversation.id.rawValue),
             let since = try? source.entries(after: before)
         else { return }
-        let others = since.filter { $0.id != message.id && $0.target != message.id }
+        let toolCallIDs = Set(since.filter { $0.kind == .toolCall && $0.target == message.id }.map(\.id))
+        let others = since.filter { entry in
+            entry.id != message.id
+                && entry.target != message.id
+                && !(entry.kind == .item && entry.target.map { toolCallIDs.contains($0) } == true)
+        }
         if others.isEmpty {
             state.fedThrough = reply.id
             saveWorkingState(state)
@@ -97,27 +102,56 @@ extension TurnRunner {
         }
     }
 
-    /// The kit entries that replay Source entries for the model: your messages, and replies that answered (a stopped
-    /// reply only if it has text). Entries of other kinds are left out until their tickets say how they read.
+    /// The kit entries that replay Source entries for the model: your messages, tool call Items (as compact
+    /// summaries with Item IDs so follow-up Turns can call `read_item`), and replies that answered (a stopped reply
+    /// only if it has text). Entries of other kinds are left out until their tickets say how they read.
     static func history(_ entries: [SourceEntry]) -> [PiDurableKit.EntryDraft] {
+        var itemsByToolCall: [SourceEntryID: [SourceEntry]] = [:]
+        var turnsWithToolCalls: Set<SourceEntryID> = []
+        for entry in entries {
+            if entry.kind == .toolCall, let target = entry.target {
+                turnsWithToolCalls.insert(target)
+            } else if entry.kind == .item, let target = entry.target {
+                itemsByToolCall[target, default: []].append(entry)
+            }
+        }
         var drafts: [PiDurableKit.EntryDraft] = []
         for entry in entries {
             switch entry.kind {
             case .message:
                 let user = UserMessage(content: [.text(entry.text)], timestamp: entry.writtenAt)
                 drafts.append(PiDurableKit.EntryDraft(kind: .user, model: [.user(user)]))
+            case .toolCall:
+                let toolName = entry.toolCall?.toolName ?? entry.text
+                let storedItems = (itemsByToolCall[entry.id] ?? []).compactMap { itemEntry -> ItemSummaryFormatter.StoredItem? in
+                    guard let payload = itemEntry.item else { return nil }
+                    let pages = max(1, (payload.fullTextBytes + ItemPaging.defaultPageSizeChars - 1) / ItemPaging.defaultPageSizeChars)
+                    return ItemSummaryFormatter.StoredItem(entry: itemEntry, payload: payload, pageCount: pages)
+                }
+                guard !storedItems.isEmpty else { continue }
+                let formatted = ItemSummaryFormatter.format(items: storedItems)
+                let note = UserMessage(
+                    content: [.text("[Tool \(toolName)]\n\(formatted)")], timestamp: entry.writtenAt)
+                drafts.append(
+                    PiDurableKit.EntryDraft(
+                        kind: .user,
+                        data: .object(["zweiToolName": .string(toolName), "zweiToolText": .string(formatted)]),
+                        model: [.user(note)]))
             case .reply:
                 guard entry.status == .complete || (entry.status == .stopped && !entry.text.isEmpty) else { continue }
-                for result in entry.toolResults {
-                    let note = UserMessage(
-                        content: [.text("[Tool \(result.toolName)]\n\(result.text)")], timestamp: entry.writtenAt)
-                    drafts.append(
-                        PiDurableKit.EntryDraft(
-                            kind: .user,
-                            data: .object([
-                                "zweiToolName": .string(result.toolName), "zweiToolText": .string(result.text),
-                            ]),
-                            model: [.user(note)]))
+                let alreadyReplayedViaItems = entry.target.map { turnsWithToolCalls.contains($0) } ?? false
+                if !alreadyReplayedViaItems {
+                    for result in entry.toolResults {
+                        let note = UserMessage(
+                            content: [.text("[Tool \(result.toolName)]\n\(result.text)")], timestamp: entry.writtenAt)
+                        drafts.append(
+                            PiDurableKit.EntryDraft(
+                                kind: .user,
+                                data: .object([
+                                    "zweiToolName": .string(result.toolName), "zweiToolText": .string(result.text),
+                                ]),
+                                model: [.user(note)]))
+                    }
                 }
                 let assistant = AssistantMessage(
                     content: [.text(entry.text)], provider: ProviderID(entry.author?.provider ?? ""),

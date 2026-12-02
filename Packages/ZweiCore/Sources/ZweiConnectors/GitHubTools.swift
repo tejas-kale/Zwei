@@ -3,7 +3,7 @@ import ZweiDomain
 
 /// Builds Zwei's read-only GitHub ``ChatTool``s on top of any ``GitHubClient``.
 ///
-/// All GitHub tools are strictly read-only.
+/// All GitHub tools are strictly read-only and emit structured ``ItemDraft``s for Source.
 public enum GitHubTools {
     /// System-prompt guidance included when GitHub tools are registered.
     public static let citationGuidance =
@@ -23,7 +23,10 @@ public enum GitHubTools {
             ) { _ in
                 await runGitHub {
                     let repos = try await client.listRepositories(limit: 20)
-                    return formatRepositories(repos)
+                    return ChatToolOutput(
+                        text: formatRepositories(repos),
+                        items: repos.map(itemDraft(from:))
+                    )
                 }
             },
             ChatTool(
@@ -35,16 +38,21 @@ public enum GitHubTools {
                 ]
             ) { arguments in
                 let query = (arguments["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !query.isEmpty else { return "Please provide a non-empty GitHub search query." }
+                guard !query.isEmpty else {
+                    return ChatToolOutput(text: "Please provide a non-empty GitHub search query.")
+                }
                 return await runGitHub {
                     let issues = try await client.searchIssues(query: query, limit: 15)
-                    return formatIssues(issues)
+                    return ChatToolOutput(
+                        text: formatIssues(issues),
+                        items: issues.map(itemDraft(from:))
+                    )
                 }
             },
             ChatTool(
                 name: "github_get_issue",
                 description:
-                    "Read a specific GitHub issue or pull request, including its description and recent comments (read-only).",
+                    "Read a specific GitHub issue or pull request, including its description and comments (read-only). Returns details, a preview and an Item ID; call read_item(id, page) if you need more of the description or comments.",
                 parameters: [
                     "repo": "Repository in 'owner/name' format",
                     "number": "Issue or pull request number (e.g. '42')",
@@ -54,14 +62,17 @@ public enum GitHubTools {
                 let numberText = (arguments["number"] ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "# \n\t"))
                 let parts = repoText.split(separator: "/", maxSplits: 1).map(String.init)
                 guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
-                    return "Please provide repo in 'owner/name' format."
+                    return ChatToolOutput(text: "Please provide repo in 'owner/name' format.")
                 }
                 guard let number = Int(numberText), number > 0 else {
-                    return "Please provide a valid positive issue or PR number."
+                    return ChatToolOutput(text: "Please provide a valid positive issue or PR number.")
                 }
                 return await runGitHub {
                     let issue = try await client.getIssue(owner: parts[0], repo: parts[1], number: number)
-                    return formatIssueDetail(issue)
+                    return ChatToolOutput(
+                        text: formatIssueDetail(issue),
+                        items: [itemDraft(from: issue)]
+                    )
                 }
             },
             ChatTool(
@@ -77,22 +88,125 @@ public enum GitHubTools {
                     .lowercased() == "true"
                 return await runGitHub {
                     let notifications = try await client.listNotifications(includeRead: includeRead, limit: 20)
-                    return formatNotifications(notifications)
+                    return ChatToolOutput(
+                        text: formatNotifications(notifications),
+                        items: notifications.map(itemDraft(from:))
+                    )
                 }
             },
         ]
     }
 
-    private static func runGitHub(_ action: () async throws -> String) async -> String {
+    private static func runGitHub(_ action: () async throws -> ChatToolOutput) async -> ChatToolOutput {
         do {
             return try await action()
         } catch GitHubClientError.notConnected {
-            return notConnectedMessage
+            return ChatToolOutput(text: notConnectedMessage)
         } catch let error as GitHubClientError {
-            return "GitHub error: \(error.localizedDescription)"
+            return ChatToolOutput(text: "GitHub error: \(error.localizedDescription)")
         } catch {
-            return "GitHub error: \(error.localizedDescription)"
+            return ChatToolOutput(text: "GitHub error: \(error.localizedDescription)")
         }
+    }
+
+    private static func itemDraft(from repo: GitHubRepository) -> ItemDraft {
+        let visibility = repo.isPrivate ? "Private" : "Public"
+        var details: [ItemDetail] = [
+            ItemDetail(label: "Visibility", value: visibility),
+            ItemDetail(label: "Open issues", value: String(repo.openIssuesCount)),
+        ]
+        if let language = repo.language, !language.isEmpty {
+            details.append(ItemDetail(label: "Language", value: language))
+        }
+        if let updated = repo.updatedAt, !updated.isEmpty {
+            details.append(ItemDetail(label: "Updated", value: updated))
+        }
+        let subtitleParts = [visibility, repo.language, "\(repo.openIssuesCount) open issues"].compactMap { $0 }
+        let description = repo.description ?? ""
+        return ItemDraft(
+            service: .github,
+            kind: .repository,
+            serviceID: "repo:\(repo.id)",
+            title: repo.fullName,
+            subtitle: subtitleParts.joined(separator: " · "),
+            details: details,
+            preview: ItemPreview.make(from: description, fallback: subtitleParts.joined(separator: " · ")),
+            fullText: description.isEmpty ? "\(repo.fullName) (\(subtitleParts.joined(separator: " · ")))" : description,
+            url: repo.htmlURL
+        )
+    }
+
+    private static func itemDraft(from issue: GitHubIssue) -> ItemDraft {
+        let kindLabel = issue.isPullRequest ? "PR" : "Issue"
+        let repoPart = issue.repository.map { "\($0)#\(issue.number)" } ?? "#\(issue.number)"
+        var details: [ItemDetail] = [
+            ItemDetail(label: "Type", value: kindLabel),
+            ItemDetail(label: "State", value: issue.state),
+            ItemDetail(label: "Author", value: "@\(issue.author)"),
+        ]
+        if let repo = issue.repository {
+            details.append(ItemDetail(label: "Repository", value: repo))
+        }
+        if !issue.labels.isEmpty {
+            details.append(ItemDetail(label: "Labels", value: issue.labels.joined(separator: ", ")))
+        }
+        if let updated = issue.updatedAt, !updated.isEmpty {
+            details.append(ItemDetail(label: "Updated", value: updated))
+        }
+
+        let fullText = fullIssueText(issue)
+        let previewSource = issue.body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return ItemDraft(
+            service: .github,
+            kind: issue.isPullRequest ? .pullRequest : .issue,
+            serviceID: repoPart,
+            title: "\(repoPart): \(issue.title)",
+            subtitle: "\(kindLabel) · \(issue.state) · @\(issue.author)",
+            details: details,
+            preview: ItemPreview.make(from: previewSource, fallback: fullText),
+            fullText: fullText,
+            url: issue.htmlURL
+        )
+    }
+
+    private static func itemDraft(from item: GitHubNotification) -> ItemDraft {
+        let status = item.unread ? "unread" : "read"
+        var details: [ItemDetail] = [
+            ItemDetail(label: "Repository", value: item.repository),
+            ItemDetail(label: "Type", value: item.subjectType),
+            ItemDetail(label: "Reason", value: item.reason),
+            ItemDetail(label: "Status", value: status),
+        ]
+        if let updated = item.updatedAt, !updated.isEmpty {
+            details.append(ItemDetail(label: "Updated", value: updated))
+        }
+        let summary = "\(item.repository): \(item.subjectTitle) (\(item.reason), \(status))"
+        return ItemDraft(
+            service: .github,
+            kind: .notification,
+            serviceID: "notification:\(item.id)",
+            title: item.subjectTitle,
+            subtitle: "\(item.repository) · \(item.subjectType) · \(item.reason)",
+            details: details,
+            preview: ItemPreview.make(from: summary),
+            fullText: summary,
+            url: item.htmlURL
+        )
+    }
+
+    private static func fullIssueText(_ issue: GitHubIssue) -> String {
+        var sections: [String] = []
+        if let body = issue.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sections.append(body)
+        }
+        if !issue.comments.isEmpty {
+            let rendered = issue.comments.map { comment in
+                let datePart = comment.createdAt.map { " (\($0))" } ?? ""
+                return "@\(comment.author)\(datePart):\n\(comment.body)"
+            }.joined(separator: "\n\n")
+            sections.append("Comments (\(issue.comments.count)):\n\(rendered)")
+        }
+        return sections.isEmpty ? issue.title : sections.joined(separator: "\n\n")
     }
 
     private static func formatRepositories(_ repos: [GitHubRepository]) -> String {
@@ -126,15 +240,9 @@ public enum GitHubTools {
         if !issue.labels.isEmpty {
             sections.append("Labels: \(issue.labels.joined(separator: ", "))")
         }
-        if let body = issue.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            sections.append("\nDescription:\n\(body.prefix(4000))")
-        }
-        if !issue.comments.isEmpty {
-            let rendered = issue.comments.map { comment in
-                let datePart = comment.createdAt.map { " (\($0))" } ?? ""
-                return "@\(comment.author)\(datePart):\n\(comment.body.prefix(1000))"
-            }.joined(separator: "\n\n")
-            sections.append("\nComments (\(issue.comments.count)):\n\(rendered)")
+        let bodyText = fullIssueText(issue)
+        if !bodyText.isEmpty {
+            sections.append("\n\(bodyText)")
         }
         return sections.joined(separator: "\n")
     }

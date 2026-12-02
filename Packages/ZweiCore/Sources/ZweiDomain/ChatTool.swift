@@ -10,13 +10,23 @@ public struct ToolContext: Sendable, Hashable {
     }
 }
 
-/// The result of running a ``ChatTool``: the text returned to the model plus any structured email citations.
+/// The result of running a ``ChatTool``: text for the model, optional structured ``ItemDraft``s to store in Source,
+/// an optional footer note appended after formatted Item summaries, and any structured email citations.
 public struct ChatToolOutput: Hashable, Sendable {
     public var text: String
+    public var items: [ItemDraft]
+    public var footer: String?
     public var citations: [EmailCitation]
 
-    public init(text: String, citations: [EmailCitation] = []) {
+    public init(
+        text: String,
+        items: [ItemDraft] = [],
+        footer: String? = nil,
+        citations: [EmailCitation] = []
+    ) {
         self.text = text
+        self.items = items
+        self.footer = footer
         self.citations = citations
     }
 }
@@ -59,5 +69,15 @@ public struct ChatTool: Sendable {
         self.description = description
         self.parameters = parameters
         self.execute = { arguments, context in ChatToolOutput(text: try await execute(arguments, context)) }
+    }
+
+    public init(
+        name: String, description: String, parameters: [String: String] = [:],
+        executeOutput: @escaping @Sendable (_ arguments: [String: String], _ context: ToolContext) async throws -> ChatToolOutput
+    ) {
+        self.name = name
+        self.description = description
+        self.parameters = parameters
+        self.execute = executeOutput
     }
 }

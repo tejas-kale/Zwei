@@ -49,6 +49,7 @@ public final class SourceStore: Sendable {
     ) throws -> SourceStore {
         let db = try Connection(path: url?.path(percentEncoded: false) ?? ":memory:")
         try db.execute(Self.schema)
+        try Self.migrateIfNeeded(db)
         let newest = try db.query("SELECT MAX(written_ms) FROM source_entries") { $0.int64(0) }.first ?? 0
         let reorders = try db.query("SELECT value FROM zwei_local WHERE key = 'source.reorderCount'") {
             Int(String(decoding: $0.blob(0) ?? Data(), as: UTF8.self)) ?? 0
@@ -88,7 +89,7 @@ public final class SourceStore: Sendable {
             let entry = SourceEntry(
                 kind: draft.kind, writtenAt: Self.date(millis), device: device, target: draft.target,
                 text: draft.text, status: draft.status, author: draft.author, toolResults: draft.toolResults,
-                citations: draft.citations, turn: draft.turn)
+                citations: draft.citations, turn: draft.turn, toolCall: draft.toolCall, item: draft.item)
             try Self.write(entry, millis: millis, to: db)
             state.newestMillis = millis
             return (entry, Array(state.subscribers.values))
@@ -105,7 +106,7 @@ public final class SourceStore: Sendable {
         let stored = SourceEntry(
             id: entry.id, kind: entry.kind, writtenAt: Self.date(millis), device: entry.device, target: entry.target,
             text: entry.text, status: entry.status, author: entry.author, toolResults: entry.toolResults,
-            citations: entry.citations, turn: entry.turn)
+            citations: entry.citations, turn: entry.turn, toolCall: entry.toolCall, item: entry.item)
         let subscribers = try state.withLock { state -> [AsyncStream<SourceEntry>.Continuation]? in
             let db = try state.open()
             let exists = try db.query("SELECT 1 FROM source_entries WHERE id = ?", [.text(entry.id.description)]) {
@@ -184,14 +185,106 @@ public final class SourceStore: Sendable {
         ).first
     }
 
-    /// Entries whose text matches an FTS5 query, best match (BM25) first. Plain words match as all-of; see SQLite's
-    /// FTS5 query syntax for more.
+    /// Entries whose text or linked Item full text matches an FTS5 query, best match (BM25) first. Plain words match
+    /// as all-of; see SQLite's FTS5 query syntax for more.
     public func search(_ query: String, limit: Int) throws -> [SourceEntry] {
         try read(
             """
-            SELECT e.body FROM source_fts JOIN source_entries e ON e.rowid = source_fts.rowid
-            WHERE source_fts MATCH ? ORDER BY bm25(source_fts) LIMIT ?
-            """, [.text(query), .int(Int64(limit))])
+            SELECT body FROM (
+                SELECT e.id AS id, e.body AS body, bm25(source_fts) AS score
+                FROM source_fts
+                JOIN source_entries e ON e.rowid = source_fts.rowid
+                WHERE source_fts MATCH ?
+                UNION ALL
+                SELECT e.id AS id, e.body AS body, bm25(item_contents_fts) AS score
+                FROM item_contents_fts
+                JOIN item_contents c ON c.rowid = item_contents_fts.rowid
+                JOIN source_entries e ON e.item_version_id = c.version_id
+                WHERE item_contents_fts MATCH ?
+            )
+            GROUP BY id
+            ORDER BY MIN(score)
+            LIMIT ?
+            """, [.text(query), .text(query), .int(Int64(limit))])
+    }
+
+    // MARK: Item contents
+
+    /// Stores full text for one Item version once, shared by every entry that points at it. Returns `false` if this
+    /// exact version is already stored. Never ages.
+    @discardableResult
+    public func saveItemContent(_ content: ItemContent) throws -> Bool {
+        try state.withLock { state in
+            let db = try state.open()
+            let exists = try db.query(
+                "SELECT 1 FROM item_contents WHERE version_id = ?", [.text(content.versionID.rawValue)]
+            ) { _ in true }
+            guard exists.isEmpty else { return false }
+            try db.run(
+                """
+                INSERT INTO item_contents (version_id, service, service_id, text, is_truncated, byte_count, sync_as_asset)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    .text(content.versionID.rawValue),
+                    .text(content.service.rawValue),
+                    .text(content.serviceID),
+                    .text(content.text),
+                    .int(content.isTruncated ? 1 : 0),
+                    .int(Int64(content.byteCount)),
+                    .int(content.syncsAsCloudKitAsset ? 1 : 0),
+                ])
+            return true
+        }
+    }
+
+    /// Reads the stored full text for `versionID`, if present.
+    public func itemContent(for versionID: ItemVersionID) throws -> ItemContent? {
+        try state.withLock { state in
+            try state.open().query(
+                """
+                SELECT version_id, service, service_id, text, is_truncated, byte_count
+                FROM item_contents WHERE version_id = ?
+                """, [.text(versionID.rawValue)]
+            ) { row in
+                ItemContent(
+                    versionID: ItemVersionID(row.text(0) ?? ""),
+                    service: ItemService(rawValue: row.text(1) ?? ""),
+                    serviceID: row.text(2) ?? "",
+                    text: row.text(3) ?? "",
+                    isTruncated: row.int64(4) != 0,
+                    byteCount: Int(row.int64(5))
+                )
+            }.first
+        }
+    }
+
+    /// Every stored version of an Item identified by `(service, serviceID)`.
+    public func itemContents(service: ItemService, serviceID: String) throws -> [ItemContent] {
+        try state.withLock { state in
+            try state.open().query(
+                """
+                SELECT version_id, service, service_id, text, is_truncated, byte_count
+                FROM item_contents WHERE service = ? AND service_id = ?
+                ORDER BY rowid
+                """, [.text(service.rawValue), .text(serviceID)]
+            ) { row in
+                ItemContent(
+                    versionID: ItemVersionID(row.text(0) ?? ""),
+                    service: ItemService(rawValue: row.text(1) ?? ""),
+                    serviceID: row.text(2) ?? "",
+                    text: row.text(3) ?? "",
+                    isTruncated: row.int64(4) != 0,
+                    byteCount: Int(row.int64(5))
+                )
+            }
+        }
+    }
+
+    /// UTF-8 payload for `versionID`, ready to write to a temporary file for `CKAsset` sync when
+    /// ``ItemContent/syncsAsCloudKitAsset`` is `true`.
+    public func assetData(for versionID: ItemVersionID) throws -> Data? {
+        try itemContent(for: versionID).map { Data($0.text.utf8) }
     }
 
     // MARK: Changes
@@ -238,13 +331,23 @@ public final class SourceStore: Sendable {
         let body = try JSONEncoder().encode(entry)
         try db.run(
             """
-            INSERT INTO source_entries (id, kind, written_ms, device, target, text, body)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO source_entries (id, kind, written_ms, device, target, text, body, item_version_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 .text(entry.id.description), .text(entry.kind.rawValue), .int(millis), .text(entry.device.rawValue),
                 entry.target.map { .text($0.description) } ?? .null, .text(entry.text), .blob(body),
+                entry.item.map { .text($0.versionID.rawValue) } ?? .null,
             ])
+    }
+
+    private static func migrateIfNeeded(_ db: Connection) throws {
+        let columns = try db.query("PRAGMA table_info(source_entries)") { $0.text(1) ?? "" }
+        if !columns.contains("item_version_id") {
+            try db.execute("ALTER TABLE source_entries ADD COLUMN item_version_id TEXT;")
+        }
+        try db.execute(
+            "CREATE INDEX IF NOT EXISTS source_entries_item_version ON source_entries (item_version_id);")
     }
 
     private static func setLocal(_ value: Data?, for key: String, in db: Connection) throws {
@@ -270,7 +373,8 @@ public final class SourceStore: Sendable {
             device TEXT NOT NULL,
             target TEXT,
             text TEXT NOT NULL,
-            body BLOB NOT NULL
+            body BLOB NOT NULL,
+            item_version_id TEXT
         );
         CREATE INDEX IF NOT EXISTS source_entries_order ON source_entries (written_ms, device, id);
         CREATE INDEX IF NOT EXISTS source_entries_target ON source_entries (target);
@@ -283,6 +387,26 @@ public final class SourceStore: Sendable {
         CREATE TRIGGER IF NOT EXISTS source_fts_update AFTER UPDATE OF text ON source_entries BEGIN
             INSERT INTO source_fts (source_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
             INSERT INTO source_fts (rowid, text) VALUES (new.rowid, new.text);
+        END;
+        CREATE TABLE IF NOT EXISTS item_contents (
+            rowid INTEGER PRIMARY KEY,
+            version_id TEXT NOT NULL UNIQUE,
+            service TEXT NOT NULL,
+            service_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            is_truncated INTEGER NOT NULL DEFAULT 0,
+            byte_count INTEGER NOT NULL DEFAULT 0,
+            sync_as_asset INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS item_contents_service_ref ON item_contents (service, service_id);
+        CREATE VIRTUAL TABLE IF NOT EXISTS item_contents_fts USING fts5(
+            text, content = 'item_contents', content_rowid = 'rowid'
+        );
+        CREATE TRIGGER IF NOT EXISTS item_contents_fts_insert AFTER INSERT ON item_contents BEGIN
+            INSERT INTO item_contents_fts (rowid, text) VALUES (new.rowid, new.text);
+        END;
+        CREATE TRIGGER IF NOT EXISTS item_contents_fts_delete AFTER DELETE ON item_contents BEGIN
+            INSERT INTO item_contents_fts (item_contents_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
         END;
         CREATE TABLE IF NOT EXISTS zwei_local (key TEXT PRIMARY KEY, value BLOB NOT NULL);
         """

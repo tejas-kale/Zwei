@@ -15,6 +15,11 @@ final class Connection: @unchecked Sendable {
 
         func int64(_ column: Int32) -> Int64 { sqlite3_column_int64(statement, column) }
 
+        func text(_ column: Int32) -> String? {
+            guard let cString = sqlite3_column_text(statement, column) else { return nil }
+            return String(cString: cString)
+        }
+
         func blob(_ column: Int32) -> Data? {
             guard let bytes = sqlite3_column_blob(statement, column) else {
                 return sqlite3_column_type(statement, column) == SQLITE_NULL ? nil : Data()

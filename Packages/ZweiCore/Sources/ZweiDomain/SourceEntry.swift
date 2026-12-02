@@ -26,6 +26,10 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let message = EntryKind(rawValue: "message")
     /// Zwei's reply ending a Turn (completed, stopped or failed). Its target is the Turn's message.
     public static let reply = EntryKind(rawValue: "reply")
+    /// One tool call made during a Turn. Its target is the Turn's message.
+    public static let toolCall = EntryKind(rawValue: "toolCall")
+    /// One Item brought into Source by a tool call. Its target is that tool call's entry.
+    public static let item = EntryKind(rawValue: "item")
 }
 
 /// Why a reply has no (complete) answer.
@@ -116,11 +120,16 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
     public var citations: [EmailCitation]
     /// Replies only: how the Brain was chosen, elapsed time and token counts, for the Brain dot pop-up.
     public var turn: TurnMetadata?
+    /// Tool calls only: tool name, arguments and optional summary.
+    public var toolCall: ToolCallPayload?
+    /// Items only: details, preview, service reference, attachments and version pointer.
+    public var item: ItemPayload?
 
     public init(
         id: EntryID = EntryID(), kind: EntryKind, writtenAt: Date, device: DeviceID, target: EntryID? = nil,
         text: String, status: ReplyStatus? = nil, author: ModelID? = nil, toolResults: [ToolResultRecord] = [],
-        citations: [EmailCitation] = [], turn: TurnMetadata? = nil
+        citations: [EmailCitation] = [], turn: TurnMetadata? = nil, toolCall: ToolCallPayload? = nil,
+        item: ItemPayload? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -133,6 +142,8 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
         self.toolResults = toolResults
         self.citations = citations
         self.turn = turn
+        self.toolCall = toolCall
+        self.item = item
     }
 
     /// The order of Source: by time written, then device, then id (which only ties for one device's clock glitch).
@@ -151,10 +162,13 @@ public struct NewEntry: Hashable, Sendable {
     public var toolResults: [ToolResultRecord]
     public var citations: [EmailCitation]
     public var turn: TurnMetadata?
+    public var toolCall: ToolCallPayload?
+    public var item: ItemPayload?
 
     public init(
         kind: EntryKind, target: EntryID? = nil, text: String, status: ReplyStatus? = nil, author: ModelID? = nil,
-        toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = [], turn: TurnMetadata? = nil
+        toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = [], turn: TurnMetadata? = nil,
+        toolCall: ToolCallPayload? = nil, item: ItemPayload? = nil
     ) {
         self.kind = kind
         self.target = target
@@ -164,6 +178,8 @@ public struct NewEntry: Hashable, Sendable {
         self.toolResults = toolResults
         self.citations = citations
         self.turn = turn
+        self.toolCall = toolCall
+        self.item = item
     }
 
     public static func message(_ text: String) -> NewEntry { NewEntry(kind: .message, text: text) }

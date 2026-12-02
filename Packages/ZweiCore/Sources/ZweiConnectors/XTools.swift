@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 import ZweiDomain
 
-/// Builds Zwei's read-only X tools (`ChatTool`s), enforcing a per-request posts-read cap.
+/// Builds Zwei's read-only X tools (`ChatTool`s), enforcing a per-request posts-read cap and emitting ``ItemDraft``s.
 ///
 /// Zwei never exposes write tools for X (no posting, replying, liking, or modifying lists/bookmarks).
 public enum XTools {
@@ -32,7 +32,9 @@ public enum XTools {
                 ]
             ) { arguments, context in
                 let query = (arguments["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !query.isEmpty else { return "Please provide a non-empty search query." }
+                guard !query.isEmpty else {
+                    return ChatToolOutput(text: "Please provide a non-empty search query.")
+                }
                 return try await readWithBudget(budget: budget, requestID: context.turn) { limit in
                     try await client.searchRecentPosts(query: query, maxResults: limit)
                 }
@@ -46,7 +48,9 @@ public enum XTools {
                 ]
             ) { arguments, context in
                 let username = (arguments["username"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !username.isEmpty else { return "Please provide an X username." }
+                guard !username.isEmpty else {
+                    return ChatToolOutput(text: "Please provide an X username.")
+                }
                 return try await readWithBudget(budget: budget, requestID: context.turn) { limit in
                     try await client.userPosts(username: username, maxResults: limit)
                 }
@@ -73,20 +77,23 @@ public enum XTools {
                 do {
                     let lists = try await client.lists()
                     if requested.isEmpty {
-                        return formatLists(lists)
+                        return ChatToolOutput(
+                            text: formatLists(lists),
+                            items: lists.map(itemDraft(from:))
+                        )
                     }
                     guard let matched = matchList(requested, in: lists) else {
-                        return "No X list matched '\(requested)'.\n\(formatLists(lists))"
+                        return ChatToolOutput(text: "No X list matched '\(requested)'.\n\(formatLists(lists))")
                     }
                     return try await readWithBudget(budget: budget, requestID: context.turn) { limit in
                         try await client.listPosts(listID: matched.id, maxResults: limit)
                     }
                 } catch XClientError.notConnected, XOAuthError.notConnected {
-                    return notConnectedMessage
+                    return ChatToolOutput(text: notConnectedMessage)
                 } catch let error as XOAuthError {
-                    return "X error: \(error.localizedDescription)"
+                    return ChatToolOutput(text: "X error: \(error.localizedDescription)")
                 } catch let error as XClientError {
-                    return "X error: \(error.localizedDescription)"
+                    return ChatToolOutput(text: "X error: \(error.localizedDescription)")
                 }
             },
         ]
@@ -99,29 +106,80 @@ public enum XTools {
         budget: XReadBudget,
         requestID: EntryID,
         fetch: (_ maxResults: Int) async throws -> [XPost]
-    ) async throws -> String {
+    ) async throws -> ChatToolOutput {
         let (reserved, cap) = budget.reserve(for: requestID)
         guard reserved > 0 else {
-            return "X posts-read cap reached (\(cap) posts per request). Answer using the posts already read."
+            return ChatToolOutput(
+                text: "X posts-read cap reached (\(cap) posts per request). Answer using the posts already read.")
         }
         do {
             let posts = try await fetch(reserved)
             let kept = Array(posts.prefix(reserved))
             budget.refund(reserved - kept.count, for: requestID)
-            return formatPosts(kept, remaining: budget.remaining(for: requestID), cap: cap)
+            let remaining = budget.remaining(for: requestID)
+            guard !kept.isEmpty else {
+                return ChatToolOutput(text: "No matching posts found.")
+            }
+            let budgetNote = "Posts read budget: \(cap - remaining)/\(cap) used for this request. \(citationInstruction)"
+            return ChatToolOutput(
+                text: formatPosts(kept, budgetNote: budgetNote),
+                items: kept.map(itemDraft(from:)),
+                footer: budgetNote
+            )
         } catch XClientError.notConnected, XOAuthError.notConnected {
             budget.refund(reserved, for: requestID)
-            return notConnectedMessage
+            return ChatToolOutput(text: notConnectedMessage)
         } catch let error as XOAuthError {
             budget.refund(reserved, for: requestID)
-            return "X error: \(error.localizedDescription)"
+            return ChatToolOutput(text: "X error: \(error.localizedDescription)")
         } catch let error as XClientError {
             budget.refund(reserved, for: requestID)
-            return "X error: \(error.localizedDescription)"
+            return ChatToolOutput(text: "X error: \(error.localizedDescription)")
         } catch {
             budget.refund(reserved, for: requestID)
             throw error
         }
+    }
+
+    private static func itemDraft(from post: XPost) -> ItemDraft {
+        let handle = post.authorUsername.isEmpty ? "unknown" : "@\(post.authorUsername)"
+        let title: String =
+            if let name = post.authorName, !name.isEmpty {
+                "\(name) (\(handle))"
+            } else {
+                handle
+            }
+        var details: [ItemDetail] = [
+            ItemDetail(label: "Author", value: handle),
+            ItemDetail(label: "Post ID", value: post.id),
+        ]
+        if let createdAt = post.createdAt, !createdAt.isEmpty {
+            details.append(ItemDetail(label: "Posted", value: createdAt))
+        }
+        return ItemDraft(
+            service: .x,
+            kind: .post,
+            serviceID: post.id,
+            title: title,
+            subtitle: post.createdAt,
+            details: details,
+            preview: ItemPreview.make(from: post.text),
+            fullText: post.text,
+            url: post.canonicalURL
+        )
+    }
+
+    private static func itemDraft(from list: XList) -> ItemDraft {
+        let description = list.description ?? ""
+        return ItemDraft(
+            service: .x,
+            kind: .list,
+            serviceID: "list:\(list.id)",
+            title: list.name,
+            details: [ItemDetail(label: "List ID", value: list.id)],
+            preview: ItemPreview.make(from: description, fallback: list.name),
+            fullText: description.isEmpty ? list.name : description
+        )
     }
 
     private static func matchList(_ query: String, in lists: [XList]) -> XList? {
@@ -141,15 +199,14 @@ public enum XTools {
         return "Your X lists:\n" + lines.joined(separator: "\n")
     }
 
-    private static func formatPosts(_ posts: [XPost], remaining: Int, cap: Int) -> String {
+    private static func formatPosts(_ posts: [XPost], budgetNote: String) -> String {
         guard !posts.isEmpty else { return "No matching posts found." }
         let lines = posts.map { post -> String in
             let author = post.authorUsername.isEmpty ? "unknown" : "@\(post.authorUsername)"
             let datePart = post.createdAt.map { " (\($0))" } ?? ""
             return "- \(author)\(datePart): \(post.text)\n  Link: \(post.canonicalURL.absoluteString)"
         }
-        let budgetNote = "Posts read budget: \(cap - remaining)/\(cap) used for this request."
-        return lines.joined(separator: "\n") + "\n\n\(budgetNote) \(citationInstruction)"
+        return lines.joined(separator: "\n") + "\n\n\(budgetNote)"
     }
 }
 

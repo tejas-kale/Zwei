@@ -150,8 +150,14 @@ public actor TurnRunner {
                     ])
             ]
             if !configuration.tools.isEmpty {
-                let kitTools = configuration.tools.map { $0.kitTool(calls: toolCalls) }
-                var sections: [PromptSection] = []
+                var allTools = configuration.tools
+                if !allTools.contains(where: { $0.name == ReadItemTool.name }) {
+                    allTools.append(ReadItemTool.make(source: configuration.source))
+                }
+                let kitTools = allTools.map { $0.kitTool(calls: toolCalls, source: configuration.source) }
+                var sections: [PromptSection] = [
+                    PromptSection("items-guidance", tag: false, text: ReadItemTool.guidance)
+                ]
                 if configuration.tools.contains(where: { $0.name.hasPrefix("gmail_") }) {
                     sections.append(PromptSection("gmail-citations", tag: false, text: GmailTools.citationGuidance))
                 }

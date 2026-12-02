@@ -18,16 +18,33 @@ public struct ChatTimeline: Hashable, Sendable {
     public let entries: [SourceEntry]
     public let days: [Day]
     private let latestReply: [EntryID: SourceEntry]
+    private let itemsByToolCall: [EntryID: [SourceEntry]]
 
     /// - Parameter window: Source entries in Source order (oldest first).
     public init(_ window: [SourceEntry], calendar: Calendar = .current) {
         var latest: [EntryID: SourceEntry] = [:]
-        for entry in window where entry.kind == .reply {
-            if let target = entry.target { latest[target] = entry }
+        var toolCallIDs: Set<EntryID> = []
+        for entry in window {
+            if entry.kind == .reply, let target = entry.target {
+                latest[target] = entry
+            } else if entry.kind == .toolCall {
+                toolCallIDs.insert(entry.id)
+            }
+        }
+        var groupedItems: [EntryID: [SourceEntry]] = [:]
+        for entry in window where entry.kind == .item {
+            if let target = entry.target, toolCallIDs.contains(target) {
+                groupedItems[target, default: []].append(entry)
+            }
         }
         let folded = window.filter { entry in
-            guard entry.kind == .reply, let target = entry.target else { return true }
-            return latest[target]?.id == entry.id
+            if entry.kind == .reply, let target = entry.target {
+                return latest[target]?.id == entry.id
+            }
+            if entry.kind == .item, let target = entry.target, toolCallIDs.contains(target) {
+                return false
+            }
+            return true
         }
         var days: [Day] = []
         for entry in folded {
@@ -41,8 +58,12 @@ public struct ChatTimeline: Hashable, Sendable {
         entries = folded
         self.days = days
         latestReply = latest
+        itemsByToolCall = groupedItems
     }
 
     /// The reply that currently answers `message` in this window, if any.
     public func lastReply(to message: EntryID) -> SourceEntry? { latestReply[message] }
+
+    /// The Item entries attached to `toolCall` in this window, in Source order.
+    public func items(for toolCall: EntryID) -> [SourceEntry] { itemsByToolCall[toolCall] ?? [] }
 }

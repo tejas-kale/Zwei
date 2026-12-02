@@ -125,7 +125,10 @@ public struct HTTPGmailClient: GmailClient, Sendable {
         }
         struct Body: Decodable {
             let data: String?
+            let attachmentId: String?
+            let size: Int?
         }
+        let filename: String?
         let mimeType: String?
         let headers: [Header]?
         let body: Body?
@@ -152,6 +155,7 @@ public struct HTTPGmailClient: GmailClient, Sendable {
         let toHeader = header("To", in: raw.payload)
         let recipients = toHeader.isEmpty ? [] : toHeader.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         let body = extractBody(from: raw.payload) ?? raw.snippet ?? ""
+        let attachments = extractAttachments(from: raw.payload)
         return GmailMessage(
             id: raw.id,
             threadID: raw.threadId,
@@ -160,7 +164,26 @@ public struct HTTPGmailClient: GmailClient, Sendable {
             subject: header("Subject", in: raw.payload),
             date: header("Date", in: raw.payload),
             snippet: raw.snippet ?? "",
-            body: body)
+            body: body,
+            attachments: attachments)
+    }
+
+    private static func extractAttachments(from payload: Payload?) -> [GmailAttachment] {
+        guard let payload else { return [] }
+        var result: [GmailAttachment] = []
+        if let filename = payload.filename?.trimmingCharacters(in: .whitespacesAndNewlines), !filename.isEmpty {
+            result.append(
+                GmailAttachment(
+                    name: filename,
+                    mimeType: payload.mimeType ?? "application/octet-stream",
+                    sizeBytes: payload.body?.size,
+                    attachmentID: payload.body?.attachmentId ?? ""
+                ))
+        }
+        for part in payload.parts ?? [] {
+            result.append(contentsOf: extractAttachments(from: part))
+        }
+        return result
     }
 
     private static func extractBody(from payload: Payload?) -> String? {
