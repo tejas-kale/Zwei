@@ -5,6 +5,24 @@ import ZweiEngine
 import ZweiSource
 
 @Suite struct WorkflowManagementTests {
+    @Test func changedWatchFilterCannotBeSavedWithMissingOrStalePreview() throws {
+        let source = try SourceStore.open(at: nil, device: DeviceID("phone"))
+        let original = WatchSpec(service: "gmail", sentence: "Mail from Anna", filter: "from:anna")
+        var workflow = Workflow(id: "mail", name: "Anna", prompt: "Summarise the email", watch: original)
+        try WorkflowManagement.save(workflow, in: source, previewedWatch: original)
+        workflow.watch = WatchSpec(service: "gmail", sentence: "Mail from Ben", filter: "from:ben")
+        #expect(throws: (any Error).self) { try WorkflowManagement.save(workflow, in: source) }
+        #expect(throws: (any Error).self) {
+            try WorkflowManagement.save(workflow, in: source, previewedWatch: original)
+        }
+        #expect(try WorkflowTools.catalog(source).workflow(id: "mail")?.watch?.filter == "from:anna")
+        try WorkflowManagement.save(workflow, in: source, previewedWatch: workflow.watch)
+        #expect(try WorkflowTools.catalog(source).workflow(id: "mail")?.watch?.filter == "from:ben")
+        // Pausing an unchanged Watch doesn't need another network preview.
+        try WorkflowManagement.setPaused(true, id: "mail", in: source)
+        #expect(try WorkflowTools.catalog(source).workflow(id: "mail")?.isPaused == true)
+    }
+
     @Test func settingsCanPauseEditAndDeleteAWorkflowOnBothDevices() throws {
         let mac = try SourceStore.open(at: nil, device: DeviceID("mac"))
         let phone = try SourceStore.open(at: nil, device: DeviceID("phone"))

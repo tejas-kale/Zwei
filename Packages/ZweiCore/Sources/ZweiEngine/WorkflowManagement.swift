@@ -44,19 +44,25 @@ public enum WorkflowManagement {
     public enum Failure: Error, LocalizedError {
         case missingWorkflow
         case emptyNameOrPrompt
+        case previewNeeded
 
         public var errorDescription: String? {
             switch self {
             case .missingWorkflow: "This Workflow was deleted on another device."
             case .emptyNameOrPrompt: "Give the Workflow a name and a prompt."
+            case .previewNeeded: "Preview this Watch's current filter before saving."
             }
         }
     }
 
-    public static func save(_ workflow: Workflow, in source: SourceStore) throws {
+    public static func save(_ workflow: Workflow, in source: SourceStore, previewedWatch: WatchSpec? = nil) throws {
         guard !workflow.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !workflow.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw Failure.emptyNameOrPrompt
+        }
+        let previous = try WorkflowTools.catalog(source).workflow(id: workflow.id)
+        if let watch = workflow.watch, watch != previous?.watch, previewedWatch != watch {
+            throw Failure.previewNeeded
         }
         try commit(WorkflowDraftPayload(workflow: workflow), in: source)
     }
