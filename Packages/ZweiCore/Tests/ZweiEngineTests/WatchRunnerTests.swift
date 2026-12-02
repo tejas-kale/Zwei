@@ -8,6 +8,29 @@ import ZweiMemory
 import ZweiSource
 
 @Suite struct WatchRunnerTests {
+    @Test func successfulAndFailedPollsAppearInActivityWithoutFilterContent() async throws {
+        let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
+        let workflow = Workflow(id: "watch", name: "Notifications", prompt: "Summarise", watch: WatchSpec(service: "github", sentence: "Unread", filter: "all:false"))
+        let draft = try source.append(NewEntry(kind: .workflowDraft, text: "draft", workflow: WorkflowDraftPayload(workflow: workflow)))
+        try source.append(NewEntry(kind: .workflowConfirm, target: draft.id, text: "Confirmed"))
+        let clock = Mutex(Date(timeIntervalSince1970: 1_800_000_000))
+        let success = Mutex(true)
+        let github = LiveGitHubClient(tokenStore: InMemoryGitHubTokenStore(initial: "test")) { request in
+            let ok = success.withLock { $0 }
+            return (Data((ok ? "[]" : "{}").utf8), HTTPURLResponse(url: request.url!, statusCode: ok ? 200 : 500, httpVersion: nil, headerFields: ["Last-Modified": "Tue, 02 Dec 2025 00:00:00 GMT"])!)
+        }
+        let activity = try ActivityStore.open(at: nil, device: DeviceID("mac"))
+        let runner = WorkflowRunner(.init(source: source, cloud: InMemoryMemoryCloudDatabase(), providers: .scripted([ScriptedProvider.gemini()]), activity: activity, clock: { clock.withLock { $0 } }, watchPoller: WatchPoller(github: github)))
+        await runner.pollWatches()
+        success.withLock { $0 = false }
+        clock.withLock { $0 = $0.addingTimeInterval(300) }
+        await runner.pollWatches()
+        let calls = try activity.calls().filter { $0.reference == .watch("watch") }
+        #expect(calls.count == 2)
+        #expect(calls.filter { $0.outcome.isFailure }.count == 1)
+        #expect(calls.allSatisfy { $0.kind == .connector(service: "github", operation: "poll") })
+    }
+
     @Test func aNewItemVersionFiresAgainButTheSameVersionDoesNot() async throws {
         let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
         let workflow = Workflow(id: "watch", name: "Notifications", prompt: "Summarise", watch: WatchSpec(service: "github", sentence: "Unread", filter: "all:false"))
