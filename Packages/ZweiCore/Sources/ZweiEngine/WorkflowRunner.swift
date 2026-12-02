@@ -133,6 +133,19 @@ public actor WorkflowRunner {
     /// The Post id for a Workflow's due time: the same on every device, so a Run is never posted twice (§5.10).
     public static func postID(workflowID: String, due: Date) -> ZweiDomain.EntryID {
         let key = "zwei.workflow.post|\(workflowID)|\(Int64((due.timeIntervalSince1970 * 1000).rounded()))"
+        return deterministicPostID(key)
+    }
+
+    /// The same set of Item versions in a Watch batch names the same Post on every device.
+    public static func postID(workflowID: String, batch: [WatchHandled]) -> ZweiDomain.EntryID {
+        let components = [workflowID] + Set(batch).sorted {
+            ($0.key, $0.version) < ($1.key, $1.version)
+        }.flatMap { [$0.key, $0.version] }
+        let key = "zwei.watch.post|" + components.map { "\($0.utf8.count):\($0)" }.joined()
+        return deterministicPostID(key)
+    }
+
+    private static func deterministicPostID(_ key: String) -> ZweiDomain.EntryID {
         var bytes = Array(SHA256.hash(data: Data(key.utf8)).prefix(16))
         bytes[6] = (bytes[6] & 0x0F) | 0x50
         bytes[8] = (bytes[8] & 0x3F) | 0x80
