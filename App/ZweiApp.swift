@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 #if os(macOS)
     import AppKit
@@ -19,6 +20,7 @@ struct ZweiApp: App {
     #endif
 
     init() {
+        UNUserNotificationCenter.current().delegate = PostAlertDelegate.shared
         BackgroundProcessingTask.memoryWriter.register {
             await AppModel.runBackgroundMemoryWriter()
         }
@@ -38,10 +40,14 @@ struct ZweiApp: App {
                         configuration: { source, key in model.liveConfiguration(source: source, geminiKey: key) })
                 }
                 .onChange(of: scenePhase) { _, newPhase in
+                    #if os(iOS)
+                        PostAlerts.setPhoneForeground(newPhase == .active)
+                    #endif
                     if newPhase == .background {
                         BackgroundProcessingTask.memoryWriter.schedule()
                         model.bookWorkflowBackgroundTask()
                     } else if newPhase == .active {
+                        Task { await PostAlerts.register() }
                         model.catchUpWorkflows()
                     }
                 }
@@ -57,7 +63,14 @@ struct ZweiApp: App {
                 Button("Quit Zwei") { NSApp.terminate(nil) }
             } label: {
                 // The label is drawn at launch, window or not (a login launch may open none): start here too.
-                Image(systemName: "bubble.left.and.text.bubble.right")
+                Label {
+                    Text(model.needsYouCount > 0 ? "\(model.needsYouCount)" : "")
+                } icon: {
+                    Image(systemName: "bubble.left.and.text.bubble.right")
+                }
+                    .onReceive(NotificationCenter.default.publisher(for: PostAlerts.openMainWindow)) { _ in
+                        openWindow(id: Self.mainWindowID)
+                    }
                     .task {
                         await model.start(
                             source: { try AppModel.liveSource() },

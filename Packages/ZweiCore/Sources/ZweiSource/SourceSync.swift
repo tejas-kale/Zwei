@@ -29,6 +29,8 @@ public actor SourceSync {
 
     private let source: SourceStore
     private let engineFactory: SyncEngineFactory
+    private let phonePushEnabled: @Sendable (SourceEntry) -> Bool
+    private let suppressMacAlert: @Sendable (SourceEntry) -> Bool
     private var engine: (any SyncEngineDriver)?
     private var changeWatcher: Task<Void, Never>?
     /// Entry IDs currently being inserted from remote CloudKit changes, so the local change watcher skips them.
@@ -36,9 +38,33 @@ public actor SourceSync {
     /// Entry IDs already enqueued in this session, avoiding duplicate pending saves.
     private var enqueuedInSession: Set<EntryID> = []
 
-    public init(source: SourceStore, engineFactory: @escaping SyncEngineFactory) {
+    public init(
+        source: SourceStore, engineFactory: @escaping SyncEngineFactory,
+        phonePushEnabled: @escaping @Sendable (SourceEntry) -> Bool = { _ in false },
+        suppressMacAlert: @escaping @Sendable (SourceEntry) -> Bool = { _ in false }
+    ) {
         self.source = source
         self.engineFactory = engineFactory
+        self.phonePushEnabled = phonePushEnabled
+        self.suppressMacAlert = suppressMacAlert
+    }
+
+    private func pushDecision(for entry: SourceEntry) -> Bool {
+        guard entry.kind == .post else { return false }
+        let key = "sync.phonePush.\(entry.id)"
+        if let saved = try? source.localValue(for: key), let byte = saved.first { return byte == 1 }
+        let enabled = phonePushEnabled(entry)
+        try? source.setLocalValue(Data([enabled ? 1 : 0]), for: key)
+        return enabled
+    }
+
+    private func suppressMacDecision(for entry: SourceEntry) -> Bool {
+        guard entry.kind == .post else { return false }
+        let key = "sync.suppressMacAlert.\(entry.id)"
+        if let saved = try? source.localValue(for: key), let byte = saved.first { return byte == 1 }
+        let suppress = suppressMacAlert(entry)
+        try? source.setLocalValue(Data([suppress ? 1 : 0]), for: key)
+        return suppress
     }
 
     /// Starts syncing: restores persisted engine state, schedules the `"Source"` zone and one-off v1 `"Chats"` zone
@@ -137,6 +163,8 @@ public actor SourceSync {
         }
         guard entry.device == source.device, !enqueuedInSession.contains(entry.id) else { return }
         enqueuedInSession.insert(entry.id)
+        _ = pushDecision(for: entry)
+        _ = suppressMacDecision(for: entry)
         await engine?.add(
             pendingRecordZoneChanges: [.saveRecord(SourceSyncSchema.recordID(for: entry.id))]
                 + Self.redactionDeletes(for: entry))
@@ -159,6 +187,8 @@ public actor SourceSync {
         for entry in entries where entry.device == source.device {
             if !enqueuedInSession.contains(entry.id) {
                 enqueuedInSession.insert(entry.id)
+                _ = pushDecision(for: entry)
+                _ = suppressMacDecision(for: entry)
                 toSave.append(.saveRecord(SourceSyncSchema.recordID(for: entry.id)))
                 toSave.append(contentsOf: Self.redactionDeletes(for: entry))
             }
@@ -269,7 +299,7 @@ public actor SourceSync {
                     id.type == SourceSyncSchema.entryRecordType,
                     let uuid = UUID(uuidString: id.name),
                     let entry = try? source.entry(EntryID(uuid)),
-                    let record = try? SourceSyncSchema.record(for: entry)
+                    let record = try? SourceSyncSchema.record(for: entry, phonePushEnabled: pushDecision(for: entry), suppressMacAlert: suppressMacDecision(for: entry))
                 else {
                     staleChanges.append(change)
                     continue

@@ -29,7 +29,7 @@ public struct CloudRecordID: Sendable, Hashable, Codable, CustomStringConvertibl
     public var description: String { "\(zoneName)/\(type)/\(name)" }
 }
 
-/// The fields CloudKit may store in plain text: envelope metadata only, never anything the user or a model wrote.
+/// The fields CloudKit may store in plain text: envelope metadata and explicitly permitted Post alert metadata.
 ///
 /// Plain fields can be indexed, queried and sorted, which is why timestamps and ids live here. Adding a case is a
 /// privacy decision: anything that could hold content belongs in ``EncryptedField`` instead.
@@ -42,6 +42,11 @@ public enum PlainField: String, Sendable, Hashable, CaseIterable, Codable {
     case device
     /// The target entry's UUID string, when this entry points back at another.
     case target
+    /// Post metadata explicitly permitted for visible notification routing and fallback text.
+    case phonePushEnabled
+    case workflowName
+    case alertTitle
+    case suppressMacAlert
 }
 
 /// The fields CloudKit stores end-to-end encrypted (`CKRecord.encryptedValues`), whether or not Advanced Data
@@ -91,15 +96,24 @@ public enum SourceSyncSchema {
         CloudRecordID(zoneName: zoneName, type: entryRecordType, name: id.description)
     }
 
-    /// Encodes a ``SourceEntry`` as a ``CloudRecord``, keeping envelope metadata in plain fields and all content in
-    /// end-to-end encrypted fields.
-    public static func record(for entry: SourceEntry) throws -> CloudRecord {
+    /// Encodes a ``SourceEntry`` as a ``CloudRecord``. The permitted Workflow name and alert flag are plain; Post
+    /// text and all other content remain end-to-end encrypted.
+    public static func record(
+        for entry: SourceEntry, phonePushEnabled: Bool = false, suppressMacAlert: Bool = false
+    ) throws -> CloudRecord {
         var record = CloudRecord(id: recordID(for: entry.id))
         record[plain: .kind] = .string(entry.kind.rawValue)
         record[plain: .writtenAt] = .date(entry.writtenAt)
         record[plain: .device] = .string(entry.device.rawValue)
         if let target = entry.target {
             record[plain: .target] = .string(target.description)
+        }
+        if entry.kind == .post {
+            record[plain: .phonePushEnabled] = .int(phonePushEnabled ? 1 : 0)
+            record[plain: .suppressMacAlert] = .int(suppressMacAlert ? 1 : 0)
+            record[plain: .alertTitle] = .string(AlertPolicy.title(
+                workflowName: entry.post?.workflowName, isFailure: entry.post?.isFailure ?? false, hasProposal: entry.post?.hasProposal ?? false))
+            if let name = entry.post?.workflowName { record[plain: .workflowName] = .string(name) }
         }
         record[encrypted: .text] = .string(entry.text)
         record[encrypted: .payload] = .data(try JSONEncoder().encode(entry))
@@ -111,7 +125,9 @@ public enum SourceSyncSchema {
     public static func entry(from record: CloudRecord) throws -> SourceEntry? {
         guard record.id.zoneName == zoneName, record.id.type == entryRecordType else { return nil }
         if let payload = record[encrypted: .payload]?.data {
-            return try JSONDecoder().decode(SourceEntry.self, from: payload)
+            var entry = try JSONDecoder().decode(SourceEntry.self, from: payload)
+            if record[plain: .suppressMacAlert]?.int == 1 { entry.post?.suppressMacAlert = true }
+            return entry
         }
         guard let uuid = UUID(uuidString: record.id.name),
             let kindRaw = record[plain: .kind]?.string,

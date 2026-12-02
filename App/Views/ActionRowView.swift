@@ -30,7 +30,7 @@ struct ReactionPillsView: View {
     }
 }
 
-/// The action row under each message, reply and Post (§8 Chat 3): React, Copy, Show in Library, Forget…,
+/// The action row under each message, reply and Post (§8 Chat 3): React, Copy, Show in Memory, Forget…,
 /// and on Zwei's replies the Brain dot.
 struct ActionRowView: View {
     let entry: SourceEntry
@@ -98,13 +98,13 @@ struct ActionRowView: View {
             .accessibilityLabel("Copy")
             .help("Copy")
 
-            // 3. Show in Library
+            // 3. Show in Memory
             Button(action: onShowInLibrary) {
                 actionIcon("books.vertical")
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Show in Library")
-            .help("Show in Library")
+            .accessibilityLabel("Show in Memory")
+            .help("Show in Memory")
 
             // 4. Forget… slot
             Button {
@@ -214,7 +214,7 @@ struct BrainDotButton: View {
                         Text(tokensText)
                     }
                     GridRow {
-                        Text("Est. cost")
+                        Text("Estimated cost")
                             .foregroundStyle(.secondary)
                         Text(costText)
                             .monospacedDigit()

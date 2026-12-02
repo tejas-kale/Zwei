@@ -19,8 +19,11 @@ audit log; #49 built the walking skeleton: one Chat on Source, Turns on Hydrogen
   ```
 
 - `App/`: the SwiftUI app. `AppModel` opens Source, keeps a window of it (newest 100 entries, older pages on scroll
-  up) and folds `TurnEvent`s onto it; views render it and send intents. Three places in a `TabView`: Chat, Library
-  (empty) and Settings (the Gemini key and Connections).
+  up) and folds `TurnEvent`s onto it; views render it and send intents. Chat is the main screen; its top-left gear
+  opens Settings. Settings groups Connectors, Workflows, Gemini, Spend, Memory, working context and Help. Memory
+  reuses `LibraryView` (Core, Topic notes and their sources). There is no tab bar on either device. Setup links
+  live in Help; cache idle uses a numeric minutes field; each view labels Spend estimates once.
+- `NotificationService/`: iOS notification service extension, fetching the encrypted Post first line when CloudKit is available and retaining the fallback on failure. Its CloudKit diagnostics omit Post content.
 - `project.yml`: the xcodegen spec. `Zwei.xcodeproj` is generated and git-ignored.
 
 ### Module seams
@@ -95,6 +98,16 @@ its seam rather than reaching across.
   `SourceStore.entries(ofKinds:)` reads entries by kind. The Mac app (`AppModel.startWorkflowRunner`) calls
   `runDue()` every minute, keeps a `MenuBarExtra`, and registers `SMAppService.mainApp` (`MainAppLoginItem`) while
   any Workflow exists; Settings → Workflows shows its status.
+- **Post Alerts (#66)**: `AlertPolicy` owns routing, fallback text and Needs-you count. Source Post records have plain
+  `phonePushEnabled`, `suppressMacAlert`, `workflowName` and `alertTitle` fields; Post content stays encrypted. The
+  iPhone registers a visible `CKQuerySubscription` for `kind == post AND phonePushEnabled == 1`, separate from the
+  sync engine. `MacActivity` in the Source zone carries the most recent Mac input time; an awake Mac refreshes it
+  every 30 seconds, and an iPhone checks it before showing a locally written Post. Sync persists each Post's routing
+  decision. The notification extension fetches the encrypted first line and logs success or fallback without content.
+  Alert registration and extension diagnostics use the `com.tejaskale.zwei` subsystem. CloudKit schema must index
+  `SourceEntry.kind` and `SourceEntry.phonePushEnabled` for query subscription predicates; subscription delivery,
+  filtering, activity timing and extension decryption require the real-device checks in #67.
+- **Watch Workflows (#64)**: `WatchSpec`, `WatchState` and `WatchPending` in ZweiDomain represent a service filter, completed progress and a pending batch. `WatchPoller` in ZweiConnectors previews filters and reads Gmail history, Calendar sync tokens and GitHub notifications. Gmail and Calendar search separately with the service filter; GitHub accepts `all:true` or `all:false`. `WorkflowRunner.pollWatches()` holds and renews the per-Workflow claim, stages the batch before its Run, and settles the cursor and handled versions after it finishes. The Mac polls every five minutes while awake; the iPhone checks on open when the Mac's last poll is stale. Filter edits reset progress. Watch draft cards show the filter and preview; poll Calls go to Activity.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;
@@ -105,6 +118,15 @@ its seam rather than reaching across.
   network, shares `AppModel.BackgroundSetup` with the Writer's task); the iPhone also runs overdue Runs when the app
   opens or comes to the front. `WakeMacGuide` (ZweiDomain) makes the `pmset repeat` command for Settings → Workflows →
   "Wake Mac for Workflows" (Mac only) and flags when the command you marked as run no longer matches.
+- **Workflows screen (#65)**: Settings → Workflows lists the Workflows in force, with pause/resume, edit, delete
+  and recent Runs. `WorkflowManagement` applies explicit Settings actions as confirmed Source revisions, using
+  the same `WorkflowCatalog` fold as Chat drafts; these sync on both devices. Recent Runs combines Posts with
+  Activity's Calls, so a Run without a Post still appears during Activity's 90-day retention. "No Post" does not
+  claim a Run has finished: it may be quiet or still running. The login-item status and Mac wake guide stay here.
+  A Watch editor uses `WatchPoller.preview` through `AppModel.previewWatch` with the live connector clients,
+  without advancing polling progress. Previews appear in Activity. A changed filter must have a successful
+  preview matching its current service, sentence and raw filter before `WorkflowManagement.save` accepts it;
+  an empty result is a valid preview, and a late response to an older filter cannot enable Save.
 
 ## Core tests (about 10 s cold, under 2 s warm)
 
@@ -160,7 +182,6 @@ the runner opens once it is there. Connector tokens likewise live only in the Ke
 
 Signed builds carry the iCloud entitlement (container `iCloud.com.tejaskale.zwei`). Unsigned builds
 (`CODE_SIGNING_ALLOWED=NO`) lack it, and CloudKit crashes an app without it, so `project.yml` sets `ZWEI_CLOUDKIT`
-only when code signing is allowed. Nothing syncs at the moment; the condition and entitlements stay for the
-`CKSyncEngine` rebuild (#50). v1's hand-rolled CloudKit module (`ZweiCloud`: `CloudRecord` with its plain/encrypted
-field split, `CloudKitDatabase`, `InMemoryCloudDatabase`) was removed in #49 to keep to the five modules; recover it
-with `git show 24916c7:Packages/ZweiCore/Sources/ZweiCloud/CloudRecord.swift`.
+only when code signing is allowed. Signed builds sync Source and Activity through `CKSyncEngine` (#50/#52) and
+save notes, leases and Workflow claims through the private CloudKit database. Unsigned builds use local/in-memory
+substitutes, so passing an unsigned build does not verify cross-device CloudKit behaviour.

@@ -20,6 +20,13 @@ struct ChatView: View {
     #endif
     @FocusState private var isComposerFocused: Bool
 
+    private var settingsButton: some View {
+        Button(action: openSettings) { Image(systemName: "gearshape") }
+            .accessibilityLabel("Settings")
+            .help("Settings")
+            .keyboardShortcut(",", modifiers: .command)
+    }
+
     private static let bottom = "chat-bottom"
     #if os(iOS)
         private static let maxTimeReveal: CGFloat = 54
@@ -174,6 +181,11 @@ struct ChatView: View {
         .background(ZweiTheme.canvas)
         .navigationTitle("Zwei")
         .toolbar {
+            #if os(macOS)
+            ToolbarItem(placement: .navigation) { settingsButton }
+            #else
+            ToolbarItem(placement: .topBarLeading) { settingsButton }
+            #endif
             #if os(macOS)
                 ToolbarItem(placement: .primaryAction) {
                     Button {

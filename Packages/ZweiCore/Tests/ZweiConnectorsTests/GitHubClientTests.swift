@@ -5,6 +5,31 @@ import ZweiConnectors
 import ZweiDomain
 
 @Suite struct GitHubClientTests {
+    @Test func notificationPollFollowsAllPagesBeforeReturningCursor() async throws {
+        let client = LiveGitHubClient(tokenStore: InMemoryGitHubTokenStore(initial: "test")) { request in
+            let page2 = request.url!.query?.contains("page=2") == true
+            let id = page2 ? "2" : "1"
+            let json = """
+                [{"id":"\(id)","reason":"mention","unread":true,"subject":{"title":"Item \(id)","type":"Issue","url":null},"repository":{"full_name":"owner/repo","html_url":"https://github.com/owner/repo"}}]
+                """
+            let headers = page2 ? [:] : ["Last-Modified": "Tue, 02 Dec 2025 00:00:00 GMT", "Link": "<https://api.github.com/notifications?all=false&per_page=100&page=2>; rel=\"next\""]
+            return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!)
+        }
+        let page = try await client.pollNotifications(lastModified: nil, includeRead: false)
+        #expect(page.notifications.map(\.id) == ["1", "2"])
+        #expect(page.lastModified == "Tue, 02 Dec 2025 00:00:00 GMT")
+    }
+
+    @Test func notificationPollUsesLastModifiedAndKeepsCursorOnNotModified() async throws {
+        let client = LiveGitHubClient(tokenStore: InMemoryGitHubTokenStore(initial: "test")) { request in
+            #expect(request.value(forHTTPHeaderField: "If-Modified-Since") == "Mon, 01 Dec 2025 00:00:00 GMT")
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 304, httpVersion: nil, headerFields: nil)!)
+        }
+        let page = try await client.pollNotifications(lastModified: "Mon, 01 Dec 2025 00:00:00 GMT", includeRead: false)
+        #expect(page.notifications.isEmpty)
+        #expect(page.lastModified == "Mon, 01 Dec 2025 00:00:00 GMT")
+    }
+
     @Test func throwsNotConnectedWhenNoTokenStored() async {
         let client = LiveGitHubClient(tokenStore: InMemoryGitHubTokenStore()) { _ in
             Issue.record("Should not send HTTP requests without a token")

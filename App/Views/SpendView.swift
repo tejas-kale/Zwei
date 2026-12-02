@@ -76,7 +76,7 @@ struct SpendView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         ProgressView(value: clamped)
                             .tint(summary.isAtOrAboveWarningThreshold ? ZweiTheme.p2 : ZweiTheme.accent)
-                        Text("\(Int((fraction * 100).rounded()))% of monthly budget (estimated)")
+                        Text("\(Int((fraction * 100).rounded()))% of monthly budget")
                             .font(.caption)
                             .foregroundStyle(summary.isAtOrAboveWarningThreshold ? ZweiTheme.p2 : .secondary)
                     }
@@ -102,7 +102,7 @@ struct SpendView: View {
                 }
             }
         } header: {
-            Text("This Month (Estimate)")
+            Text("This Month")
         } footer: {
             Text(
                 "Spend is estimated from tokens × Gemini list prices and is not your AI Studio bill. Zwei posts one notice at 80% of your budget and never pauses, steps down or refuses work."
@@ -113,7 +113,7 @@ struct SpendView: View {
     // MARK: Breakdowns
 
     private func categoryBreakdownSection(summary: SpendSummary) -> some View {
-        Section("By Area (Estimated)") {
+        Section("By Area") {
             ForEach(SpendCategory.allCases, id: \.self) { category in
                 LabeledContent(category.displayName) {
                     Text(SpendFormatter.estimatedUSD(summary.byCategory[category] ?? 0))
@@ -125,7 +125,7 @@ struct SpendView: View {
     }
 
     private func brainBreakdownSection(summary: SpendSummary) -> some View {
-        Section("By Brain (Estimated)") {
+        Section("By Brain") {
             ForEach(Brain.allCases, id: \.self) { brain in
                 LabeledContent {
                     Text(SpendFormatter.estimatedUSD(summary.byBrain[brain] ?? 0))
@@ -355,6 +355,9 @@ struct TurnCallsSheet: View {
                         ActivityCallRow(call: call)
                     }
                 }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Text("Spend values are estimates.").font(.caption).foregroundStyle(.secondary).padding(8)
             }
             .navigationTitle("Turn Calls")
             #if os(iOS)

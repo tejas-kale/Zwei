@@ -26,16 +26,16 @@ public struct WakeMacGuide: Hashable, Sendable {
     public let command: String?
 
     public init(workflows: [Workflow]) {
-        let active = workflows.filter { !$0.isPaused }
+        let active = workflows.filter { !$0.isPaused && $0.schedule != nil }
         guard
-            let earliest = active.map(\.schedule).min(by: { ($0.hour, $0.minute) < ($1.hour, $1.minute) })
+            let earliest = active.compactMap(\.schedule).min(by: { ($0.hour, $0.minute) < ($1.hour, $1.minute) })
         else {
             command = nil
             return
         }
         var minutes = earliest.hour * 60 + earliest.minute - Self.lead
         var days = active.reduce(into: Set<WorkflowSchedule.Weekday>()) { days, workflow in
-            days.formUnion(workflow.schedule.weekdays ?? Set(WorkflowSchedule.Weekday.allCases))
+            days.formUnion(workflow.schedule?.weekdays ?? Set(WorkflowSchedule.Weekday.allCases))
         }
         if minutes < 0 {
             // Just after midnight: wake the evening before.

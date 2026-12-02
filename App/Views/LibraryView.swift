@@ -171,7 +171,7 @@ struct LibraryView: View {
                 WriterStatusFooter(status: model.writerStatus)
             }
             .background(ZweiTheme.sidebar)
-            .navigationTitle("Library")
+            .navigationTitle("Memory")
         }
 
         @ViewBuilder
@@ -338,7 +338,7 @@ struct LibraryView: View {
                     }
                 }
                 .background(ZweiTheme.canvas)
-                .navigationTitle("Library")
+                .navigationTitle("Memory")
                 .searchable(text: $searchQuery, prompt: "Search notes")
                 .navigationDestination(for: String.self) { noteID in
                     iOSNoteDetailView(

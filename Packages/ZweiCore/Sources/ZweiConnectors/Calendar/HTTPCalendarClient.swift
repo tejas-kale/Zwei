@@ -48,6 +48,28 @@ public struct HTTPCalendarClient: CalendarClient, Sendable {
         return (response.items ?? []).map { Self.event(from: $0, calendarID: calendarID) }
     }
 
+    /// Searches every matching event page separately from sync, which cannot accept a `q` parameter.
+    public func searchWatchEvents(query: String) async throws -> [CalendarEvent] {
+        let path = "/calendar/v3/calendars/primary/events"
+        var result: [CalendarEvent] = []
+        var token: String?
+        var visited = Set<String>()
+        repeat {
+            var params = [URLQueryItem(name: "maxResults", value: "2500")]
+            if !query.isEmpty { params.append(URLQueryItem(name: "q", value: query)) }
+            if let token {
+                guard visited.insert(token).inserted else { throw CalendarError.apiError(0, "Repeated page token") }
+                params.append(URLQueryItem(name: "pageToken", value: token))
+            }
+            let (data, status) = try await get(path: path, queryItems: params)
+            guard (200..<300).contains(status) else { throw CalendarError.apiError(status, "Watch search failed") }
+            let page = try JSONDecoder().decode(EventsListResponse.self, from: data)
+            result.append(contentsOf: (page.items ?? []).map { Self.event(from: $0, calendarID: "primary") })
+            token = page.nextPageToken
+        } while token != nil
+        return result
+    }
+
     public func getEvent(calendarID: String = "primary", eventID: String) async throws -> CalendarEvent {
         let path =
             "/calendar/v3/calendars/\(Self.encodePathSegment(calendarID))/events/\(Self.encodePathSegment(eventID))"

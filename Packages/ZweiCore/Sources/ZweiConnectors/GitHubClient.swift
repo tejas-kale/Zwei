@@ -235,6 +235,11 @@ public struct GitHubNotification: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
+public struct GitHubNotificationsPage: Sendable {
+    public var notifications: [GitHubNotification]
+    public var lastModified: String
+}
+
 public enum GitHubClientError: Error, Equatable, Sendable, LocalizedError {
     case notConnected
     case invalidRepository(String)
@@ -264,6 +269,13 @@ public protocol GitHubClient: Sendable {
     func searchIssues(query: String, limit: Int) async throws -> [GitHubIssue]
     func getIssue(owner: String, repo: String, number: Int) async throws -> GitHubIssue
     func listNotifications(includeRead: Bool, limit: Int) async throws -> [GitHubNotification]
+    func pollNotifications(lastModified: String?, includeRead: Bool) async throws -> GitHubNotificationsPage
+}
+
+public extension GitHubClient {
+    func pollNotifications(lastModified: String?, includeRead: Bool) async throws -> GitHubNotificationsPage {
+        throw GitHubClientError.invalidResponse
+    }
 }
 
 /// Live read-only GitHub REST API v3 client backed by `GitHubTokenStore` and `GitHubHTTPTransport`.
@@ -381,6 +393,50 @@ public struct LiveGitHubClient: GitHubClient, Sendable {
                 htmlURL: Self.notificationWebURL(apiURL: item.subject.url, fallbackRepo: item.repository.htmlURL)
             )
         }
+    }
+
+    /// Reads notifications conditionally, keeping the previous cursor when GitHub returns 304.
+    public func pollNotifications(lastModified: String?, includeRead: Bool) async throws -> GitHubNotificationsPage {
+        guard let token = try await tokenStore.load(), !token.isEmpty else { throw GitHubClientError.notConnected }
+        var components = URLComponents(url: Self.baseURL.appendingPathComponent("notifications"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "all", value: includeRead ? "true" : "false"), URLQueryItem(name: "per_page", value: "100")]
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        request.setValue("Zwei", forHTTPHeaderField: "User-Agent")
+        if let lastModified { request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since") }
+        var items: [APINotification] = []
+        var cursor: String?
+        var visited = Set<URL>()
+        while true {
+            guard let url = request.url, visited.insert(url).inserted, url.scheme == "https", url.host == Self.baseURL.host else {
+                throw GitHubClientError.invalidResponse
+            }
+            let (data, response) = try await transport(request)
+            if response.statusCode == 304, items.isEmpty, let lastModified {
+                return GitHubNotificationsPage(notifications: [], lastModified: lastModified)
+            }
+            guard (200..<300).contains(response.statusCode) else {
+                throw GitHubClientError.httpError(statusCode: response.statusCode, detail: Self.extractErrorDetail(from: data))
+            }
+            if cursor == nil { cursor = response.value(forHTTPHeaderField: "Last-Modified") }
+            items += try JSONDecoder().decode([APINotification].self, from: data)
+            guard let link = response.value(forHTTPHeaderField: "Link"),
+                let part = link.split(separator: ",").first(where: { $0.contains("rel=\"next\"") }),
+                let start = part.firstIndex(of: "<"), let end = part.firstIndex(of: ">"), start < end,
+                let next = URL(string: String(part[part.index(after: start)..<end]))
+            else { break }
+            request.url = next
+            request.setValue(nil, forHTTPHeaderField: "If-Modified-Since")
+        }
+        guard let cursor, !cursor.isEmpty else { throw GitHubClientError.invalidResponse }
+        return GitHubNotificationsPage(notifications: items.map {
+            GitHubNotification(id: $0.id, repository: $0.repository.fullName, reason: $0.reason,
+                subjectType: $0.subject.type, subjectTitle: $0.subject.title, unread: $0.unread,
+                updatedAt: $0.updatedAt, htmlURL: Self.notificationWebURL(apiURL: $0.subject.url, fallbackRepo: $0.repository.htmlURL))
+        }, lastModified: cursor)
     }
 
     private func get<T: Decodable>(path: String, queryItems: [URLQueryItem]) async throws -> T {

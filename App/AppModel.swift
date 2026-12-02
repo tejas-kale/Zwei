@@ -1,6 +1,10 @@
 import AuthenticationServices
 import Foundation
 import Observation
+import UserNotifications
+#if os(macOS)
+    import AppKit
+#endif
 import ZweiConnectors
 import ZweiDomain
 import ZweiEngine
@@ -14,6 +18,7 @@ import ZweiSource
 /// The runner opens once a Gemini key is in the Keychain; until then the Chat shows Source but cannot send.
 @MainActor @Observable
 final class AppModel {
+    private static weak var runningModel: AppModel?
     /// Entries loaded per page.
     static let pageSize = 100
 
@@ -65,7 +70,10 @@ final class AppModel {
     private(set) var activityRevision: Int = 0
     /// Incremented whenever Topic notes, Core or Writer status change so Library views refresh.
     private(set) var notesRevision: Int = 0
+    /// Number of Posts and Proposals in the Needs you tray.
+    private(set) var needsYouCount = 0
 
+    private let alertDelegate = PostAlertDelegate.shared
     private var source: SourceStore?
     private var activity: ActivityStore?
     private var sync: SourceSync?
@@ -83,6 +91,7 @@ final class AppModel {
     private(set) var loginItemStatus: LoginItemStatus = .unavailable
     private var workflowRunner: WorkflowRunner?
     private var workflowLoop: Task<Void, Never>?
+    private var macPresenceLoop: Task<Void, Never>?
     private var makeConfiguration: ((SourceStore, String) -> TurnRunner.Configuration)?
     private var listener: Task<Void, Never>?
     private let geminiKeyStore: any GeminiKeyStore
@@ -127,6 +136,7 @@ final class AppModel {
         do {
             let source = try openSource()
             self.source = source
+            Self.runningModel = self
             let activity = try ActivityStore.open(at: source.url, device: source.device)
             _ = try? activity.pruneCallsOlderThan(days: ActivityStore.retentionDays)
             self.activity = activity
@@ -139,10 +149,23 @@ final class AppModel {
             hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
             isReady = true
             refreshWorkflows()
+            await refreshAlerts()
             let sourceChanges = source.changes()
             sourceListener = Task { [weak self] in
                 for await entry in sourceChanges {
                     self?.insert(entry)
+                    if let self {
+                        await self.refreshAlerts()
+                        #if os(macOS)
+                            let shouldAlert = entry.kind == .post && entry.post?.suppressMacAlert != true
+                        #else
+                            let shouldAlert = entry.kind == .post && entry.device == source.device
+                        #endif
+                        if shouldAlert, let all = try? source.entries(after: nil),
+                           ChatTimeline(all).isUnacknowledgedPost(entry) {
+                            await PostAlerts.show(entry)
+                        }
+                    }
                     if WorkflowTools.catalogKinds.contains(entry.kind) {
                         self?.refreshWorkflows()
                     }
@@ -162,15 +185,39 @@ final class AppModel {
             }
             #if ZWEI_CLOUDKIT
                 if source.url != nil {
-                    let sync = SourceSync(source: source, engineFactory: CloudKitSyncEngine.factory())
+                    let sync = SourceSync(
+                        source: source, engineFactory: CloudKitSyncEngine.factory(),
+                        phonePushEnabled: PostAlerts.phonePushEnabled(for:),
+                        suppressMacAlert: PostAlerts.shouldSuppressMacAlert(for:))
                     self.sync = sync
                     try? await sync.start()
+                    try? await sync.syncNow()
                     let activitySync = ActivitySync(
                         activity: activity,
                         engineFactory: CloudKitSyncEngine.factory(recordType: ActivitySyncSchema.callRecordType)
                     )
                     self.activitySync = activitySync
                     try? await activitySync.start()
+                }
+            #endif
+            alertDelegate.onTap = { [weak self] id in
+                Task { @MainActor in
+                    #if os(macOS)
+                        NSApp.activate()
+                        NotificationCenter.default.post(name: PostAlerts.openMainWindow, object: nil)
+                    #endif
+                    try? await self?.sync?.fetchChanges()
+                    self?.jump(to: id)
+                }
+            }
+            UNUserNotificationCenter.current().delegate = alertDelegate
+            await PostAlerts.register()
+            #if os(macOS) && ZWEI_CLOUDKIT
+                macPresenceLoop = Task {
+                    while !Task.isCancelled {
+                        await PostAlerts.publishMacActivity()
+                        try? await Task.sleep(for: .seconds(30))
+                    }
                 }
             #endif
             await backfillSyncedClientIDs()
@@ -181,6 +228,12 @@ final class AppModel {
         } catch {
             lastError = "Zwei could not start: \(error)"
         }
+    }
+
+    private func refreshAlerts() async {
+        guard let source, let entries = try? source.entries(after: nil) else { return }
+        needsYouCount = AlertPolicy.needsYouCount(entries: entries)
+        await PostAlerts.updateBadgeAndClearAcknowledged(entries: entries)
     }
 
     /// Opens the runner on the saved Gemini key, if there is one and it is not open yet.
@@ -274,6 +327,71 @@ final class AppModel {
         }
     }
 
+    func setWorkflowPaused(_ paused: Bool, id: String) {
+        guard let source else { return }
+        do {
+            try WorkflowManagement.setPaused(paused, id: id, in: source)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+        } catch { lastError = error.localizedDescription }
+    }
+
+    @discardableResult
+    func saveWorkflow(_ workflow: Workflow, previewedWatch: WatchSpec? = nil) -> Bool {
+        guard let source else { return false }
+        do {
+            guard try WorkflowTools.catalog(source).workflow(id: workflow.id) != nil else {
+                throw WorkflowManagement.Failure.missingWorkflow
+            }
+            try WorkflowManagement.save(workflow, in: source, previewedWatch: previewedWatch)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    func deleteWorkflow(id: String) {
+        guard let source else { return }
+        do {
+            try WorkflowManagement.delete(id: id, in: source)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+        } catch { lastError = error.localizedDescription }
+    }
+
+    func recentWorkflowRuns(id: String) -> [WorkflowManagement.RecentRun] {
+        guard let source else { return [] }
+        return (try? WorkflowManagement.recentRuns(id: id, in: source, activity: activity)) ?? []
+    }
+
+    /// Preview only: no Watch cursor or handled Item version changes until a Run completes.
+    func previewWatch(_ watch: WatchSpec, workflowID: String) async throws -> [ItemDraft] {
+        let startedAt = Date()
+        let start = ContinuousClock.now
+        var outcome: CallOutcome = .succeeded
+        defer {
+            if let activity {
+                let elapsed = start.duration(to: .now).components
+                let latency = Int(elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000)
+                _ = try? activity.record(ActivityCall(startedAt: startedAt, device: activity.device,
+                    kind: .connector(service: watch.service, operation: "watch_preview"),
+                    source: .watch(workflowID: workflowID,
+                        workflowName: workflows.first { $0.id == workflowID }?.name ?? "Watch preview"),
+                    reference: .watch(workflowID), latencyMs: latency, outcome: outcome))
+            }
+        }
+        do {
+            return try await WatchPoller(gmail: gmailClient, calendar: calendarClient, github: LiveGitHubClient())
+                .preview(watch)
+        } catch {
+            outcome = .failed(reason: "preview_failed")
+            throw error
+        }
+    }
+
     /// On the Mac, runs due Workflows every minute while the app is open (in the menu bar, window closed or not),
     /// in this process beside the Chat's runner (§5.7). The iPhone only catches up: overdue Runs run when you open
     /// the app and from its `BGProcessingTask` (§5.12); claims keep either from posting twice.
@@ -282,27 +400,33 @@ final class AppModel {
         let runner = WorkflowRunner(
             Self.workflowRunnerConfiguration(
                 source: source, notes: configuration.notes, cloud: memoryCloud, activity: activity,
-                chat: configuration))
+                chat: configuration, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: LiveGitHubClient())))
         workflowRunner = runner
         #if os(macOS)
             workflowLoop = Task {
+                var lastPoll = Date.distantPast
                 while !Task.isCancelled {
                     await runner.runDue()
+                    if Date().timeIntervalSince(lastPoll) >= 300 {
+                        await runner.pollWatches()
+                        lastPoll = Date()
+                    }
                     try? await Task.sleep(for: .seconds(60))
                 }
             }
         #else
-            catchUpWorkflows()
+            catchUpWorkflows(checkWatches: true)
         #endif
     }
 
     /// The iPhone: runs overdue Workflow Runs now (on opening the app) and books the background task for the next
     /// due time.
-    func catchUpWorkflows() {
+    func catchUpWorkflows(checkWatches: Bool = false) {
         #if os(iOS)
             guard let runner = workflowRunner, workflowLoop == nil else { return }
             workflowLoop = Task { [weak self] in
                 await runner.runDue()
+                if checkWatches { await runner.pollWatches() }
                 BackgroundProcessingTask.workflows.schedule(notBefore: runner.nextDueTime(after: Date()))
                 self?.workflowLoop = nil
             }
@@ -322,16 +446,19 @@ final class AppModel {
 
     nonisolated static func workflowRunnerConfiguration(
         source: SourceStore, notes: any NoteStore, cloud: any MemoryCloudDatabase, activity: ActivityStore?,
-        chat: TurnRunner.Configuration
+        chat: TurnRunner.Configuration, watchPoller: WatchPoller? = nil
     ) -> WorkflowRunner.Configuration {
         #if os(macOS)
             let overdueAfter: TimeInterval = 0
+            let watchDevice = WorkflowRunner.WatchDevice.mac
         #else
             let overdueAfter = iPhoneOverdueAfter
+            let watchDevice = WorkflowRunner.WatchDevice.iPhone
         #endif
         return WorkflowRunner.Configuration(
             source: source, notes: notes, cloud: cloud, providers: chat.providers, tools: chat.tools,
-            writeRegistry: chat.writeRegistry, activity: activity, overdueAfter: overdueAfter)
+            writeRegistry: chat.writeRegistry, activity: activity, overdueAfter: overdueAfter, watchPoller: watchPoller,
+            watchDevice: watchDevice)
     }
 
     /// The Mac's "Wake Mac for Workflows" guide (§5.8) for the Workflows in force.
@@ -967,7 +1094,7 @@ extension AppModel {
                     postsReadCap: { AppModel.xPostsReadCap }
                 )
                 + GitHubTools.make(client: githubClient)
-                + WorkflowTools.make(source: source),
+                + WorkflowTools.make(source: source, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: githubClient)),
             writeRegistry: writeRegistry,
             proposalCloud: memoryCloud)
     }
@@ -1098,7 +1225,33 @@ extension AppModel {
         let runner = WorkflowRunner(
             workflowRunnerConfiguration(
                 source: setup.source, notes: setup.notes, cloud: setup.cloud, activity: setup.activity, chat: chat))
+        #if ZWEI_CLOUDKIT
+            let existingSync = await MainActor.run { AppModel.runningModel?.sync }
+            let backgroundSync: SourceSync?
+            if existingSync == nil, setup.source.url != nil {
+                let sync = SourceSync(source: setup.source, engineFactory: CloudKitSyncEngine.factory(),
+                                      phonePushEnabled: PostAlerts.phonePushEnabled(for:),
+                                      suppressMacAlert: PostAlerts.shouldSuppressMacAlert(for:))
+                try? await sync.start()
+                backgroundSync = sync
+            } else { backgroundSync = nil }
+        #endif
         let outcomes = await runner.runDue()
+        for outcome in outcomes {
+            let postID: EntryID?
+            switch outcome {
+            case .posted(let id), .gaveUp(let id): postID = id
+            default: postID = nil
+            }
+            if let postID, let post = try? setup.source.entry(postID) { await PostAlerts.show(post) }
+        }
+        if let entries = try? setup.source.entries(after: nil) {
+            await PostAlerts.updateBadgeAndClearAcknowledged(entries: entries)
+        }
+        #if ZWEI_CLOUDKIT
+            try? await (existingSync ?? backgroundSync)?.syncNow()
+            await backgroundSync?.stop()
+        #endif
         BackgroundProcessingTask.workflows.schedule(notBefore: runner.nextDueTime(after: Date()))
         return !outcomes.contains { if case .failed = $0 { true } else { false } }
     }
