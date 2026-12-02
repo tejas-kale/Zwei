@@ -95,15 +95,12 @@ public struct WorkflowClaimManager: Sendable {
     ) async throws -> ClaimResult {
         let existing = try await fetch(workflowID: workflowID)
         var desired: WorkflowClaim
-        if let existing, existing.dueAt == due {
-            if existing.finished { return .alreadyDone }
+        if let existing, !existing.finished {
             if existing.expiresAt > now { return .heldByOther(existing.holder) }
             if let retryAt = existing.nextRetryAt, retryAt > now { return .waitingForRetry(until: retryAt) }
             desired = existing
             desired.attempts += 1
-        } else if let existing, !existing.finished, existing.expiresAt > now {
-            return .heldByOther(existing.holder)
-        } else if let existing, existing.dueAt > due {
+        } else if let existing, existing.dueAt >= due {
             return .alreadyDone
         } else {
             desired = WorkflowClaim(

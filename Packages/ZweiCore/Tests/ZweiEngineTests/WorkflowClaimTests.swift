@@ -88,6 +88,16 @@ import ZweiMemory
 }
 
 @Suite struct WatchClaimTests {
+    @Test func aLaterPollCannotBypassAnUnfinishedRetry() async throws {
+        let cloud = InMemoryMemoryCloudDatabase()
+        let claims = WorkflowClaimManager(cloud: cloud)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        guard case .claimed(let claim) = try await claims.tryClaim(workflowID: "watch", due: now, by: DeviceID("mac"), now: now) else { Issue.record("Claim failed"); return }
+        _ = try await claims.fail(claim, now: now, policy: WorkflowRetryPolicy(delays: [300]))
+        let later = now.addingTimeInterval(60)
+        #expect(try await claims.tryClaim(workflowID: "watch", due: later, by: DeviceID("iphone"), now: later) == .waitingForRetry(until: now.addingTimeInterval(300)))
+    }
+
     @Test func cursorAndHandledVersionsAdvanceOnlyOnFinishAndSurviveNextClaim() async throws {
         let cloud = InMemoryMemoryCloudDatabase()
         let claims = WorkflowClaimManager(cloud: cloud)
