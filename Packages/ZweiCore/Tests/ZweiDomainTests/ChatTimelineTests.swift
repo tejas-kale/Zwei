@@ -96,4 +96,16 @@ import ZweiDomain
         let timeline = ChatTimeline([orphan], calendar: calendar)
         #expect(timeline.entries == [orphan])
     }
+
+    @Test func memoryUpdatedEntriesStaySilentInChatTimeline() {
+        let question = message("Remember I moved to Berlin", at(7, 9))
+        let update = SourceEntry(
+            kind: .memoryUpdated,
+            writtenAt: at(7, 10),
+            device: device,
+            text: "Recent & Topic notes"
+        )
+        let timeline = ChatTimeline([question, update], calendar: calendar)
+        #expect(timeline.entries.map(\.id) == [question.id])
+    }
 }

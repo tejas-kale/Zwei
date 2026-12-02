@@ -30,6 +30,8 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let toolCall = EntryKind(rawValue: "toolCall")
     /// One Item brought into Source by a tool call. Its target is that tool call's entry.
     public static let item = EntryKind(rawValue: "item")
+    /// Appended silently after a Writer run, holding Recent and the Topic notes list for working context.
+    public static let memoryUpdated = EntryKind(rawValue: "memoryUpdated")
 }
 
 /// Why a reply has no (complete) answer.

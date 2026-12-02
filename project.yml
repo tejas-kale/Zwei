@@ -24,6 +24,11 @@ targets:
     sources: [App]
     info:
       path: App/Info.plist
+      properties:
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.tejaskale.zwei.memory-writer
+        UIBackgroundModes:
+          - processing
     dependencies:
       - package: ZweiCore
         product: ZweiCore

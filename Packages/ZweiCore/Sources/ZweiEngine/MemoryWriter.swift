@@ -1,0 +1,357 @@
+import Foundation
+import PiDurableKit
+import Synchronization
+import ZweiDomain
+import ZweiMemory
+import ZweiSource
+
+/// The outcome of one ``MemoryWriter`` attempt.
+public enum WriterRunOutcome: Sendable, Equatable {
+    public enum SkipReason: Sendable, Equatable {
+        case notTriggered
+        case alreadyRunning
+        case leaseHeldByOther
+        case noNewEntries
+    }
+
+    /// The Writer processed new Source entries, updated notes/Core, rebuilt derived views, appended a silent
+    /// `.memoryUpdated` entry and advanced the lease cursor.
+    case completed(
+        processedCount: Int,
+        newCursor: ZweiDomain.EntryID,
+        author: ModelID?,
+        memoryUpdatedEntryID: ZweiDomain.EntryID,
+        derived: MemoryDerivedViews
+    )
+    /// The run did not execute.
+    case skipped(SkipReason)
+    /// The run failed; the lease cursor did NOT advance.
+    case failed(reason: String, consecutiveFailures: Int)
+}
+
+/// Runs Zwei's long-term memory Writer: always on Hydrogen, under a CloudKit lease, silent in the Chat.
+///
+/// Triggered after ~10 minutes of quiet or ~20 new Source entries (whichever comes first), before compaction, or from
+/// the iPhone's `BGProcessingTask`. Reads Source since the lease cursor, Core and the Topic notes list; opens and
+/// revises Topic notes and Core via tools; rebuilds Links, Timeline and Recent by code; and appends one silent
+/// `.memoryUpdated` Source entry.
+public actor MemoryWriter {
+    public struct Configuration: Sendable {
+        public var source: SourceStore
+        public var notes: MemoryNoteStore
+        public var cloud: any MemoryCloudDatabase
+        public var providers: TurnRunner.Configuration.Providers
+        public var triggerPolicy: WriterTriggerPolicy
+        public var leaseDuration: TimeInterval
+        public var renewalInterval: Duration
+        public var callTimeout: CallTimeout
+        public var includeCoreInUpdateEntry: Bool
+        public var clock: @Sendable () -> Date
+        public var redactedEntryIDs: @Sendable () -> Set<ZweiDomain.EntryID>
+
+        public init(
+            source: SourceStore,
+            notes: MemoryNoteStore,
+            cloud: any MemoryCloudDatabase,
+            providers: TurnRunner.Configuration.Providers,
+            triggerPolicy: WriterTriggerPolicy = WriterTriggerPolicy(),
+            leaseDuration: TimeInterval = WriterLease.defaultDuration,
+            renewalInterval: Duration = WriterLease.defaultRenewalInterval,
+            callTimeout: CallTimeout = .standard,
+            includeCoreInUpdateEntry: Bool = false,
+            clock: @escaping @Sendable () -> Date = { Date() },
+            redactedEntryIDs: @escaping @Sendable () -> Set<ZweiDomain.EntryID> = { [] }
+        ) {
+            self.source = source
+            self.notes = notes
+            self.cloud = cloud
+            self.providers = providers
+            self.triggerPolicy = triggerPolicy
+            self.leaseDuration = leaseDuration
+            self.renewalInterval = renewalInterval
+            self.callTimeout = callTimeout
+            self.includeCoreInUpdateEntry = includeCoreInUpdateEntry
+            self.clock = clock
+            self.redactedEntryIDs = redactedEntryIDs
+        }
+    }
+
+    private let configuration: Configuration
+    private let leaseManager: WriterLeaseManager
+    private var isRunning = false
+    private var statusValue: WriterStatus
+    private var monitorTask: Task<Void, Never>?
+    private var quietCheckTask: Task<Void, Never>?
+
+    public init(_ configuration: Configuration) {
+        self.configuration = configuration
+        self.leaseManager = WriterLeaseManager(cloud: configuration.cloud)
+        self.statusValue = WriterStatus.load(from: configuration.source)
+    }
+
+    /// Current Writer status (last updated time, consecutive failures, and status line for Library).
+    public var status: WriterStatus { statusValue }
+
+    /// Starts observing Source changes and periodically checking the quiet-period threshold while the app is open.
+    public func startMonitoring(quietPollInterval: Duration = .seconds(30)) {
+        guard monitorTask == nil else { return }
+        let changes = configuration.source.changes()
+        monitorTask = Task { [weak self] in
+            for await entry in changes {
+                guard entry.kind != .memoryUpdated else { continue }
+                _ = await self?.runIfTriggered()
+            }
+        }
+        quietCheckTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: quietPollInterval)
+                if Task.isCancelled { break }
+                _ = await self?.runIfTriggered()
+            }
+        }
+    }
+
+    /// Stops background monitoring tasks.
+    public func stopMonitoring() {
+        monitorTask?.cancel()
+        monitorTask = nil
+        quietCheckTask?.cancel()
+        quietCheckTask = nil
+    }
+
+    /// Checks whether the trigger policy (10 minutes quiet or 20 new entries, whichever comes first) is met since the
+    /// lease cursor, and runs the Writer if so.
+    @discardableResult
+    public func runIfTriggered() async -> WriterRunOutcome {
+        guard !isRunning else { return .skipped(.alreadyRunning) }
+        do {
+            let lease = try await leaseManager.fetch()
+            let unprocessed = try unprocessedEntries(after: lease?.cursor)
+            guard let reason = configuration.triggerPolicy.evaluate(
+                unprocessedEntries: unprocessed, now: configuration.clock()
+            ) else {
+                return .skipped(.notTriggered)
+            }
+            return await runNow(reason: reason)
+        } catch {
+            return recordFailure(reason: error.localizedDescription)
+        }
+    }
+
+    /// Runs the Writer immediately under the CloudKit lease (for example before compaction, from a `BGProcessingTask`,
+    /// or after a trigger fires).
+    @discardableResult
+    public func runNow(reason: WriterTriggerReason = .manual) async -> WriterRunOutcome {
+        guard !isRunning else { return .skipped(.alreadyRunning) }
+        isRunning = true
+        defer { isRunning = false }
+
+        let lease: WriterLease
+        do {
+            guard let acquired = try await leaseManager.tryAcquire(
+                holder: configuration.source.device,
+                now: configuration.clock(),
+                duration: configuration.leaseDuration
+            ) else {
+                return .skipped(.leaseHeldByOther)
+            }
+            lease = acquired
+        } catch {
+            return recordFailure(reason: error.localizedDescription)
+        }
+
+        // Keep the latest renewed lease in a mutex so the renewal task and completion path share the current changeTag.
+        let activeLease = Mutex(lease)
+        let renewalInterval = configuration.renewalInterval
+        let leaseDuration = configuration.leaseDuration
+        let clock = configuration.clock
+        let leaseMgr = leaseManager
+        let renewer = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: renewalInterval)
+                if Task.isCancelled { break }
+                let snapshot = activeLease.withLock { $0 }
+                if let renewed = try? await leaseMgr.renew(snapshot, now: clock(), duration: leaseDuration) {
+                    activeLease.withLock { $0 = renewed }
+                }
+            }
+        }
+        defer { renewer.cancel() }
+
+        do {
+            let unprocessed = try unprocessedEntries(after: lease.cursor)
+            guard let lastEntry = unprocessed.last else {
+                try? await leaseManager.releaseWithoutAdvancingCursor(activeLease.withLock { $0 }, now: clock())
+                return .skipped(.noNewEntries)
+            }
+
+            _ = try await configuration.notes.refresh()
+            let prompt = try buildPrompt(unprocessed: unprocessed)
+            let (author, failureReason) = try await executeHydrogenRun(prompt: prompt)
+            if let failureReason {
+                try? await leaseManager.releaseWithoutAdvancingCursor(activeLease.withLock { $0 }, now: clock())
+                return recordFailure(reason: failureReason)
+            }
+
+            // Rebuild derived views (Recent, Links, Timeline) by code.
+            let derived = try MemoryDerivedViews.rebuild(from: configuration.source, notes: configuration.notes)
+            let core = try configuration.notes.core()
+            let allNotesSorted = try configuration.notes.topicNotes()
+                .sorted { lhs, rhs in
+                    if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+                    return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                }
+                .map { note in
+                    RecentView.NoteSummary(
+                        id: note.id, title: note.title, updatedAt: note.updatedAt, summary: note.summary)
+                }
+
+            let updateText = MemoryUpdateFormatter.format(
+                recent: derived.recent,
+                topicNotes: allNotesSorted,
+                core: core,
+                includeCore: configuration.includeCoreInUpdateEntry
+            )
+            let updateEntry = try configuration.source.append(NewEntry(kind: .memoryUpdated, text: updateText))
+
+            // Advance the cursor atomically and release the lease.
+            renewer.cancel()
+            _ = try await leaseManager.commitAndRelease(
+                activeLease.withLock { $0 }, cursor: lastEntry.id, now: clock())
+
+            statusValue.recordSuccess(at: clock())
+            statusValue.save(to: configuration.source)
+
+            return .completed(
+                processedCount: unprocessed.count,
+                newCursor: lastEntry.id,
+                author: author,
+                memoryUpdatedEntryID: updateEntry.id,
+                derived: derived
+            )
+        } catch {
+            renewer.cancel()
+            try? await leaseManager.releaseWithoutAdvancingCursor(activeLease.withLock { $0 }, now: clock())
+            return recordFailure(reason: error.localizedDescription)
+        }
+    }
+
+    // MARK: Internals
+
+    private func unprocessedEntries(after cursor: ZweiDomain.EntryID?) throws -> [SourceEntry] {
+        let raw: [SourceEntry]
+        if let cursor, try configuration.source.entry(cursor) != nil {
+            raw = try configuration.source.entries(after: cursor)
+        } else if cursor == nil {
+            raw = try configuration.source.entries(after: nil)
+        } else {
+            // Cursor points at an entry not yet synced to this device; read all entries rather than dropping history.
+            raw = try configuration.source.entries(after: nil)
+        }
+        return raw.filter { $0.kind != .memoryUpdated }
+    }
+
+    private func buildPrompt(unprocessed: [SourceEntry]) throws -> String {
+        var sections: [String] = []
+
+        if let core = try configuration.notes.core(),
+            !core.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            sections.append("## Current Core (\(core.body.count)/\(TopicNote.coreCharacterLimit) characters)\n\(core.body)")
+        } else {
+            sections.append("## Current Core\n(empty)")
+        }
+
+        let topicNotes = try configuration.notes.topicNotes()
+            .sorted { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+        if topicNotes.isEmpty {
+            sections.append("## Existing Topic notes\n(none yet)")
+        } else {
+            let list = topicNotes.map { note in
+                let summary = note.summary.isEmpty ? "" : " — \(note.summary)"
+                return "- \(note.title) (id: \(note.id))\(summary)"
+            }.joined(separator: "\n")
+            sections.append("## Existing Topic notes\n\(list)")
+        }
+
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        let sourceLines = unprocessed.map { entry in
+            "- [\(entry.id.description)] (\(formatter.string(from: entry.writtenAt)), \(entry.kind.rawValue)): \(entry.text)"
+        }.joined(separator: "\n")
+        sections.append("## New Source entries since cursor (\(unprocessed.count))\n\(sourceLines)")
+
+        sections.append(
+            "Revise Topic notes and Core using the provided tools so every durable fact cites its Source entry UUID. Open any existing note with read_topic_note before revising it."
+        )
+        return sections.joined(separator: "\n\n")
+    }
+
+    /// Runs one throwaway Hydrogen conversation with ``WriterTools`` registered.
+    private func executeHydrogenRun(prompt: String) async throws -> (author: ModelID?, failureReason: String?) {
+        let models = Models(
+            credentials: InMemoryCredentialStore(), builtinProviders: false, catalog: nil, runtime: .shared)
+        switch configuration.providers {
+        case .gemini(let apiKey, let baseURL):
+            try await models.register(GeminiProvider.provider(apiKey: apiKey, baseURL: baseURL))
+        case .scripted(let providers):
+            for provider in providers { try await provider.install(into: models) }
+        }
+
+        let toolCalls = ToolCalls()
+        let writerTools = WriterTools.make(
+            notes: configuration.notes,
+            redactedEntryIDs: configuration.redactedEntryIDs,
+            clock: configuration.clock
+        ).map { $0.kitTool(calls: toolCalls, source: configuration.source) }
+
+        let kitExtension = Extension(
+            "zwei-memory-writer",
+            tools: writerTools,
+            sections: [PromptSection("writer-guidance", tag: false, text: WriterTools.guidance)]
+        )
+
+        let settings = Settings(
+            stream: Settings.Stream(maxRetries: 0),
+            retry: Settings.Retry(enabled: false),
+            progress: Settings.Progress(partialInterval: .milliseconds(50))
+        )
+        let harness = try await Harness.open(
+            .memory, models: models, extensions: [kitExtension], settings: settings, resume: false)
+
+        defer {
+            Task { try? await harness.close() }
+        }
+
+        // Writer ALWAYS runs on Hydrogen, never routed (§2.6).
+        let agent = AgentChange(
+            model: ModelRef(provider: ProviderID(Brain.provider), modelId: Brain.hydrogen.modelID),
+            thinkingLevel: .medium
+        )
+        let conversation = try await harness.createConversation(agent: agent)
+        toolCalls.expect(conversation.id, turn: SourceEntryID())
+        let events = try await harness.watchEvents(conversation.id)
+        let submission = try await conversation.submit(prompt, whenBusy: .reject)
+        let outcome = await TurnRunner.drive(
+            submission, events: events, harness: harness, timeout: configuration.callTimeout, onProgress: { _ in })
+
+        switch outcome {
+        case .answered(_, let author, _):
+            return (author ?? Brain.hydrogen.model, nil)
+        case .timedOut:
+            Task { try? await conversation.abort() }
+            return (nil, "Writer timed out")
+        case .failed(let detail):
+            return (nil, detail)
+        }
+    }
+
+    private func recordFailure(reason: String) -> WriterRunOutcome {
+        statusValue.recordFailure(reason: reason)
+        statusValue.save(to: configuration.source)
+        return .failed(reason: reason, consecutiveFailures: statusValue.consecutiveFailures)
+    }
+}

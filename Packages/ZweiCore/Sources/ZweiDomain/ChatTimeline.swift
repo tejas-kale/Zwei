@@ -38,6 +38,9 @@ public struct ChatTimeline: Hashable, Sendable {
             }
         }
         let folded = window.filter { entry in
+            if entry.kind == .memoryUpdated {
+                return false
+            }
             if entry.kind == .reply, let target = entry.target {
                 return latest[target]?.id == entry.id
             }
