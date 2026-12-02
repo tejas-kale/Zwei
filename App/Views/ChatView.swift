@@ -7,11 +7,21 @@ import ZweiEngine
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     let openSettings: () -> Void
+    var openLibrary: (EntryID) -> Void = { _ in }
     @State private var draft = ""
     @State private var forcedBrain: Brain?
+    @State private var showingPalette = false
+    @State private var selectedEntryID: EntryID?
+    @State private var highlightedEntryID: EntryID?
+    #if os(iOS)
+        @State private var timeRevealOffset: CGFloat = 0
+    #endif
     @FocusState private var isComposerFocused: Bool
 
     private static let bottom = "chat-bottom"
+    #if os(iOS)
+        private static let maxTimeReveal: CGFloat = 54
+    #endif
 
     var body: some View {
         let timeline = model.timeline
@@ -33,14 +43,32 @@ struct ChatView: View {
                                 EntryRow(
                                     entry: entry,
                                     items: timeline.items(for: entry.id),
+                                    reactions: timeline.reactionEmojis(for: entry.id),
+                                    alwaysShowActions: entry.id == timeline.newestReplyID
+                                        || timeline.isUnacknowledgedPost(entry),
+                                    isSelected: selectedEntryID == entry.id,
+                                    isHighlighted: highlightedEntryID == entry.id,
+                                    timeRevealOffset: currentTimeRevealOffset,
                                     loadItemContent: { model.itemContent(for: $0) },
                                     canRetry: entry.id == lastRetryableReply(in: timeline) && !model.isReplying,
-                                    retry: { model.retry() }
+                                    retry: { model.retry() },
+                                    onTapToggleActions: {
+                                        withAnimation(.easeInOut(duration: 0.15)) {
+                                            selectedEntryID = selectedEntryID == entry.id ? nil : entry.id
+                                        }
+                                    },
+                                    onReact: { emoji in model.react(emoji, to: entry.id) },
+                                    onShowInLibrary: { openLibrary(entry.id) }
                                 )
                                 .id(entry.id)
                             }
                         }
-                        if let reply = model.inFlight {
+                        if model.hasNewer {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .onAppear { model.loadNewer() }
+                        }
+                        if let reply = model.inFlight, !model.hasNewer {
                             InFlightRow(reply: reply)
                         }
                         Color.clear.frame(height: 1).id(Self.bottom)
@@ -53,10 +81,65 @@ struct ChatView: View {
                 .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
                 #if os(iOS)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 14)
+                            .onChanged { value in
+                                // Only reveal times on predominantly horizontal leftward drags.
+                                guard abs(value.translation.width) > abs(value.translation.height),
+                                    value.translation.width < 0
+                                else { return }
+                                timeRevealOffset = min(Self.maxTimeReveal, max(0, -value.translation.width))
+                            }
+                            .onEnded { _ in
+                                guard timeRevealOffset > 0 else { return }
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    timeRevealOffset = 0
+                                }
+                            }
+                    )
                     .onTapGesture { isComposerFocused = false }
                 #endif
-                .onChange(of: timeline.entries.last?.id) { proxy.scrollTo(Self.bottom, anchor: .bottom) }
-                .onChange(of: model.inFlight?.text) { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+                .onChange(of: timeline.entries.last?.id) {
+                    if !model.hasNewer {
+                        proxy.scrollTo(Self.bottom, anchor: .bottom)
+                    }
+                }
+                .onChange(of: model.inFlight?.text) {
+                    if !model.hasNewer {
+                        proxy.scrollTo(Self.bottom, anchor: .bottom)
+                    }
+                }
+                .onChange(of: model.jumpRequest) { _, request in
+                    guard let request else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(request.entryID, anchor: .center)
+                    }
+                    highlightedEntryID = request.entryID
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        if highlightedEntryID == request.entryID {
+                            withAnimation(.easeOut(duration: 0.3)) {
+                                highlightedEntryID = nil
+                            }
+                        }
+                    }
+                }
+            }
+
+            if model.hasNewer {
+                Button {
+                    model.jumpToLatest()
+                } label: {
+                    Label("Jump to latest", systemImage: "arrow.down")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(ZweiTheme.surface, in: Capsule())
+                        .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 6)
             }
 
             if !model.canSend && !model.hasGeminiKey {
@@ -66,6 +149,63 @@ struct ChatView: View {
         }
         .background(ZweiTheme.canvas)
         .navigationTitle("Zwei")
+        .toolbar {
+            #if os(macOS)
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showingPalette = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.caption)
+                            Text("Search or go to date")
+                                .font(.callout)
+                            Text("⌘K")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(ZweiTheme.canvas, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .stroke(ZweiTheme.border, lineWidth: 1)
+                                )
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(ZweiTheme.border, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("k", modifiers: .command)
+                    .accessibilityLabel("Search or go to date")
+                }
+            #else
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingPalette = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel("Search or go to date")
+                }
+            #endif
+        }
+        .sheet(isPresented: $showingPalette) {
+            PaletteView()
+        }
+    }
+
+    private var currentTimeRevealOffset: CGFloat {
+        #if os(iOS)
+            return timeRevealOffset
+        #else
+            return 0
+        #endif
     }
 
     /// Retry is offered only on the newest reply, when it was stopped or failed.
@@ -250,32 +390,162 @@ private struct DaySeparator: View {
 struct EntryRow: View {
     let entry: SourceEntry
     let items: [SourceEntry]
+    let reactions: [String]
+    let alwaysShowActions: Bool
+    let isSelected: Bool
+    let isHighlighted: Bool
+    let timeRevealOffset: CGFloat
     let loadItemContent: (ItemVersionID) -> ItemContent?
     let canRetry: Bool
     let retry: () -> Void
+    let onTapToggleActions: () -> Void
+    let onReact: (String) -> Void
+    let onShowInLibrary: () -> Void
+
+    @State private var isHovered = false
+    @State private var isPopoverOpen = false
+
+    private var showsActionRow: Bool {
+        if alwaysShowActions || isPopoverOpen { return true }
+        #if os(macOS)
+            return isHovered
+        #else
+            return isSelected
+        #endif
+    }
 
     var body: some View {
         switch entry.kind {
+        case .message, .reply, .post, .toolCall, .item:
+            rowWithTimestamp {
+                entryContent
+            }
+            .padding(.vertical, isHighlighted ? 4 : 0)
+            .padding(.horizontal, isHighlighted ? 6 : 0)
+            .background(
+                isHighlighted ? ZweiTheme.accent.opacity(0.12) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            #if os(macOS)
+                .onHover { hovering in isHovered = hovering }
+            #endif
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func rowWithTimestamp<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        #if os(macOS)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(timeLabel)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, alignment: .leading)
+                content()
+            }
+        #else
+            ZStack(alignment: .trailing) {
+                content()
+                    .offset(x: -timeRevealOffset)
+                if timeRevealOffset > 1 {
+                    Text(timeLabel)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 46, alignment: .trailing)
+                        .opacity(min(1, Double(timeRevealOffset / 36)))
+                }
+            }
+        #endif
+    }
+
+    private var timeLabel: String {
+        entry.writtenAt.formatted(date: .omitted, time: .shortened)
+    }
+
+    @ViewBuilder
+    private var entryContent: some View {
+        switch entry.kind {
         case .message:
-            UserBubble(text: entry.text)
+            VStack(alignment: .trailing, spacing: 6) {
+                UserBubble(text: entry.text)
+                    #if os(iOS)
+                        .onTapGesture(perform: onTapToggleActions)
+                    #endif
+                ReactionPillsView(emojis: reactions, alignment: .trailing)
+                if showsActionRow {
+                    ActionRowView(
+                        entry: entry,
+                        alignment: .trailing,
+                        onReact: onReact,
+                        onShowInLibrary: onShowInLibrary,
+                        isPopoverOpen: $isPopoverOpen
+                    )
+                }
+            }
         case .toolCall:
             ToolCardView(toolCall: entry, items: items, loadContent: loadItemContent)
         case .item:
             ToolCardView(toolCall: nil, items: [entry], loadContent: loadItemContent)
         case .reply:
-            VStack(alignment: .leading, spacing: 8) {
-                if !entry.text.isEmpty {
-                    MarkdownText(text: entry.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if !entry.citations.isEmpty {
-                    Citations(citations: entry.citations)
-                }
-                HStack(spacing: 10) {
-                    if let brain = entry.author?.brain {
-                        BrainDot(brain: brain, writtenAt: entry.writtenAt, metadata: entry.turn)
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !entry.text.isEmpty {
+                        MarkdownText(text: entry.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if !entry.citations.isEmpty {
+                        Citations(citations: entry.citations)
                     }
                     status
+                }
+                #if os(iOS)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onTapToggleActions)
+                #endif
+                ReactionPillsView(emojis: reactions, alignment: .leading)
+                if showsActionRow {
+                    ActionRowView(
+                        entry: entry,
+                        alignment: .leading,
+                        onReact: onReact,
+                        onShowInLibrary: onShowInLibrary,
+                        isPopoverOpen: $isPopoverOpen
+                    )
+                }
+            }
+        case .post:
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(ZweiTheme.accent)
+                        .frame(width: 3)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let workflow = entry.workflowName, !workflow.isEmpty {
+                            Text(workflow)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(ZweiTheme.accent)
+                        }
+                        if !entry.text.isEmpty {
+                            MarkdownText(text: entry.text)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+                #if os(iOS)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onTapToggleActions)
+                #endif
+                ReactionPillsView(emojis: reactions, alignment: .leading)
+                if showsActionRow {
+                    ActionRowView(
+                        entry: entry,
+                        alignment: .leading,
+                        onReact: onReact,
+                        onShowInLibrary: onShowInLibrary,
+                        isPopoverOpen: $isPopoverOpen
+                    )
                 }
             }
         default:
@@ -310,91 +580,6 @@ struct EntryRow: View {
         #else
             .body
         #endif
-    }
-}
-
-/// Coloured Brain dot under each reply; tapping or clicking opens a pop-up with the Brain, origin, time and tokens.
-private struct BrainDot: View {
-    let brain: Brain
-    let writtenAt: Date
-    let metadata: TurnMetadata?
-    @State private var showingPopover = false
-
-    var body: some View {
-        Button {
-            showingPopover.toggle()
-        } label: {
-            Circle()
-                .fill(ZweiTheme.brainColor(brain))
-                .frame(width: 8, height: 8)
-                .padding(6)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel)
-        .popover(isPresented: $showingPopover, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(ZweiTheme.brainColor(brain))
-                        .frame(width: 8, height: 8)
-                    Text(brain.displayName)
-                        .font(.callout.weight(.semibold))
-                    if let label = metadata?.origin.label {
-                        Text(label)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(ZweiTheme.canvas, in: Capsule())
-                            .overlay(Capsule().stroke(ZweiTheme.border, lineWidth: 1))
-                    }
-                }
-
-                Divider()
-
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
-                    GridRow {
-                        Text("Time")
-                            .foregroundStyle(.secondary)
-                        Text(timeText)
-                    }
-                    GridRow {
-                        Text("Tokens")
-                            .foregroundStyle(.secondary)
-                        Text(tokensText)
-                    }
-                }
-                .font(.caption)
-            }
-            .padding(12)
-            .frame(minWidth: 190, alignment: .leading)
-            .presentationCompactAdaptation(.popover)
-        }
-    }
-
-    private var accessibilityLabel: String {
-        if let label = metadata?.origin.label {
-            return "\(brain.displayName), \(label)"
-        }
-        return brain.displayName
-    }
-
-    private var timeText: String {
-        let clock = writtenAt.formatted(date: .omitted, time: .shortened)
-        guard let ms = metadata?.durationMs else { return clock }
-        let duration = ms < 1000 ? "\(ms) ms" : String(format: "%.1f s", Double(ms) / 1000)
-        return "\(clock) · \(duration)"
-    }
-
-    private var tokensText: String {
-        guard let metadata, (metadata.inputTokens != nil || metadata.outputTokens != nil) else { return "—" }
-        let input = (metadata.inputTokens ?? 0).formatted()
-        let output = (metadata.outputTokens ?? 0).formatted()
-        if let cached = metadata.cachedTokens, cached > 0 {
-            return "\(input) in · \(output) out (\(cached.formatted()) cached)"
-        }
-        return "\(input) in · \(output) out"
     }
 }
 

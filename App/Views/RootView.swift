@@ -17,7 +17,13 @@ struct RootView: View {
             Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: Place.chat) {
                 NavigationStack {
                     if model.isReady {
-                        ChatView(openSettings: { place = .settings })
+                        ChatView(
+                            openSettings: { place = .settings },
+                            openLibrary: { entryID in
+                                model.libraryFocusEntryID = entryID
+                                place = .library
+                            }
+                        )
                     } else {
                         ProgressView()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)

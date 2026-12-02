@@ -17,18 +17,24 @@ public struct ChatTimeline: Hashable, Sendable {
     /// The folded entries, in Source order.
     public let entries: [SourceEntry]
     public let days: [Day]
+    /// The newest reply in this timeline, if any (its action row is always shown).
+    public let newestReplyID: EntryID?
     private let latestReply: [EntryID: SourceEntry]
     private let itemsByToolCall: [EntryID: [SourceEntry]]
+    private let reactionsByTarget: [EntryID: [SourceEntry]]
 
     /// - Parameter window: Source entries in Source order (oldest first).
     public init(_ window: [SourceEntry], calendar: Calendar = .current) {
         var latest: [EntryID: SourceEntry] = [:]
         var toolCallIDs: Set<EntryID> = []
+        var groupedReactions: [EntryID: [SourceEntry]] = [:]
         for entry in window {
             if entry.kind == .reply, let target = entry.target {
                 latest[target] = entry
             } else if entry.kind == .toolCall {
                 toolCallIDs.insert(entry.id)
+            } else if entry.kind == .reaction, let target = entry.target {
+                groupedReactions[target, default: []].append(entry)
             }
         }
         var groupedItems: [EntryID: [SourceEntry]] = [:]
@@ -44,6 +50,9 @@ public struct ChatTimeline: Hashable, Sendable {
             if entry.kind == .item, let target = entry.target, toolCallIDs.contains(target) {
                 return false
             }
+            if entry.kind == .reaction, entry.target != nil {
+                return false
+            }
             return true
         }
         var days: [Day] = []
@@ -57,8 +66,10 @@ public struct ChatTimeline: Hashable, Sendable {
         }
         entries = folded
         self.days = days
+        newestReplyID = folded.last(where: { $0.kind == .reply })?.id
         latestReply = latest
         itemsByToolCall = groupedItems
+        reactionsByTarget = groupedReactions
     }
 
     /// The reply that currently answers `message` in this window, if any.
@@ -66,4 +77,24 @@ public struct ChatTimeline: Hashable, Sendable {
 
     /// The Item entries attached to `toolCall` in this window, in Source order.
     public func items(for toolCall: EntryID) -> [SourceEntry] { itemsByToolCall[toolCall] ?? [] }
+
+    /// The Reaction entries attached to `entry` in this window, in Source order.
+    public func reactions(for entry: EntryID) -> [SourceEntry] { reactionsByTarget[entry] ?? [] }
+
+    /// Distinct reaction emojis attached to `entry`, in order of first appearance.
+    public func reactionEmojis(for entry: EntryID) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for reaction in reactions(for: entry) {
+            let emoji = reaction.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !emoji.isEmpty, seen.insert(emoji).inserted else { continue }
+            result.append(emoji)
+        }
+        return result
+    }
+
+    /// Whether `entry` is a Post with no Reaction acknowledging it yet.
+    public func isUnacknowledgedPost(_ entry: SourceEntry) -> Bool {
+        entry.kind == .post && reactions(for: entry.id).isEmpty
+    }
 }

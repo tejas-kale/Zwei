@@ -96,4 +96,62 @@ import ZweiDomain
         let timeline = ChatTimeline([orphan], calendar: calendar)
         #expect(timeline.entries == [orphan])
     }
+
+    @Test func reactionsFoldOntoTheirTargetAndAreNotShownStandalone() {
+        let question = message("Hello", at(7, 9))
+        let answer = reply(to: question, "Hi there!", at(7, 10))
+        let thumbsUp = SourceEntry(
+            kind: .reaction,
+            writtenAt: at(7, 11),
+            device: device,
+            target: answer.id,
+            text: "👍"
+        )
+        let heart = SourceEntry(
+            kind: .reaction,
+            writtenAt: at(7, 12),
+            device: DeviceID("mac"),
+            target: answer.id,
+            text: "❤️"
+        )
+        let duplicateThumbsUp = SourceEntry(
+            kind: .reaction,
+            writtenAt: at(7, 13),
+            device: DeviceID("mac"),
+            target: answer.id,
+            text: "👍"
+        )
+
+        let timeline = ChatTimeline([question, answer, thumbsUp, heart, duplicateThumbsUp], calendar: calendar)
+
+        #expect(timeline.entries.map(\.id) == [question.id, answer.id])
+        #expect(timeline.reactions(for: answer.id).map(\.id) == [thumbsUp.id, heart.id, duplicateThumbsUp.id])
+        #expect(timeline.reactionEmojis(for: answer.id) == ["👍", "❤️"])
+        #expect(timeline.reactions(for: question.id).isEmpty)
+        #expect(timeline.newestReplyID == answer.id)
+    }
+
+    @Test func unacknowledgedPostBecomesAcknowledgedOnceReactedTo() {
+        let post = SourceEntry(
+            kind: .post,
+            writtenAt: at(7, 8),
+            device: device,
+            text: "Morning brief: 3 emails",
+            workflowName: "Morning brief"
+        )
+        let before = ChatTimeline([post], calendar: calendar)
+        #expect(before.isUnacknowledgedPost(post))
+
+        let ack = SourceEntry(
+            kind: .reaction,
+            writtenAt: at(7, 9),
+            device: device,
+            target: post.id,
+            text: "👍"
+        )
+        let after = ChatTimeline([post, ack], calendar: calendar)
+        #expect(!after.isUnacknowledgedPost(post))
+        #expect(after.entries.map(\.id) == [post.id])
+        #expect(after.reactionEmojis(for: post.id) == ["👍"])
+    }
 }

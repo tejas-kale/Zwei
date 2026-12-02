@@ -16,10 +16,22 @@ final class AppModel {
     /// Entries loaded per page.
     static let pageSize = 100
 
+    /// A pending jump-to-entry request from the palette (nonce lets repeated jumps to the same entry scroll again).
+    struct JumpRequest: Equatable {
+        let entryID: EntryID
+        let nonce = UUID()
+    }
+
     /// The loaded window of Source, in Source order (oldest first).
     private(set) var window: [SourceEntry] = []
     /// Whether Source has entries before ``window``.
     private(set) var hasOlder = false
+    /// Whether Source has entries after ``window`` (true when jumped to an older date or search result).
+    private(set) var hasNewer = false
+    /// Pending scroll target after jumping from the palette.
+    private(set) var jumpRequest: JumpRequest?
+    /// Entry selected via "Show in Library", for the Library screen to focus once it lands.
+    var libraryFocusEntryID: EntryID?
     /// The reply of the Turn running on this device, if any.
     private(set) var inFlight: InFlightReply?
     /// The last intent that failed, for an alert.
@@ -147,10 +159,16 @@ final class AppModel {
         }
     }
 
-    /// Puts a new entry in its place in the window. One that sorts before the window is left for paging to load.
+    /// Puts a new entry in its place in the window. Entries outside the current window are left for paging, except
+    /// Reactions targeting an entry currently in the window so they fold immediately.
     private func insert(_ entry: SourceEntry) {
         guard !window.contains(where: { $0.id == entry.id }) else { return }
-        if let first = window.first, hasOlder, SourceEntry.ordered(entry, before: first) { return }
+        let targetsVisible = entry.kind == .reaction
+            && entry.target.map { target in window.contains(where: { $0.id == target }) } == true
+        if !targetsVisible {
+            if let first = window.first, hasOlder, SourceEntry.ordered(entry, before: first) { return }
+            if let last = window.last, hasNewer, SourceEntry.ordered(last, before: entry) { return }
+        }
         let index = window.lastIndex { SourceEntry.ordered($0, before: entry) }.map { $0 + 1 } ?? 0
         window.insert(entry, at: index)
     }
@@ -160,12 +178,87 @@ final class AppModel {
         guard hasOlder, let source, let first = window.first else { return }
         do {
             let page = try source.page(before: first.id, limit: Self.pageSize)
-            window.insert(contentsOf: page, at: 0)
+            let reactions = try source.reactions(targeting: page.map(\.id))
+            let existingIDs = Set(window.map(\.id))
+            let additions = (page + reactions).filter { !existingIDs.contains($0.id) }
+            window.append(contentsOf: additions)
+            window.sort(by: SourceEntry.ordered(_:before:))
             let more = try page.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
             hasOlder = page.count == Self.pageSize && more
         } catch {
             lastError = "Could not load older messages: \(error)"
         }
+    }
+
+    /// Loads the page of Source after the window when viewing a historical jump window.
+    func loadNewer() {
+        guard hasNewer, let source, let last = window.last else { return }
+        do {
+            let page = try source.page(after: last.id, limit: Self.pageSize)
+            let reactions = try source.reactions(targeting: page.map(\.id))
+            let existingIDs = Set(window.map(\.id))
+            let additions = (page + reactions).filter { !existingIDs.contains($0.id) }
+            window.append(contentsOf: additions)
+            window.sort(by: SourceEntry.ordered(_:before:))
+            let more = try page.last.map { try !source.page(after: $0.id, limit: 1).isEmpty } ?? false
+            hasNewer = page.count == Self.pageSize && more
+        } catch {
+            lastError = "Could not load newer messages: \(error)"
+        }
+    }
+
+    /// Jumps the Chat to `target`, loading a window around it.
+    func jump(to target: EntryID) {
+        guard let source else { return }
+        do {
+            let loaded = try source.window(around: target, before: 50, after: 50)
+            guard !loaded.entries.isEmpty else { return }
+            window = loaded.entries
+            hasOlder = loaded.hasOlder
+            hasNewer = loaded.hasNewer
+            jumpRequest = JumpRequest(entryID: target)
+        } catch {
+            lastError = "Could not jump to message: \(error)"
+        }
+    }
+
+    /// Returns the Chat to the newest page of Source.
+    func jumpToLatest() {
+        guard let source else { return }
+        do {
+            let latest = try source.newest(Self.pageSize)
+            window = latest
+            hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
+            hasNewer = false
+            jumpRequest = nil
+        } catch {
+            lastError = "Could not return to latest messages: \(error)"
+        }
+    }
+
+    /// Appends an emoji Reaction pointing at `target`. Syncs through SourceSync and folds onto `target`.
+    func react(_ emoji: String, to target: EntryID) {
+        guard let source else { return }
+        let trimmed = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            _ = try source.append(.reaction(trimmed, targeting: target))
+        } catch {
+            lastError = "Could not save reaction: \(error)"
+        }
+    }
+
+    /// Runs the palette query against Source.
+    func searchPalette(_ raw: String) -> (query: PaletteQuery, results: [PaletteResult]) {
+        let query = PaletteQuery.parse(raw)
+        guard let source, !query.isEmpty else { return (query, []) }
+        let results = (try? source.searchPalette(query)) ?? []
+        return (query, results)
+    }
+
+    /// Distinct Workflow names in Source, for palette `from:"..."` suggestions.
+    func knownWorkflowNames() -> [String] {
+        (try? source?.knownWorkflowNames()) ?? []
     }
 
     /// The Chat as shown: the window folded and grouped by day.
@@ -185,6 +278,7 @@ final class AppModel {
     // MARK: Intents
 
     func send(_ text: String, force: Brain? = nil) {
+        if hasNewer { jumpToLatest() }
         Task { await perform { try await $0.send(text, force: force) } }
     }
 

@@ -30,6 +30,10 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let toolCall = EntryKind(rawValue: "toolCall")
     /// One Item brought into Source by a tool call. Its target is that tool call's entry.
     public static let item = EntryKind(rawValue: "item")
+    /// An emoji Reaction attached to a message, reply or Post. Its target is that entry; its text is the emoji.
+    public static let reaction = EntryKind(rawValue: "reaction")
+    /// A Post Zwei started itself (the result of a Workflow Run, a failure notice, or a notice about itself).
+    public static let post = EntryKind(rawValue: "post")
 }
 
 /// Why a reply has no (complete) answer.
@@ -124,12 +128,14 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
     public var toolCall: ToolCallPayload?
     /// Items only: details, preview, service reference, attachments and version pointer.
     public var item: ItemPayload?
+    /// Posts only: the Workflow that produced this Post, if any.
+    public var workflowName: String?
 
     public init(
         id: EntryID = EntryID(), kind: EntryKind, writtenAt: Date, device: DeviceID, target: EntryID? = nil,
         text: String, status: ReplyStatus? = nil, author: ModelID? = nil, toolResults: [ToolResultRecord] = [],
         citations: [EmailCitation] = [], turn: TurnMetadata? = nil, toolCall: ToolCallPayload? = nil,
-        item: ItemPayload? = nil
+        item: ItemPayload? = nil, workflowName: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -144,6 +150,7 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
         self.turn = turn
         self.toolCall = toolCall
         self.item = item
+        self.workflowName = workflowName
     }
 
     /// The order of Source: by time written, then device, then id (which only ties for one device's clock glitch).
@@ -164,11 +171,12 @@ public struct NewEntry: Hashable, Sendable {
     public var turn: TurnMetadata?
     public var toolCall: ToolCallPayload?
     public var item: ItemPayload?
+    public var workflowName: String?
 
     public init(
         kind: EntryKind, target: EntryID? = nil, text: String, status: ReplyStatus? = nil, author: ModelID? = nil,
         toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = [], turn: TurnMetadata? = nil,
-        toolCall: ToolCallPayload? = nil, item: ItemPayload? = nil
+        toolCall: ToolCallPayload? = nil, item: ItemPayload? = nil, workflowName: String? = nil
     ) {
         self.kind = kind
         self.target = target
@@ -180,7 +188,12 @@ public struct NewEntry: Hashable, Sendable {
         self.turn = turn
         self.toolCall = toolCall
         self.item = item
+        self.workflowName = workflowName
     }
 
     public static func message(_ text: String) -> NewEntry { NewEntry(kind: .message, text: text) }
+
+    public static func reaction(_ emoji: String, targeting target: EntryID) -> NewEntry {
+        NewEntry(kind: .reaction, target: target, text: emoji)
+    }
 }

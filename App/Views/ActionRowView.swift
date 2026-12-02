@@ -1,0 +1,241 @@
+import SwiftUI
+import ZweiDomain
+
+#if os(macOS)
+    import AppKit
+#elseif canImport(UIKit)
+    import UIKit
+#endif
+
+/// Compact row of folded emoji Reactions attached to a message, reply or Post.
+struct ReactionPillsView: View {
+    let emojis: [String]
+    let alignment: HorizontalAlignment
+
+    var body: some View {
+        if !emojis.isEmpty {
+            HStack(spacing: 4) {
+                if alignment == .trailing { Spacer(minLength: 0) }
+                ForEach(emojis, id: \.self) { emoji in
+                    Text(emoji)
+                        .font(.caption)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(ZweiTheme.surface, in: Capsule())
+                        .overlay(Capsule().stroke(ZweiTheme.border, lineWidth: 1))
+                }
+                if alignment == .leading { Spacer(minLength: 0) }
+            }
+        }
+    }
+}
+
+/// The action row under each message, reply and Post (§8 Chat 3): React, Copy, Show in Library, a slot for Forget…,
+/// and on Zwei's replies the Brain dot.
+struct ActionRowView: View {
+    let entry: SourceEntry
+    let alignment: HorizontalAlignment
+    let onReact: (String) -> Void
+    let onShowInLibrary: () -> Void
+    /// Slot for Forget… (wired to the Forget preview sheet once it lands). When `nil`, the slot stays reserved.
+    var onForget: (() -> Void)? = nil
+    @Binding var isPopoverOpen: Bool
+
+    @State private var showingReactionPicker = false
+    @State private var showingBrainPopover = false
+    @State private var didCopy = false
+
+    private static let quickReactions = ["👍", "❤️", "🎉", "👀", "😂", "🙏", "🔥", "✅"]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if alignment == .trailing { Spacer(minLength: 0) }
+
+            // 1. React
+            Button {
+                showingReactionPicker.toggle()
+            } label: {
+                actionIcon("face.smiling")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("React")
+            .help("React")
+            .popover(isPresented: $showingReactionPicker, arrowEdge: .bottom) {
+                HStack(spacing: 6) {
+                    ForEach(Self.quickReactions, id: \.self) { emoji in
+                        Button {
+                            onReact(emoji)
+                            showingReactionPicker = false
+                        } label: {
+                            Text(emoji)
+                                .font(.title3)
+                                .padding(4)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("React with \(emoji)")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .presentationCompactAdaptation(.popover)
+            }
+
+            // 2. Copy
+            Button {
+                copyToPasteboard(entry.text)
+                didCopy = true
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    didCopy = false
+                }
+            } label: {
+                actionIcon(didCopy ? "checkmark" : "doc.on.doc")
+                    .foregroundStyle(didCopy ? ZweiTheme.green : .secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Copy")
+            .help("Copy")
+
+            // 3. Show in Library
+            Button(action: onShowInLibrary) {
+                actionIcon("books.vertical")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show in Library")
+            .help("Show in Library")
+
+            // 4. Forget… slot
+            Button {
+                onForget?()
+            } label: {
+                actionIcon("trash")
+            }
+            .buttonStyle(.plain)
+            .disabled(onForget == nil)
+            .opacity(onForget == nil ? 0.45 : 1)
+            .accessibilityLabel("Forget…")
+            .help(onForget == nil ? "Forget… (available once Library lands)" : "Forget…")
+
+            // 5. Brain dot (on Zwei's replies only)
+            if entry.kind == .reply, let brain = entry.author?.brain {
+                BrainDotButton(
+                    brain: brain,
+                    writtenAt: entry.writtenAt,
+                    metadata: entry.turn,
+                    isPresented: $showingBrainPopover
+                )
+            }
+
+            if alignment == .leading { Spacer(minLength: 0) }
+        }
+        .onChange(of: showingReactionPicker) { syncPopoverState() }
+        .onChange(of: showingBrainPopover) { syncPopoverState() }
+    }
+
+    private func syncPopoverState() {
+        isPopoverOpen = showingReactionPicker || showingBrainPopover
+    }
+
+    private func actionIcon(_ systemName: String) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: 24, height: 24)
+            .contentShape(Rectangle())
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        #if os(macOS)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        #elseif canImport(UIKit)
+            UIPasteboard.general.string = text
+        #endif
+    }
+}
+
+/// Coloured Brain dot under each reply; tapping or clicking opens a pop-up with the Brain, origin, time and tokens.
+struct BrainDotButton: View {
+    let brain: Brain
+    let writtenAt: Date
+    let metadata: TurnMetadata?
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            Circle()
+                .fill(ZweiTheme.brainColor(brain))
+                .frame(width: 8, height: 8)
+                .frame(width: 24, height: 24)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .help(accessibilityLabel)
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(ZweiTheme.brainColor(brain))
+                        .frame(width: 8, height: 8)
+                    Text(brain.displayName)
+                        .font(.callout.weight(.semibold))
+                    if let label = metadata?.origin.label {
+                        Text(label)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(ZweiTheme.canvas, in: Capsule())
+                            .overlay(Capsule().stroke(ZweiTheme.border, lineWidth: 1))
+                    }
+                }
+
+                Divider()
+
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                    GridRow {
+                        Text("Time")
+                            .foregroundStyle(.secondary)
+                        Text(timeText)
+                    }
+                    GridRow {
+                        Text("Tokens")
+                            .foregroundStyle(.secondary)
+                        Text(tokensText)
+                    }
+                }
+                .font(.caption)
+            }
+            .padding(12)
+            .frame(minWidth: 190, alignment: .leading)
+            .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private var accessibilityLabel: String {
+        if let label = metadata?.origin.label {
+            return "\(brain.displayName), \(label)"
+        }
+        return brain.displayName
+    }
+
+    private var timeText: String {
+        let clock = writtenAt.formatted(date: .omitted, time: .shortened)
+        guard let ms = metadata?.durationMs else { return clock }
+        let duration = ms < 1000 ? "\(ms) ms" : String(format: "%.1f s", Double(ms) / 1000)
+        return "\(clock) · \(duration)"
+    }
+
+    private var tokensText: String {
+        guard let metadata, (metadata.inputTokens != nil || metadata.outputTokens != nil) else { return "—" }
+        let input = (metadata.inputTokens ?? 0).formatted()
+        let output = (metadata.outputTokens ?? 0).formatted()
+        if let cached = metadata.cachedTokens, cached > 0 {
+            return "\(input) in · \(output) out (\(cached.formatted()) cached)"
+        }
+        return "\(input) in · \(output) out"
+    }
+}
