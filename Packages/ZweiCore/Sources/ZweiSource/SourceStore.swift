@@ -88,7 +88,7 @@ public final class SourceStore: Sendable {
             let entry = SourceEntry(
                 kind: draft.kind, writtenAt: Self.date(millis), device: device, target: draft.target,
                 text: draft.text, status: draft.status, author: draft.author, toolResults: draft.toolResults,
-                citations: draft.citations)
+                citations: draft.citations, turn: draft.turn)
             try Self.write(entry, millis: millis, to: db)
             state.newestMillis = millis
             return (entry, Array(state.subscribers.values))
@@ -105,7 +105,7 @@ public final class SourceStore: Sendable {
         let stored = SourceEntry(
             id: entry.id, kind: entry.kind, writtenAt: Self.date(millis), device: entry.device, target: entry.target,
             text: entry.text, status: entry.status, author: entry.author, toolResults: entry.toolResults,
-            citations: entry.citations)
+            citations: entry.citations, turn: entry.turn)
         let subscribers = try state.withLock { state -> [AsyncStream<SourceEntry>.Continuation]? in
             let db = try state.open()
             let exists = try db.query("SELECT 1 FROM source_entries WHERE id = ?", [.text(entry.id.description)]) {

@@ -117,6 +117,8 @@ import ZweiSource
             Issue.record("Expected a provider error, got \(String(describing: reply.status))")
             return
         }
-        #expect(reply.author == Brain.hydrogen.model)
+        // Decision-1 fails on port 9 (falls back to Hydrogen), then Hydrogen fails and steps up to Neon.
+        #expect(reply.author == Brain.neon.model)
+        #expect(reply.turn?.origin == .steppedUp(from: .hydrogen))
     }
 }

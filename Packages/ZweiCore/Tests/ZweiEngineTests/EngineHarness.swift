@@ -33,19 +33,23 @@ final class EngineHarness: Sendable {
     static func make(
         providers: [ScriptedProvider],
         source: SourceStore? = nil,
+        router: (any BrainRouter)? = nil,
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
+        retryDelay: Duration = .zero,
         tools: [ChatTool] = [],
         connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus()
     ) async throws -> EngineHarness {
         try await make(
-            providers: .scripted(providers), source: source, callTimeout: callTimeout, tools: tools,
-            connections: connections)
+            providers: .scripted(providers), source: source, router: router, callTimeout: callTimeout,
+            retryDelay: retryDelay, tools: tools, connections: connections)
     }
 
     static func make(
         providers: TurnRunner.Configuration.Providers,
         source: SourceStore? = nil,
+        router: (any BrainRouter)? = nil,
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
+        retryDelay: Duration = .zero,
         tools: [ChatTool] = [],
         connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus()
     ) async throws -> EngineHarness {
@@ -53,7 +57,9 @@ final class EngineHarness: Sendable {
             TurnRunner.Configuration(
                 source: try source ?? SourceStore.open(at: nil, device: device),
                 providers: providers,
+                router: router,
                 callTimeout: callTimeout,
+                retryDelay: retryDelay,
                 tools: tools,
                 connections: connections))
         return EngineHarness(engine: engine, stream: await engine.events())

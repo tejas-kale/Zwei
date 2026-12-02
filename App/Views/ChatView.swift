@@ -8,6 +8,7 @@ struct ChatView: View {
     @Environment(AppModel.self) private var model
     let openSettings: () -> Void
     @State private var draft = ""
+    @State private var forcedBrain: Brain?
     @FocusState private var isComposerFocused: Bool
 
     private static let bottom = "chat-bottom"
@@ -110,6 +111,8 @@ struct ChatView: View {
                     return .handled
                 }
 
+            forceChip
+
             if model.isReplying {
                 Button {
                     model.stop()
@@ -152,13 +155,64 @@ struct ChatView: View {
         .padding(.bottom, 16)
     }
 
+    private var forceChip: some View {
+        Menu {
+            Button {
+                forcedBrain = nil
+            } label: {
+                if forcedBrain == nil {
+                    Label("Auto", systemImage: "checkmark")
+                } else {
+                    Text("Auto")
+                }
+            }
+            Divider()
+            ForEach(Brain.allCases, id: \.self) { brain in
+                Button {
+                    forcedBrain = brain
+                } label: {
+                    if forcedBrain == brain {
+                        Label(brain.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(brain.displayName)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let forcedBrain {
+                    Circle()
+                        .fill(ZweiTheme.brainColor(forcedBrain))
+                        .frame(width: 7, height: 7)
+                }
+                Text("\(forcedBrain?.displayName ?? "Auto") ▾")
+                    .font(.caption.weight(.medium))
+            }
+            .foregroundStyle(forcedBrain == nil ? .secondary : .primary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(
+                ZweiTheme.canvas,
+                in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(ZweiTheme.borderStrong, lineWidth: 1))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(model.isReplying)
+        .accessibilityLabel(forcedBrain.map { "Force \($0.displayName)" } ?? "Brain routing: Auto")
+    }
+
     private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSend: Bool { !trimmedDraft.isEmpty && model.canSend }
 
     private func send() {
         let text = trimmedDraft
         guard canSend, !model.isReplying else { return }
-        model.send(text)
+        let forced = forcedBrain
+        forcedBrain = nil
+        model.send(text, force: forced)
         draft = ""
         #if os(iOS)
             isComposerFocused = false
@@ -211,9 +265,7 @@ struct EntryRow: View {
                 }
                 HStack(spacing: 10) {
                     if let brain = entry.author?.brain {
-                        Text(brain.displayName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        BrainDot(brain: brain, writtenAt: entry.writtenAt, metadata: entry.turn)
                     }
                     status
                 }
@@ -250,6 +302,91 @@ struct EntryRow: View {
         #else
             .body
         #endif
+    }
+}
+
+/// Coloured Brain dot under each reply; tapping or clicking opens a pop-up with the Brain, origin, time and tokens.
+private struct BrainDot: View {
+    let brain: Brain
+    let writtenAt: Date
+    let metadata: TurnMetadata?
+    @State private var showingPopover = false
+
+    var body: some View {
+        Button {
+            showingPopover.toggle()
+        } label: {
+            Circle()
+                .fill(ZweiTheme.brainColor(brain))
+                .frame(width: 8, height: 8)
+                .padding(6)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .popover(isPresented: $showingPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(ZweiTheme.brainColor(brain))
+                        .frame(width: 8, height: 8)
+                    Text(brain.displayName)
+                        .font(.callout.weight(.semibold))
+                    if let label = metadata?.origin.label {
+                        Text(label)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(ZweiTheme.canvas, in: Capsule())
+                            .overlay(Capsule().stroke(ZweiTheme.border, lineWidth: 1))
+                    }
+                }
+
+                Divider()
+
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                    GridRow {
+                        Text("Time")
+                            .foregroundStyle(.secondary)
+                        Text(timeText)
+                    }
+                    GridRow {
+                        Text("Tokens")
+                            .foregroundStyle(.secondary)
+                        Text(tokensText)
+                    }
+                }
+                .font(.caption)
+            }
+            .padding(12)
+            .frame(minWidth: 190, alignment: .leading)
+            .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private var accessibilityLabel: String {
+        if let label = metadata?.origin.label {
+            return "\(brain.displayName), \(label)"
+        }
+        return brain.displayName
+    }
+
+    private var timeText: String {
+        let clock = writtenAt.formatted(date: .omitted, time: .shortened)
+        guard let ms = metadata?.durationMs else { return clock }
+        let duration = ms < 1000 ? "\(ms) ms" : String(format: "%.1f s", Double(ms) / 1000)
+        return "\(clock) · \(duration)"
+    }
+
+    private var tokensText: String {
+        guard let metadata, (metadata.inputTokens != nil || metadata.outputTokens != nil) else { return "—" }
+        let input = (metadata.inputTokens ?? 0).formatted()
+        let output = (metadata.outputTokens ?? 0).formatted()
+        if let cached = metadata.cachedTokens, cached > 0 {
+            return "\(input) in · \(output) out (\(cached.formatted()) cached)"
+        }
+        return "\(input) in · \(output) out"
     }
 }
 

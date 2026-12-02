@@ -114,11 +114,13 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
     public var toolResults: [ToolResultRecord]
     /// Replies only: emails the reply cites.
     public var citations: [EmailCitation]
+    /// Replies only: how the Brain was chosen, elapsed time and token counts, for the Brain dot pop-up.
+    public var turn: TurnMetadata?
 
     public init(
         id: EntryID = EntryID(), kind: EntryKind, writtenAt: Date, device: DeviceID, target: EntryID? = nil,
         text: String, status: ReplyStatus? = nil, author: ModelID? = nil, toolResults: [ToolResultRecord] = [],
-        citations: [EmailCitation] = []
+        citations: [EmailCitation] = [], turn: TurnMetadata? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -130,6 +132,7 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
         self.author = author
         self.toolResults = toolResults
         self.citations = citations
+        self.turn = turn
     }
 
     /// The order of Source: by time written, then device, then id (which only ties for one device's clock glitch).
@@ -147,10 +150,11 @@ public struct NewEntry: Hashable, Sendable {
     public var author: ModelID?
     public var toolResults: [ToolResultRecord]
     public var citations: [EmailCitation]
+    public var turn: TurnMetadata?
 
     public init(
         kind: EntryKind, target: EntryID? = nil, text: String, status: ReplyStatus? = nil, author: ModelID? = nil,
-        toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = []
+        toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = [], turn: TurnMetadata? = nil
     ) {
         self.kind = kind
         self.target = target
@@ -159,6 +163,7 @@ public struct NewEntry: Hashable, Sendable {
         self.author = author
         self.toolResults = toolResults
         self.citations = citations
+        self.turn = turn
     }
 
     public static func message(_ text: String) -> NewEntry { NewEntry(kind: .message, text: text) }
