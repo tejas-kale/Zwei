@@ -60,6 +60,9 @@ public actor WorkflowRunner {
         public var renewalInterval: Duration
         /// A Run this long after its due time says in its Post that it was late.
         public var lateAfter: TimeInterval
+        /// Runs start only this long after their due time. The Mac runs on time (0); the iPhone only catches up on
+        /// overdue Runs, leaving the Mac its first go (§5.12).
+        public var overdueAfter: TimeInterval
         public var calendar: Calendar
         public var clock: @Sendable () -> Date
 
@@ -71,7 +74,7 @@ public actor WorkflowRunner {
             retryPolicy: WorkflowRetryPolicy = WorkflowRetryPolicy(),
             claimDuration: TimeInterval = WorkflowClaim.defaultDuration,
             renewalInterval: Duration = WorkflowClaim.defaultRenewalInterval, lateAfter: TimeInterval = 15 * 60,
-            calendar: Calendar = .current, clock: @escaping @Sendable () -> Date = Date.init
+            overdueAfter: TimeInterval = 0, calendar: Calendar = .current, clock: @escaping @Sendable () -> Date = Date.init
         ) {
             self.source = source
             self.notes = notes
@@ -87,6 +90,7 @@ public actor WorkflowRunner {
             self.claimDuration = claimDuration
             self.renewalInterval = renewalInterval
             self.lateAfter = lateAfter
+            self.overdueAfter = overdueAfter
             self.calendar = calendar
             self.clock = clock
         }
@@ -118,6 +122,14 @@ public actor WorkflowRunner {
             .workflows
     }
 
+    /// The earliest due time of any Workflow in force strictly after `date`: when the iPhone's background task may
+    /// next find work (§5.12).
+    public nonisolated func nextDueTime(after date: Date) -> Date? {
+        workflows().filter { !$0.isPaused }
+            .compactMap { $0.schedule.nextDue(after: date, calendar: configuration.calendar) }
+            .min()
+    }
+
     /// The Post id for a Workflow's due time: the same on every device, so a Run is never posted twice (§5.10).
     public static func postID(workflowID: String, due: Date) -> ZweiDomain.EntryID {
         let key = "zwei.workflow.post|\(workflowID)|\(Int64((due.timeIntervalSince1970 * 1000).rounded()))"
@@ -141,7 +153,9 @@ public actor WorkflowRunner {
         var outcomes: [WorkflowRunOutcome] = []
         for workflow in workflows() {
             let now = configuration.clock()
-            guard let due = workflow.dueTime(at: now, calendar: configuration.calendar) else { continue }
+            guard let due = workflow.dueTime(at: now, calendar: configuration.calendar),
+                now.timeIntervalSince(due) >= configuration.overdueAfter
+            else { continue }
             if let outcome = await runIfClaimed(workflow, due: due) { outcomes.append(outcome) }
         }
         return outcomes
@@ -182,7 +196,7 @@ public actor WorkflowRunner {
                 }
             }
         }
-        let result = await execute(workflow, due: due, postID: postID)
+        let result = await execute(workflow, claim: claim, postID: postID)
         renewer.cancel()
         let held = active.withLock { $0 }
         let now = configuration.clock()
@@ -237,16 +251,24 @@ public actor WorkflowRunner {
         case failed(String)
     }
 
-    private func execute(_ workflow: Workflow, due: Date, postID: SourceEntryID) async -> RunResult {
+    private func execute(_ workflow: Workflow, claim: WorkflowClaim, postID: SourceEntryID) async -> RunResult {
         let source = configuration.source
         let now = configuration.clock()
+        let due = claim.dueAt
+        // One late Run covers every Schedule time since the last settled one (or since the Workflow began).
+        let coveredSince = [claim.previousDueAt, workflow.activeSince].compactMap { $0 }.max()
+        let covered =
+            coveredSince.map {
+                workflow.schedule.dueTimes(after: $0, through: due, calendar: configuration.calendar).count
+            } ?? 1
         let runID = postID.description
         let earlier = ChatTimeline(
             (try? source.entries(ofKinds: [.post, .reaction, .postAcknowledge, .proposal, .proposalConfirm])) ?? []
         ).unacknowledgedPosts(ofWorkflow: workflow.id)
         let wasLate = now.timeIntervalSince(due) >= configuration.lateAfter
         let prompt = Self.prompt(
-            workflow: workflow, core: try? configuration.notes.core(), earlier: earlier, due: due, wasLate: wasLate)
+            workflow: workflow, core: try? configuration.notes.core(), earlier: earlier, due: due, wasLate: wasLate,
+            covered: covered)
 
         // Tools: the Reader's, the Workflow's connectors' reads, and their Writes (staged, never run).
         let allowed = Set(workflow.connectors.map { $0.lowercased() })
@@ -319,7 +341,7 @@ public actor WorkflowRunner {
             let kitTools = chatTools.map {
                 $0.kitTool(
                     calls: toolCalls, source: source, activity: activityRecorder, writes: writes,
-                    callSource: callSource, callReference: .run(runID))
+                    callSource: callSource, callReference: .run(runID), runAttempt: claim.attempts)
             }
             let usage = Mutex((input: 0, output: 0, cached: 0, peakInput: 0))
             let extensions = [
@@ -406,7 +428,8 @@ public actor WorkflowRunner {
                     turn: metadata,
                     post: PostPayload(
                         workflowID: workflow.id, workflowName: workflow.name, runID: runID, dueAt: due,
-                        supersedes: earlier.isEmpty ? nil : earlier.map(\.id), wasLate: wasLate ? true : nil),
+                        supersedes: earlier.isEmpty ? nil : earlier.map(\.id), wasLate: wasLate ? true : nil,
+                        attempt: claim.attempts, coveredDueTimes: covered > 1 ? covered : nil),
                     id: postID)
                 let proposal =
                     staged.isEmpty
@@ -431,7 +454,9 @@ public actor WorkflowRunner {
         Post, for the user to confirm. Fold anything still relevant from your earlier unacknowledged Posts into this one.
         """
 
-    static func prompt(workflow: Workflow, core: TopicNote?, earlier: [SourceEntry], due: Date, wasLate: Bool) -> String {
+    static func prompt(
+        workflow: Workflow, core: TopicNote?, earlier: [SourceEntry], due: Date, wasLate: Bool, covered: Int = 1
+    ) -> String {
         let time = ISO8601DateFormatter()
         var sections: [String] = []
         if let core, !core.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -447,6 +472,9 @@ public actor WorkflowRunner {
         var when = "This Run is for \(time.string(from: due))."
         if wasLate {
             when += " It is running late (the Mac was asleep or off): say so briefly in the Post."
+        }
+        if covered > 1 {
+            when += " It covers \(covered) scheduled times missed since the last Run: cover all of them in this one Post."
         }
         sections.append(when)
         return sections.joined(separator: "\n\n")

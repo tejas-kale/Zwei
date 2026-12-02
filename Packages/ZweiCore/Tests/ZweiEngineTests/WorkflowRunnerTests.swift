@@ -41,7 +41,7 @@ import ZweiSource
         workflow: Workflow? = nil, notes: [TopicNote] = [], tools: [ChatTool] = [], writes: WriteToolRegistry? = nil,
         contextCap: Int = WorkflowRunner.defaultContextCap, retryPolicy: WorkflowRetryPolicy = WorkflowRetryPolicy(),
         source existing: SourceStore? = nil, cloud: InMemoryMemoryCloudDatabase = InMemoryMemoryCloudDatabase(),
-        device: DeviceID? = nil
+        device: DeviceID? = nil, overdueAfter: TimeInterval = 0
     ) throws -> Setup {
         let clock = Clock(at(1, 9))
         let source = try existing ?? SourceStore.open(at: nil, device: device ?? mac, clock: clock.read)
@@ -52,7 +52,7 @@ import ZweiSource
             WorkflowRunner.Configuration(
                 source: source, notes: InMemoryNoteStore(notes: notes), cloud: cloud, providers: .scripted([gemini]),
                 router: router, tools: tools, writeRegistry: writes, contextCap: contextCap,
-                retryPolicy: retryPolicy, calendar: calendar, clock: clock.read))
+                retryPolicy: retryPolicy, overdueAfter: overdueAfter, calendar: calendar, clock: clock.read))
         return Setup(source: source, cloud: cloud, gemini: gemini, router: router, clock: clock, runner: runner)
     }
 
@@ -149,6 +149,118 @@ import ZweiSource
         #expect(post.post?.dueAt == at(4, 8))
         #expect(post.post?.wasLate == true)
         #expect(setup.gemini.requests.first?.transcript.first?.text.contains("late") == true)
+    }
+
+    @Test func oneLateRunCoversEveryTimeMissedSinceTheLastRun() async throws {
+        let setup = try setUp(workflow: brief(connectors: []))
+        setup.gemini.script(.text("Wednesday's brief."), .text("Catch-up for three mornings."), .text("Saturday."))
+        setup.clock.set(at(2, 8))
+        _ = await setup.runner.runDue()
+        #expect(try posts(setup.source).first?.post?.coveredDueTimes == nil)
+
+        // Asleep from Thursday to Saturday 10:00: one Run, for Saturday 08:00, covering Thursday and Friday too.
+        setup.clock.set(at(5, 10))
+        #expect(await setup.runner.runDue().count == 1)
+        let late = try #require(try posts(setup.source).first { $0.post?.dueAt == at(5, 8) })
+        #expect(late.post?.wasLate == true)
+        #expect(late.post?.coveredDueTimes == 3)
+        let prompt = try #require(setup.gemini.requests.last?.transcript.first?.text)
+        #expect(prompt.contains("3 scheduled times"), "\(prompt)")
+
+        // Nothing more that day; Sunday runs on time again.
+        setup.clock.set(at(5, 10, 5))
+        #expect(await setup.runner.runDue().isEmpty)
+        setup.clock.set(at(6, 8))
+        _ = await setup.runner.runDue()
+        let sunday = try #require(try posts(setup.source).first { $0.post?.dueAt == at(6, 8) })
+        #expect(sunday.post?.wasLate == nil)
+        #expect(sunday.post?.coveredDueTimes == nil)
+        #expect(try posts(setup.source).count == 3)
+    }
+
+    @Test func aRunThatDiesLeavesNoPostAndIsRedoneFromScratch() async throws {
+        let cloud = InMemoryMemoryCloudDatabase()
+        // The Mac claimed 08:00 and was killed mid-Run: its claim is never renewed or settled.
+        _ = try await WorkflowClaimManager(cloud: cloud).tryClaim(
+            workflowID: "brief", due: at(2, 8), by: mac, now: at(2, 8))
+        let mail = FakeGmailClient(messages: [
+            GmailMessage(
+                id: "m1", threadID: "t1", sender: "Anna <anna@example.com>", subject: "Budget", date: "2026-12-02",
+                snippet: "Can we confirm?", body: "Can we confirm the budget?")
+        ])
+        let iphone = try setUp(
+            workflow: brief(), tools: GmailTools.tools(client: mail), cloud: cloud, device: DeviceID("iphone"))
+        // The dead Run's tool call had reached Source (and synced) before it died.
+        try iphone.source.append(
+            NewEntry(
+                kind: .toolCall, target: WorkflowRunner.postID(workflowID: "brief", due: at(2, 8)),
+                text: "gmail_search", toolCall: ToolCallPayload(toolName: "gmail_search", runAttempt: 1)))
+
+        iphone.clock.set(at(2, 8, 3))
+        #expect(await iphone.runner.runDue().isEmpty)
+        #expect(try posts(iphone.source).isEmpty)
+        #expect(!ChatTimeline(try iphone.source.newest(200)).entries.contains { $0.kind == .toolCall })
+
+        // Once the claim expires the Run starts again from the prompt, as a second attempt.
+        iphone.gemini.script(.toolCall("gmail_search", ["query": "from:Anna"]), .text("Anna asks about the budget."))
+        iphone.clock.set(at(2, 8, 6))
+        let outcome = await iphone.runner.runDue()
+        let post = try #require(try posts(iphone.source).first)
+        #expect(outcome == [.posted(post.id)])
+        #expect(post.post?.attempt == 2)
+        #expect(iphone.gemini.requests.first?.transcript.count == 1)
+        // Only the finished attempt's tool call shows beside the Post.
+        let shown = ChatTimeline(try iphone.source.newest(200)).entries
+        #expect(shown.filter { $0.kind == .toolCall }.map { $0.toolCall?.runAttempt } == [2])
+        #expect(try posts(iphone.source).count == 1)
+    }
+
+    @Test func aScheduledPostsRecordIDDerivesFromWorkflowAndDueTime() async throws {
+        let setup = try setUp(workflow: brief(connectors: []))
+        setup.gemini.script(.text("Brief."))
+        setup.clock.set(at(2, 8, 4))
+        _ = await setup.runner.runDue()
+        let post = try #require(try posts(setup.source).first)
+        let record = try SourceSyncSchema.record(for: post)
+        // Any device computes the same record name for (Workflow, due time), and a different one for anything else.
+        #expect(record.id.name == WorkflowRunner.postID(workflowID: "brief", due: at(2, 8)).description)
+        #expect(record.id.name != WorkflowRunner.postID(workflowID: "brief", due: at(3, 8)).description)
+        #expect(record.id.name != WorkflowRunner.postID(workflowID: "review", due: at(2, 8)).description)
+    }
+
+    @Test func twoDevicesDueAtTheSameMomentPostOnce() async throws {
+        let cloud = InMemoryMemoryCloudDatabase()
+        let mac = try setUp(workflow: brief(connectors: []), cloud: cloud)
+        let iphone = try setUp(workflow: brief(connectors: []), cloud: cloud, device: DeviceID("iphone"))
+        mac.gemini.script(.text("From the Mac."))
+        iphone.gemini.script(.text("From the iPhone."))
+        mac.clock.set(at(2, 8))
+        iphone.clock.set(at(2, 8))
+        async let fromMac = mac.runner.runDue()
+        async let fromPhone = iphone.runner.runDue()
+        let outcomes = await fromMac + fromPhone
+        #expect(outcomes.count == 1)
+        #expect(try posts(mac.source).count + posts(iphone.source).count == 1)
+    }
+
+    @Test func aDeviceThatOnlyCatchesUpLeavesFreshRunsToTheMac() async throws {
+        let setup = try setUp(workflow: brief(connectors: []), overdueAfter: 5 * 60)
+        setup.gemini.script(.text("Caught up."))
+        setup.clock.set(at(2, 8, 2))
+        #expect(await setup.runner.runDue().isEmpty)
+        setup.clock.set(at(2, 8, 5))
+        #expect(await setup.runner.runDue().count == 1)
+    }
+
+    @Test func theNextDueTimeIsTheEarliestAcrossWorkflows() async throws {
+        let setup = try setUp(workflow: brief(connectors: []))
+        try confirm(
+            Workflow(
+                id: "review", name: "Evening review", prompt: "Review the day.",
+                schedule: WorkflowSchedule(hour: 18, minute: 30), connectors: []),
+            in: setup.source)
+        #expect(setup.runner.nextDueTime(after: at(2, 9)) == at(2, 18, 30))
+        #expect(setup.runner.nextDueTime(after: at(2, 19)) == at(3, 8))
     }
 
     @Test func aQuietRunEndsWithNoPost() async throws {

@@ -19,8 +19,11 @@ struct ZweiApp: App {
     #endif
 
     init() {
-        MemoryBackgroundTask.register {
+        BackgroundProcessingTask.memoryWriter.register {
             await AppModel.runBackgroundMemoryWriter()
+        }
+        BackgroundProcessingTask.workflows.register {
+            await AppModel.runBackgroundWorkflows()
         }
     }
 
@@ -36,7 +39,10 @@ struct ZweiApp: App {
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {
-                        MemoryBackgroundTask.schedule()
+                        BackgroundProcessingTask.memoryWriter.schedule()
+                        model.bookWorkflowBackgroundTask()
+                    } else if newPhase == .active {
+                        model.catchUpWorkflows()
                     }
                 }
         }

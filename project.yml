@@ -27,6 +27,7 @@ targets:
       properties:
         BGTaskSchedulerPermittedIdentifiers:
           - com.tejaskale.zwei.memory-writer
+          - com.tejaskale.zwei.workflows
         UIBackgroundModes:
           - processing
     dependencies:

@@ -92,6 +92,16 @@ its seam rather than reaching across.
   `SourceStore.entries(ofKinds:)` reads entries by kind. The Mac app (`AppModel.startWorkflowRunner`) calls
   `runDue()` every minute, keeps a `MenuBarExtra`, and registers `SMAppService.mainApp` (`MainAppLoginItem`) while
   any Workflow exists; Settings → Workflows shows its status.
+- **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
+  (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
+  `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;
+  `RunLeftovers.removed(from:)` (used by `ChatTimeline` and `WorkingConversation.history`) hides tool calls of
+  attempts that never posted, so a Run that dies leaves nothing and is redone from scratch once its claim expires.
+  `WorkflowRunner.Configuration.overdueAfter` (iPhone: 5 minutes) leaves fresh Runs to the Mac;
+  `nextDueTime(after:)` books the iPhone's `BGProcessingTask` (`BackgroundProcessingTask.workflows`, needs the
+  network, shares `AppModel.BackgroundSetup` with the Writer's task); the iPhone also runs overdue Runs when the app
+  opens or comes to the front. `WakeMacGuide` (ZweiDomain) makes the `pmset repeat` command for Settings → Workflows →
+  "Wake Mac for Workflows" (Mac only) and flags when the command you marked as run no longer matches.
 
 ## Core tests (about 10 s cold, under 2 s warm)
 

@@ -19,12 +19,14 @@ public struct WorkflowClaim: Hashable, Sendable {
     /// No device may retry before this.
     public var nextRetryAt: Date?
     public var finished: Bool
+    /// The due time settled before this one, if any: a late Run covers every Schedule time after it (§5.11).
+    public var previousDueAt: Date?
     public var changeTag: String?
     public var systemFields: Data?
 
     public init(
         workflowID: String, dueAt: Date, holder: DeviceID, expiresAt: Date, attempts: Int, nextRetryAt: Date? = nil,
-        finished: Bool = false, changeTag: String? = nil, systemFields: Data? = nil
+        finished: Bool = false, previousDueAt: Date? = nil, changeTag: String? = nil, systemFields: Data? = nil
     ) {
         self.workflowID = workflowID
         self.dueAt = dueAt
@@ -33,6 +35,7 @@ public struct WorkflowClaim: Hashable, Sendable {
         self.attempts = attempts
         self.nextRetryAt = nextRetryAt
         self.finished = finished
+        self.previousDueAt = previousDueAt
         self.changeTag = changeTag
         self.systemFields = systemFields
     }
@@ -101,7 +104,7 @@ public struct WorkflowClaimManager: Sendable {
         } else {
             desired = WorkflowClaim(
                 workflowID: workflowID, dueAt: due, holder: device, expiresAt: now, attempts: 1,
-                changeTag: existing?.changeTag, systemFields: existing?.systemFields)
+                previousDueAt: existing?.dueAt, changeTag: existing?.changeTag, systemFields: existing?.systemFields)
         }
         desired.holder = device
         desired.expiresAt = now.addingTimeInterval(duration)
@@ -164,6 +167,7 @@ public struct WorkflowClaimManager: Sendable {
             "finished": .int(claim.finished ? 1 : 0),
         ]
         if let nextRetryAt = claim.nextRetryAt { plain["nextRetryAt"] = .date(nextRetryAt) }
+        if let previousDueAt = claim.previousDueAt { plain["previousDueAt"] = .date(previousDueAt) }
         return MemoryCloudRecord(
             recordType: recordType, id: recordID(for: claim.workflowID), changeTag: claim.changeTag,
             systemFields: claim.systemFields, plain: plain)
@@ -178,7 +182,8 @@ public struct WorkflowClaimManager: Sendable {
         return WorkflowClaim(
             workflowID: workflowID, dueAt: dueAt, holder: DeviceID(holder), expiresAt: expiresAt,
             attempts: record.plain["attempts"]?.int ?? 0, nextRetryAt: record.plain["nextRetryAt"]?.date,
-            finished: (record.plain["finished"]?.int ?? 0) != 0, changeTag: record.changeTag,
+            finished: (record.plain["finished"]?.int ?? 0) != 0, previousDueAt: record.plain["previousDueAt"]?.date,
+            changeTag: record.changeTag,
             systemFields: record.systemFields)
     }
 }

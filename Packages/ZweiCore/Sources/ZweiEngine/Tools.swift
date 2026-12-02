@@ -10,7 +10,7 @@ extension ChatTool {
     /// full text stored once per version), and returns details, preview and Item IDs to the Brain.
     func kitTool(
         calls: ToolCalls, source: SourceStore, activity: ActivityRecorder? = nil, writes: TurnWriteCoordinator? = nil,
-        callSource: CallSource = .chat, callReference: CallReference? = nil
+        callSource: CallSource = .chat, callReference: CallReference? = nil, runAttempt: Int? = nil
     ) -> Tool {
         let properties = JSONObject(
             uniqueKeysWithValues: parameters.map { ($0.key, JSONValue.object(JSONSchema.string($0.value).json)) })
@@ -61,7 +61,7 @@ extension ChatTool {
                         kind: .toolCall,
                         target: toolContext.turn,
                         text: callSummary,
-                        toolCall: ToolCallPayload(toolName: toolName, arguments: arguments)
+                        toolCall: ToolCallPayload(toolName: toolName, arguments: arguments, runAttempt: runAttempt)
                     ))
                 var stored: [ItemSummaryFormatter.StoredItem] = []
                 stored.reserveCapacity(output.items.count)
