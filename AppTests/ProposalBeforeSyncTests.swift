@@ -22,7 +22,7 @@ import ZweiSource
         try phone.insert(proposal)
         let runner = try await TurnRunner.open(TurnRunner.Configuration(
             source: mac, providers: .scripted([]), writeRegistry: registry, proposalCloud: cloud))
-        let model = AppModel(geminiKeyStore: InMemoryGeminiKeyStore(initial: "test"))
+        let model = AppModel(geminiKeyStore: InMemoryGeminiKeyStore(initial: "test"), alertDelivery: .silent)
         await model.start(source: { phone }, configuration: { source, _ in
             TurnRunner.Configuration(source: source, providers: .scripted([]),
                                      writeRegistry: registry, proposalCloud: cloud)
@@ -46,6 +46,7 @@ import ZweiSource
         let shown = model.proposalState(proposal.id, in: initialTimeline)
         #expect(shown == .completedElsewhere(by: DeviceID("mac")))
         #expect(model.openProposals(in: initialTimeline).isEmpty)
+        #expect(model.needsYouCount == 0)
         #expect(try phone.entries(targeting: proposal.id).isEmpty)
         #expect(gmail.labelChanges.count == 1)
 

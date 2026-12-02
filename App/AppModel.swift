@@ -95,6 +95,7 @@ final class AppModel {
     private var makeConfiguration: ((SourceStore, String) -> TurnRunner.Configuration)?
     private var listener: Task<Void, Never>?
     private let geminiKeyStore: any GeminiKeyStore
+    private let alertDelivery: PostAlertDelivery
     private let webAuthSession = WebAuthSession()
     /// Google OAuth client (Gmail + Calendar; tokens kept only in the Keychain, synced through iCloud Keychain).
     private let gmailOAuth: GmailOAuthClient
@@ -107,7 +108,7 @@ final class AppModel {
     private(set) var needsGoogleReconsent = false
     private(set) var isConnectingGmail = false
 
-    init(geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore()) {
+    init(geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live) {
         let defaults = UserDefaults.standard
         self.gmailClientIDText = defaults.string(forKey: Self.gmailClientIDKey) ?? ""
         self.xClientIDText = defaults.string(forKey: Self.xClientIDKey) ?? ""
@@ -118,6 +119,7 @@ final class AppModel {
         self.corePlacement = Self.savedCorePlacement
         self.cacheIdleMinutes = Self.savedCacheIdleMinutes
         self.geminiKeyStore = geminiKeyStore
+        self.alertDelivery = alertDelivery
 
         let oauth = GmailOAuthClient(
             configuration: GmailOAuthConfiguration(clientID: Self.gmailClientID),
@@ -163,7 +165,7 @@ final class AppModel {
                         #endif
                         if shouldAlert, let all = try? source.entries(after: nil),
                            ChatTimeline(all).isUnacknowledgedPost(entry) {
-                            await PostAlerts.show(entry)
+                            await self.alertDelivery.show(entry)
                         }
                     }
                     if WorkflowTools.catalogKinds.contains(entry.kind) {
@@ -210,8 +212,7 @@ final class AppModel {
                     self?.jump(to: id)
                 }
             }
-            UNUserNotificationCenter.current().delegate = alertDelegate
-            await PostAlerts.register()
+            await alertDelivery.start(alertDelegate)
             #if os(macOS) && ZWEI_CLOUDKIT
                 macPresenceLoop = Task {
                     while !Task.isCancelled {
@@ -232,8 +233,13 @@ final class AppModel {
 
     private func refreshAlerts() async {
         guard let source, let entries = try? source.entries(after: nil) else { return }
-        needsYouCount = AlertPolicy.needsYouCount(entries: entries)
-        await PostAlerts.updateBadgeAndClearAcknowledged(entries: entries)
+        needsYouCount = projectedNeedsYouCount(entries)
+        await alertDelivery.update(entries, needsYouCount)
+    }
+
+    private func projectedNeedsYouCount(_ entries: [SourceEntry]) -> Int {
+        let timeline = ChatTimeline(entries)
+        return timeline.needsYouPosts.count + openProposals(in: timeline).count
     }
 
     /// Opens the runner on the saved Gemini key, if there is one and it is not open yet.
@@ -686,6 +692,10 @@ final class AppModel {
                 proposalsClaimedElsewhere[proposalID] = .completedElsewhere(by: device)
             default:
                 break
+            }
+            if let source, let entries = try? source.entries(after: nil) {
+                needsYouCount = projectedNeedsYouCount(entries)
+                await alertDelivery.update(entries, needsYouCount)
             }
         }
     }

@@ -14,6 +14,24 @@ import ZweiDomain
     import ZweiSource
 #endif
 
+/// Injectable notification boundary: the app model can run without contacting system notification services.
+@MainActor struct PostAlertDelivery {
+    var start: (PostAlertDelegate) async -> Void
+    var show: (SourceEntry) async -> Void
+    var update: ([SourceEntry], Int) async -> Void
+
+    static var live: Self {
+        Self(start: { delegate in
+            UNUserNotificationCenter.current().delegate = delegate
+            await PostAlerts.register()
+        }, show: { await PostAlerts.show($0) }, update: { entries, count in
+            await PostAlerts.updateBadgeAndClearAcknowledged(entries: entries, count: count)
+        })
+    }
+
+    static var silent: Self { Self(start: { _ in }, show: { _ in }, update: { _, _ in }) }
+}
+
 /// The platform boundary for Post alerts. Content stays encrypted except for the agreed fallback title.
 enum PostAlerts {
     static let openMainWindow = Notification.Name("Zwei.openMainWindowForPost")
@@ -61,13 +79,13 @@ enum PostAlerts {
         } catch { logger.error("Local Post alert failed: \(error.localizedDescription, privacy: .public)") }
     }
 
-    @MainActor static func updateBadgeAndClearAcknowledged(entries: [SourceEntry]) async {
+    @MainActor static func updateBadgeAndClearAcknowledged(entries: [SourceEntry], count: Int? = nil) async {
         let timeline = ChatTimeline(entries)
         let knownPosts = timeline.entries.filter { $0.kind == .post }
         let pending = Set(knownPosts.filter { timeline.isUnacknowledgedPost($0) }.map { $0.id.description })
         let known = Set(knownPosts.map { $0.id.description })
         let center = UNUserNotificationCenter.current()
-        try? await center.setBadgeCount(AlertPolicy.needsYouCount(entries: entries))
+        try? await center.setBadgeCount(count ?? AlertPolicy.needsYouCount(entries: entries))
         let delivered = await center.deliveredNotifications()
         let toRemove = delivered.compactMap { notification -> String? in
             let request = notification.request
