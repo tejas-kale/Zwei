@@ -6,12 +6,15 @@ import UserNotifications
 /// Fetches the encrypted Post when possible. The notification already contains a safe fallback title.
 final class NotificationService: UNNotificationServiceExtension, @unchecked Sendable {
     private let logger = Logger(subsystem: "com.tejaskale.zwei", category: "NotificationService")
+    private let lock = NSLock()
     private var completion: ((UNNotificationContent) -> Void)?
     private var fallback: UNNotificationContent?
 
     override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
-        completion = contentHandler
-        fallback = request.content
+        lock.withLock {
+            completion = contentHandler
+            fallback = request.content
+        }
         #if ZWEI_CLOUDKIT
             guard let notification = CKQueryNotification(fromRemoteNotificationDictionary: request.content.userInfo),
                   let recordID = notification.recordID else {
@@ -39,12 +42,15 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     }
 
     override func serviceExtensionTimeWillExpire() {
-        if let fallback { finish(fallback) }
+        if let fallback = lock.withLock({ fallback }) { finish(fallback) }
     }
 
     private func finish(_ content: UNNotificationContent) {
-        guard let completion else { return }
-        self.completion = nil
-        completion(content)
+        let handler = lock.withLock {
+            let handler = completion
+            completion = nil
+            return handler
+        }
+        handler?(content)
     }
 }

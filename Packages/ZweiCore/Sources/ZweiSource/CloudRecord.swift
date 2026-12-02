@@ -46,6 +46,7 @@ public enum PlainField: String, Sendable, Hashable, CaseIterable, Codable {
     case phonePushEnabled
     case workflowName
     case alertTitle
+    case suppressMacAlert
 }
 
 /// The fields CloudKit stores end-to-end encrypted (`CKRecord.encryptedValues`), whether or not Advanced Data
@@ -97,7 +98,9 @@ public enum SourceSyncSchema {
 
     /// Encodes a ``SourceEntry`` as a ``CloudRecord``. The permitted Workflow name and alert flag are plain; Post
     /// text and all other content remain end-to-end encrypted.
-    public static func record(for entry: SourceEntry, phonePushEnabled: Bool = false) throws -> CloudRecord {
+    public static func record(
+        for entry: SourceEntry, phonePushEnabled: Bool = false, suppressMacAlert: Bool = false
+    ) throws -> CloudRecord {
         var record = CloudRecord(id: recordID(for: entry.id))
         record[plain: .kind] = .string(entry.kind.rawValue)
         record[plain: .writtenAt] = .date(entry.writtenAt)
@@ -107,6 +110,7 @@ public enum SourceSyncSchema {
         }
         if entry.kind == .post {
             record[plain: .phonePushEnabled] = .int(phonePushEnabled ? 1 : 0)
+            record[plain: .suppressMacAlert] = .int(suppressMacAlert ? 1 : 0)
             record[plain: .alertTitle] = .string(AlertPolicy.title(
                 workflowName: entry.post?.workflowName, isFailure: entry.post?.isFailure ?? false, hasProposal: entry.post?.hasProposal ?? false))
             if let name = entry.post?.workflowName { record[plain: .workflowName] = .string(name) }
@@ -121,7 +125,9 @@ public enum SourceSyncSchema {
     public static func entry(from record: CloudRecord) throws -> SourceEntry? {
         guard record.id.zoneName == zoneName, record.id.type == entryRecordType else { return nil }
         if let payload = record[encrypted: .payload]?.data {
-            return try JSONDecoder().decode(SourceEntry.self, from: payload)
+            var entry = try JSONDecoder().decode(SourceEntry.self, from: payload)
+            if record[plain: .suppressMacAlert]?.int == 1 { entry.post?.suppressMacAlert = true }
+            return entry
         }
         guard let uuid = UUID(uuidString: record.id.name),
             let kindRaw = record[plain: .kind]?.string,

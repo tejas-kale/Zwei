@@ -64,11 +64,32 @@ import ZweiSource
         #expect(try SourceSyncSchema.entry(from: record) == post)
     }
 
+    @Test func aPhonePostWrittenInFrontDoesNotAlertTheMac() throws {
+        let post = SourceEntry(kind: .post, writtenAt: Date(), device: iPhone, text: "Visible now", post: PostPayload())
+        let record = try SourceSyncSchema.record(for: post, suppressMacAlert: true)
+        #expect(record[plain: .suppressMacAlert] == .int(1))
+        let synced = try #require(try SourceSyncSchema.entry(from: record))
+        #expect(synced.post?.suppressMacAlert == true)
+    }
+
     @Test func aRunProposalUsesTheProposalFallbackText() throws {
         let post = SourceEntry(kind: .post, writtenAt: Date(), device: mac, text: "Private",
                                post: PostPayload(workflowName: "Brief", hasProposal: true))
         let record = try SourceSyncSchema.record(for: post, phonePushEnabled: true)
         #expect(record[plain: .alertTitle] == .string("Brief: Proposal waiting"))
+    }
+
+    @Test func aPhoneInFrontRecordsThatTheMacShouldStayQuiet() async throws {
+        let server = FakeSyncServer()
+        let source = try openStore(device: iPhone)
+        let sync = SourceSync(source: source, engineFactory: server.engineFactory(), suppressMacAlert: { _ in true })
+        try await sync.start()
+        let post = try source.append(NewEntry(kind: .post, text: "Visible now", post: PostPayload()))
+        try await sync.syncNow()
+        let records = await server.records(inZone: SourceSyncSchema.zoneName)
+        let record = try #require(records.first(where: { $0.id.name == post.id.description }))
+        #expect(record[plain: .suppressMacAlert] == .int(1))
+        await sync.stop()
     }
 
     @Test func aLocallyWrittenPostKeepsItsPhonePushDecisionInCloudKit() async throws {

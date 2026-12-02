@@ -13,12 +13,24 @@ public enum AlertPolicy {
         return now.timeIntervalSince(macLastUsed) > 120
     }
 
+    /// An iPhone-written Post alerts locally only when no Mac was used in the preceding two minutes.
+    public static func phoneLocalAlert(macLastUsed: Date?, now: Date) -> Bool {
+        guard let macLastUsed, macLastUsed <= now else { return true }
+        return now.timeIntervalSince(macLastUsed) > 120
+    }
+
     /// The fallback text contains only the Workflow name, never the Post's contents.
     public static func title(workflowName: String?, isFailure: Bool, hasProposal: Bool) -> String {
         guard let workflowName, !workflowName.isEmpty else { return "Zwei" }
         if isFailure { return "\(workflowName): Run failed" }
         if hasProposal { return "\(workflowName): Proposal waiting" }
         return "\(workflowName) posted"
+    }
+
+    /// The badge follows the same Needs you items as the Chat tray.
+    public static func needsYouCount(entries: [SourceEntry]) -> Int {
+        let timeline = ChatTimeline(entries)
+        return timeline.needsYouPosts.count + timeline.openProposals.count
     }
 
     /// A Turn never alerts, and a Post is already visible while Zwei is in front.

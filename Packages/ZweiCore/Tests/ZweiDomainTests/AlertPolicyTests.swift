@@ -18,6 +18,22 @@ import ZweiDomain
         #expect(AlertPolicy.title(workflowName: nil, isFailure: false, hasProposal: false) == "Zwei")
     }
 
+    @Test func badgeCountsUnacknowledgedPostsAndOpenProposals() {
+        let post = SourceEntry(kind: .post, writtenAt: Date(), device: DeviceID("mac"), text: "Brief")
+        let proposal = SourceEntry(kind: .proposal, writtenAt: Date(), device: DeviceID("mac"), text: "Send mail")
+        let acknowledgement = SourceEntry(kind: .reaction, writtenAt: Date(), device: DeviceID("phone"), target: post.id, text: "👍")
+        #expect(AlertPolicy.needsYouCount(entries: [post, proposal]) == 2)
+        #expect(AlertPolicy.needsYouCount(entries: [post, proposal, acknowledgement]) == 1)
+    }
+
+    @Test func phoneDefersToARecentlyUsedMac() {
+        let now = Date(timeIntervalSince1970: 1000)
+        #expect(!AlertPolicy.phoneLocalAlert(macLastUsed: now.addingTimeInterval(-120), now: now))
+        #expect(AlertPolicy.phoneLocalAlert(macLastUsed: now.addingTimeInterval(-121), now: now))
+        #expect(AlertPolicy.phoneLocalAlert(macLastUsed: nil, now: now))
+        #expect(AlertPolicy.phoneLocalAlert(macLastUsed: now.addingTimeInterval(1), now: now))
+    }
+
     @Test func aTurnAndTheForegroundNeverShowABanner() {
         #expect(!AlertPolicy.shouldShowBanner(isPost: false, isForeground: false))
         #expect(!AlertPolicy.shouldShowBanner(isPost: true, isForeground: true))
