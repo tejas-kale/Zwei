@@ -8,6 +8,8 @@ import ZweiDomain
 public enum GeminiProvider {
     /// AI Studio's Gemini API.
     public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com/v1beta")!
+    /// Context window registered for every Gemini Brain.
+    public static let contextWindow = 1_048_576
 
     static func provider(apiKey: String, baseURL: URL) -> CustomProvider {
         CustomProvider(
@@ -16,7 +18,7 @@ public enum GeminiProvider {
             models: Brain.allCases.map { brain in
                 CustomProvider.Model(
                     id: brain.modelID, name: "Gemini \(brain.displayName)", reasoning: true, input: ["text", "image"],
-                    contextWindow: 1_048_576, maxTokens: 65_536)
+                    contextWindow: contextWindow, maxTokens: 65_536)
             })
     }
 }

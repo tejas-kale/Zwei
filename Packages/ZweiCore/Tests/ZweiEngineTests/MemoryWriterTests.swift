@@ -477,6 +477,61 @@ import ZweiSource
         #expect(finalNote.body.contains("Boiler was replaced on 20 Nov."))
         #expect(finalNote.body.contains("Electricity with Vattenfall"))
     }
+
+    @Test func writerRecordsGeminiCallsInActivityUnderWriterSpendCategoryWithNoContent() async throws {
+        let clock = makeClock()
+        let source = try SourceStore.open(at: nil, device: mac, clock: clock.read)
+        let activity = try ActivityStore.open(at: nil, device: mac, clock: clock.read)
+        let cloud = InMemoryMemoryCloudDatabase()
+        let notes = MemoryNoteStore(cloud: cloud, source: source)
+
+        let entry = try source.append(.message("My secret passphrase is maple-syrup-42."))
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(
+            .toolCall("write_core", ["body": "- Prefers quiet mornings [\(entry.id)]."]),
+            .text("Updated Core.")
+        )
+
+        let writer = MemoryWriter(
+            MemoryWriter.Configuration(
+                source: source,
+                notes: notes,
+                cloud: cloud,
+                providers: .scripted([gemini]),
+                clock: clock.read,
+                activity: activity
+            )
+        )
+
+        let outcome = await writer.runNow(reason: .manual)
+        guard case .completed(_, _, _, let updateEntryID, _) = outcome else {
+            Issue.record("Expected completed Writer run, got \(outcome)")
+            return
+        }
+
+        // The cursor compaction reads has moved past the processed entry.
+        #expect(await writer.cursor() == entry.id)
+
+        // Default Core placement B puts Core in the "memory updated" entry.
+        let updateEntry = try #require(try source.entry(updateEntryID))
+        #expect(updateEntry.text.contains("Prefers quiet mornings"))
+
+        // Two Gemini Calls (the tool call, then the final answer), both Writer Spend on Hydrogen.
+        let calls = try activity.calls(limit: 20)
+        #expect(calls.count == 2)
+        #expect(calls.allSatisfy { $0.kind == .gemini(brain: .hydrogen) })
+        #expect(calls.allSatisfy { $0.source == .writer })
+        #expect(calls.allSatisfy { $0.outcome == .succeeded })
+
+        let summary = try activity.spendSummary(for: YearMonth.from(clock.read()), budgetUSD: nil)
+        #expect((summary.byCategory[.writer] ?? 0) > 0)
+        #expect((summary.byCategory[.chat] ?? 0) == 0)
+
+        // No content in Activity.
+        let json = String(decoding: try JSONEncoder().encode(calls), as: UTF8.self)
+        #expect(!json.contains("maple-syrup-42"))
+        #expect(!json.contains("Prefers quiet mornings"))
+    }
 }
 
 /// Test helper that runs an async hook right before `saveIfUnchanged` to simulate a concurrent edit on another device.

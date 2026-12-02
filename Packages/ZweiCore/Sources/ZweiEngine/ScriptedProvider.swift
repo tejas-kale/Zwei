@@ -3,6 +3,19 @@ import PiDurableKit
 import Synchronization
 import ZweiDomain
 
+/// Token usage reported by a scripted reply in tests (for testing cache hits, cold detection and estimated cost).
+public struct ScriptedUsage: Sendable, Hashable {
+    public var input: Int
+    public var output: Int
+    public var cached: Int
+
+    public init(input: Int, output: Int = 50, cached: Int = 0) {
+        self.input = input
+        self.output = output
+        self.cached = cached
+    }
+}
+
 /// One scripted answer from a ``ScriptedProvider``.
 public enum ScriptedReply: Sendable, Hashable {
     /// Streams this text and finishes.
@@ -32,7 +45,8 @@ public final class ScriptedProvider: Sendable {
     let faux: FauxProvider
 
     private struct State {
-        var queue: [ScriptedReply] = []
+        var queue: [(reply: ScriptedReply, usage: ScriptedUsage?)] = []
+        var deliveredUsages: [ScriptedUsage?] = []
         var requests: [ScriptedRequest] = []
     }
 
@@ -45,12 +59,31 @@ public final class ScriptedProvider: Sendable {
         self.id = id
         self.models = models
         faux = FauxProvider(
-            id: ProviderID(id), models: models.map { FauxProvider.Model(id: $0, reasoning: true) }, tokensPerSecond: tokensPerSecond)
+            id: ProviderID(id),
+            models: models.map { FauxProvider.Model(id: $0, reasoning: true, contextWindow: GeminiProvider.contextWindow) },
+            tokensPerSecond: tokensPerSecond)
     }
 
     /// Queues replies for the next model calls.
     public func script(_ replies: ScriptedReply...) {
-        state.withLock { $0.queue.append(contentsOf: replies) }
+        state.withLock {
+            $0.queue.append(contentsOf: replies.map { ($0, nil) })
+        }
+    }
+
+    /// Queues one reply with explicit token usage (input, output and cached tokens).
+    public func script(_ reply: ScriptedReply, usage: ScriptedUsage) {
+        state.withLock {
+            $0.queue.append((reply, usage))
+        }
+    }
+
+    /// Pops the scripted usage associated with the most recently delivered response, if any.
+    func takeDeliveredUsage() -> ScriptedUsage? {
+        state.withLock { state in
+            guard !state.deliveredUsages.isEmpty else { return nil }
+            return state.deliveredUsages.removeFirst()
+        }
     }
 
     /// Every call this provider received, in call order.
@@ -77,7 +110,13 @@ public final class ScriptedProvider: Sendable {
                 })
             let next = self.state.withLock { state -> ScriptedReply? in
                 state.requests.append(request)
-                return state.queue.isEmpty ? nil : state.queue.removeFirst()
+                guard !state.queue.isEmpty else {
+                    state.deliveredUsages.append(nil)
+                    return nil
+                }
+                let item = state.queue.removeFirst()
+                state.deliveredUsages.append(item.usage)
+                return item.reply
             }
             switch next {
             case .text(let text): return .text(text)

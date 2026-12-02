@@ -59,7 +59,12 @@ its seam rather than reaching across.
   explicit models and `builtinProviders: false` (`GeminiProvider`); thinking is medium. The kit conversation is
   scratch fed from Source before each Turn and rebuilt when it cannot be trusted (`WorkingConversation.swift`; ADR
   0002). Routing, Force and Step-up (#51) replace `Configuration.brain` with a per-Turn choice in `startTurn`.
-  `ScriptedProvider` fakes Gemini through the kit's provider hook for tests and previews.
+  `ScriptedProvider` fakes Gemini through the kit's provider hook for tests and previews; `script(_:usage:)` sets
+  a reply's tokens. Working context (#57, `WorkingContextPolicy.swift`): `Configuration.workingContext` holds Core
+  placement, the ~128K warm limit, the ~16K verbatim tail and the cache-idle threshold. A cold Turn (Brain changed,
+  idle, or almost no cached tokens last time) runs `prepareForCompaction` (the Writer) and compacts before sending;
+  `CompactionSummarizer` writes the summary in `beforeCompact` and drops only what `writerCursor` has passed. Kit
+  entries carry their Source entry's id in `data["zweiSourceID"]`; a Turn's message goes in as kind `zwei.user`.
 - **Writes (#61)**: Write clients and tools live in `ZweiConnectors/Writes/` (`WriteToolRegistry`, with
   `Fake*WriteClient`s for tests); the domain types (`WriteOperation`, `ProposalPayload`, `WriteResultPayload`) in
   `ZweiDomain/WriteProposal.swift`. In ZweiEngine, `WriteGovernance.swift` holds the `beforeTool` check
