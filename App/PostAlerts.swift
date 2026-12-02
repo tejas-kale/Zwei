@@ -80,10 +80,7 @@ enum PostAlerts {
     }
 
     @MainActor static func updateBadgeAndClearAcknowledged(entries: [SourceEntry], count: Int? = nil) async {
-        let timeline = ChatTimeline(entries)
-        let knownPosts = timeline.entries.filter { $0.kind == .post }
-        let pending = Set(knownPosts.filter { timeline.isUnacknowledgedPost($0) }.map { $0.id.description })
-        let known = Set(knownPosts.map { $0.id.description })
+        let cleared = Set(AlertPolicy.postsWhoseAlertsShouldClear(entries: entries).map(\.description))
         let center = UNUserNotificationCenter.current()
         try? await center.setBadgeCount(count ?? AlertPolicy.needsYouCount(entries: entries))
         let delivered = await center.deliveredNotifications()
@@ -94,7 +91,7 @@ enum PostAlerts {
                 if postID == nil, let query = CKQueryNotification(fromRemoteNotificationDictionary: request.content.userInfo),
                    query.subscriptionID == "post-alerts-v1" { postID = query.recordID?.recordName }
             #endif
-            guard let postID, known.contains(postID), !pending.contains(postID) else { return nil }
+            guard let postID, cleared.contains(postID) else { return nil }
             return request.identifier
         }
         center.removeDeliveredNotifications(withIdentifiers: toRemove)

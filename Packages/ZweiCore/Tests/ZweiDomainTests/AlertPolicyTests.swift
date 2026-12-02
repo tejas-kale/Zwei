@@ -3,6 +3,13 @@ import Testing
 import ZweiDomain
 
 @Suite struct AlertPolicyTests {
+    @Test func forgettingAPostClearsItsDeliveredAlertWithoutClearingUnknownPosts() {
+        let post = SourceEntry(kind: .post, writtenAt: Date(), device: DeviceID("phone"), text: "Private brief")
+        #expect(AlertPolicy.postsWhoseAlertsShouldClear(entries: [post]).isEmpty)
+        #expect(AlertPolicy.postsWhoseAlertsShouldClear(entries: [post.redacted(at: Date())]) == [post.id])
+        #expect(AlertPolicy.postsWhoseAlertsShouldClear(entries: []).isEmpty)
+    }
+
     @Test func theWritingDeviceOnlyEnablesPhonePushWhenNeeded() {
         let now = Date(timeIntervalSince1970: 1_000)
         #expect(!AlertPolicy.phonePushEnabled(writingDevice: .mac, macLastUsed: now.addingTimeInterval(-119), now: now))
