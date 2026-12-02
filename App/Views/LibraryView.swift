@@ -19,6 +19,7 @@ struct LibraryView: View {
     @State private var selectedLineIndex: Int?
     @State private var editingLineIndex: Int?
     @State private var highlightedSourceID: EntryID?
+    @State private var forgetting: ForgetRequest?
     #if !os(macOS)
         @State private var navigationPath: [String] = []
     #endif
@@ -37,6 +38,13 @@ struct LibraryView: View {
         }
         .onChange(of: model.libraryFocusEntryID) { _, _ in
             applyPendingFocusIfNeeded()
+        }
+        .sheet(item: $forgetting) { request in
+            ForgetPreviewView(request: request) {
+                selectedLineIndex = nil
+                editingLineIndex = nil
+                highlightedSourceID = nil
+            }
         }
     }
 
@@ -175,7 +183,9 @@ struct LibraryView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         NoteHeaderView(
                             document: document,
-                            onNavigateNote: { targetID in navigateMac(to: targetID) }
+                            onNavigateNote: { targetID in navigateMac(to: targetID) },
+                            onForgetNote: document.canForget
+                                ? { forgetting = ForgetRequest(target: .note(note.id)) } : nil
                         )
 
                         Divider()
@@ -245,7 +255,11 @@ struct LibraryView: View {
                     isFilteredToLine: selectedLine != nil,
                     highlightedSourceID: highlightedSourceID,
                     onClearLineFilter: { selectedLineIndex = nil },
-                    onShowInChat: { entryID in openChat(entryID) }
+                    onShowInChat: { entryID in openChat(entryID) },
+                    onForgetEntry: { entryID in forgetting = ForgetRequest(target: .entry(entryID)) },
+                    onForgetLine: selectedLine.map { line in
+                        { forgetting = ForgetRequest(target: .line(noteID: note.id, lineIndex: line.index)) }
+                    }
                 )
                 .background(ZweiTheme.sidebar)
             } else {

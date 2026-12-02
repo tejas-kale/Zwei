@@ -127,6 +127,10 @@ final class AppModel {
             sourceListener = Task { [weak self] in
                 for await entry in sourceChanges {
                     self?.insert(entry)
+                    if entry.kind == .forgotten {
+                        // Forget here or on another device: show the redacted entries' new (empty) state.
+                        self?.reloadForgotten(entry)
+                    }
                     if entry.kind == .memoryUpdated {
                         self?.writerStatus = WriterStatus.load(from: source)
                         self?.notesRevision += 1
@@ -695,6 +699,42 @@ final class AppModel {
         )
         notesRevision += 1
         return result
+    }
+
+    // MARK: Forget
+
+    /// What forgetting `target` would do, for the preview sheet. `nil` (with ``lastError`` set) if it can't be
+    /// worked out.
+    func forgetPreview(for target: ForgetTarget) -> ForgetPreview? {
+        guard let source, let memoryNotes else { return nil }
+        do {
+            return try Forget.preview(target, source: source, notes: memoryNotes)
+        } catch {
+            lastError = error.localizedDescription
+            return nil
+        }
+    }
+
+    /// Carries out a previewed Forget: redacts Source (syncing the marker), removes the lines from every note, and
+    /// refreshes the Chat and Library. Can't be undone.
+    func confirmForget(_ preview: ForgetPreview) async {
+        guard let source, let memoryNotes else { return }
+        do {
+            try await Forget.confirm(preview, source: source, notes: memoryNotes)
+            notesRevision += 1
+            try? await sync?.sendChanges()
+        } catch {
+            lastError = "Forget did not finish: \(error.localizedDescription)"
+        }
+    }
+
+    /// Replaces window entries a Forgotten marker redacted with their redacted versions.
+    private func reloadForgotten(_ marker: SourceEntry) {
+        guard let source, let ids = marker.forget.map({ Set($0.entryIDs) }) else { return }
+        for index in window.indices where ids.contains(window[index].id) {
+            if let redacted = try? source.entry(window[index].id) { window[index] = redacted }
+        }
+        notesRevision += 1
     }
 }
 

@@ -43,10 +43,17 @@ its seam rather than reaching across.
   FTS5 table `source_fts` (BM25; #55 builds the Reader's tools on it). `changes()` streams every entry added.
   `localValue(for:)`/`setLocalValue(_:for:)` keep per-device values that never sync (the engine's working-state
   pointer; #50's `CKSyncEngine` state belongs here too). Tables: `source_entries`, `source_fts`, `zwei_local`;
-  PiDurableKit's sit in the same file under `SourceStore.kitTablePrefix` (`kit_`). Redaction (Forget) will be the
-  one rewrite and gets its own method.
-- **ZweiMemory**: empty. Topic notes, Core, the Writer and Recent/Timeline/Links go here, reading Source through
-  `SourceStore`.
+  PiDurableKit's sit in the same file under `SourceStore.kitTablePrefix` (`kit_`). Redaction (Forget, #60) is the
+  one rewrite: appending or syncing in a `.forgotten` marker (`NewEntry.forgotten(_:items:)`, payload
+  `ForgetPayload`) redacts the listed entries in place (`SourceEntry.redacted(at:)`, `isForgotten`), records them in
+  `source_redactions` so a late copy arrives redacted, wipes every `item_contents` version of listed Items, and bumps
+  `reorderCount` so the kit conversation rebuilds; `redactedEntryIDs()` lists them. `secure_delete` and FTS5
+  `secure-delete` are on so nothing stays in the file. `SourceSync` deletes the redacted entries' CloudKit records;
+  the marker carries the redaction to other devices. `deleteKitConversations(keeping:)` clears old kit rows when the
+  engine rebuilds.
+- **ZweiMemory**: Topic notes, Core, the Writer's tools, the Reader's recall, Recent/Timeline/Links, the Library's
+  `NoteDocument` and hand edits, and `Forget` (`preview(_:source:notes:)` / `confirm(_:source:notes:)` for a
+  `ForgetTarget`: entry, line or note), reading Source through `SourceStore`.
 - **ZweiConnectors**: Gmail, GitHub and X clients, OAuth and Keychain stores, their `ChatTool`s (`GmailTools`,
   `XTools`, `GitHubTools`), and the Gemini key store (`GeminiKeyStore`, `KeychainGeminiKeyStore`). No PiDurableKit:
   tools are plain `ChatTool`s; the engine adapts them. Items (#53) and Calendar (#54) land here.
