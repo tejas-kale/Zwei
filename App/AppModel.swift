@@ -37,6 +37,8 @@ final class AppModel {
     private(set) var inFlight: InFlightReply?
     /// The last intent that failed, for an alert.
     var lastError: String?
+    /// Proposals another device claimed first, shown as confirmed here before its Source entries arrive.
+    private(set) var proposalsClaimedElsewhere: [EntryID: DeviceID] = [:]
     /// Whether Source is open (the Chat can show).
     private(set) var isReady = false
     /// Whether a Gemini key is saved. Without one the Chat cannot send.
@@ -55,6 +57,10 @@ final class AppModel {
     private(set) var xClientIDText: String
     private(set) var xPostsReadCap: Int
     private(set) var monthlyBudgetText: String
+    /// "Memory in prompt": where Core sits in each Turn's working context.
+    private(set) var corePlacement: CorePlacement
+    /// Minutes idle after which the next Turn counts as cold and compacts first.
+    private(set) var cacheIdleMinutes: Int
     /// Incremented whenever Activity or Budget changes so Spend views refresh.
     private(set) var activityRevision: Int = 0
     /// Incremented whenever Topic notes, Core or Writer status change so Library views refresh.
@@ -93,6 +99,8 @@ final class AppModel {
         self.xPostsReadCap = savedCap > 0 ? savedCap : XTools.defaultPostsReadCap
         let savedBudget = defaults.double(forKey: Self.monthlyBudgetUSDKey)
         self.monthlyBudgetText = savedBudget > 0 ? Self.formatBudgetInput(savedBudget) : ""
+        self.corePlacement = Self.savedCorePlacement
+        self.cacheIdleMinutes = Self.savedCacheIdleMinutes
         self.geminiKeyStore = geminiKeyStore
 
         let oauth = GmailOAuthClient(
@@ -185,18 +193,33 @@ final class AppModel {
             if configuration.monthlyBudgetUSD == nil {
                 configuration.monthlyBudgetUSD = { AppModel.monthlyBudgetUSD }
             }
-            let engine = try await TurnRunner.open(configuration)
-            self.engine = engine
-            missingSetup = engine.missingSetup
+            if configuration.proposalCloud == nil {
+                configuration.proposalCloud = memoryCloud
+            }
+            configuration.workingContext = AppModel.workingContextPolicy
+            var writer: MemoryWriter?
             if let memoryNotes, let memoryCloud {
-                let writer = MemoryWriter(
+                writer = MemoryWriter(
                     MemoryWriter.Configuration(
                         source: source,
                         notes: memoryNotes,
                         cloud: memoryCloud,
-                        providers: configuration.providers
+                        providers: configuration.providers,
+                        activity: activity,
+                        monthlyBudgetUSD: { AppModel.monthlyBudgetUSD },
+                        corePlacement: { AppModel.savedCorePlacement }
                     )
                 )
+            }
+            if let writer {
+                // Compaction drops only what the Writer has passed, and the Writer runs just before it (§2.4, §3.9).
+                configuration.writerCursor = { await writer.cursor() }
+                configuration.prepareForCompaction = { _ = await writer.runNow(reason: .beforeCompaction) }
+            }
+            let engine = try await TurnRunner.open(configuration)
+            self.engine = engine
+            missingSetup = engine.missingSetup
+            if let writer {
                 self.memoryWriter = writer
                 await writer.startMonitoring()
                 writerStatus = await writer.status
@@ -233,7 +256,10 @@ final class AppModel {
     /// Reactions targeting an entry currently in the window so they fold immediately.
     private func insert(_ entry: SourceEntry) {
         guard !window.contains(where: { $0.id == entry.id }) else { return }
-        let targetsVisible = entry.kind == .reaction
+        let targetsVisible = (entry.kind == .reaction
+            || entry.kind == .proposalConfirm
+            || entry.kind == .proposalCancel
+            || entry.kind == .writeUndo)
             && entry.target.map { target in window.contains(where: { $0.id == target }) } == true
         if !targetsVisible {
             if let first = window.first, hasOlder, SourceEntry.ordered(entry, before: first) { return }
@@ -408,6 +434,35 @@ final class AppModel {
         Task { await perform { try await $0.retry() } }
     }
 
+    func confirmProposal(_ proposalID: EntryID) {
+        Task {
+            if case .alreadyClaimed(let device) = await perform({ try await $0.confirmProposal(proposalID) }) {
+                proposalsClaimedElsewhere[proposalID] = device
+            }
+        }
+    }
+
+    /// A Proposal's state in the Chat: from Source, or confirmed elsewhere when another device won the claim.
+    func proposalState(_ proposalID: EntryID, in timeline: ChatTimeline) -> ProposalState {
+        let state = timeline.proposalState(for: proposalID)
+        if state.isOpen, let device = proposalsClaimedElsewhere[proposalID] {
+            return .confirmed(by: device, at: Date())
+        }
+        return state
+    }
+
+    func cancelProposal(_ proposalID: EntryID) {
+        Task { await perform { try await $0.cancelProposal(proposalID) } }
+    }
+
+    func retryProposal(_ proposalID: EntryID) {
+        Task { _ = await perform { try await $0.retryProposal(proposalID) } }
+    }
+
+    func undoWrite(writeID: UUID, in resultEntryID: EntryID) {
+        Task { await perform { try await $0.undoWrite(writeID: writeID, in: resultEntryID) } }
+    }
+
     // MARK: Gemini key
 
     /// Saves the Gemini key to the Keychain (an empty one removes it) and opens the runner if it can now.
@@ -429,6 +484,21 @@ final class AppModel {
         } catch {
             lastError = "Could not save the Gemini key: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: Working context
+
+    /// Saves "Memory in prompt". Takes effect from the next Turn and the next Writer run.
+    func updateCorePlacement(_ placement: CorePlacement) {
+        corePlacement = placement
+        UserDefaults.standard.set(placement.rawValue, forKey: Self.corePlacementKey)
+    }
+
+    /// Saves the cache-idle threshold in minutes (at least 1). Takes effect from the next Turn.
+    func updateCacheIdleMinutes(_ minutes: Int) {
+        let clamped = max(1, minutes)
+        cacheIdleMinutes = clamped
+        UserDefaults.standard.set(clamped, forKey: Self.cacheIdleMinutesKey)
     }
 
     // MARK: Connections
@@ -751,18 +821,28 @@ extension AppModel {
         return store
     }
 
-    /// The runner on Gemini, with the connector tools.
+    /// The runner on Gemini, with the connector read and Write tools.
     func liveConfiguration(source: SourceStore, geminiKey: String) -> TurnRunner.Configuration {
-        TurnRunner.Configuration(
+        let xClient = LiveXClient(oauthProvider: { AppModel.xOAuth })
+        let githubClient = LiveGitHubClient()
+        let writeRegistry = WriteToolRegistry(
+            gmail: gmailClient as? any GmailWriteClient,
+            calendar: calendarClient as? any CalendarWriteClient,
+            github: githubClient,
+            x: xClient
+        )
+        return TurnRunner.Configuration(
             source: source,
             providers: .gemini(apiKey: geminiKey),
             tools: GmailTools.tools(client: gmailClient)
                 + CalendarTools.tools(client: calendarClient)
                 + XTools.make(
-                    client: LiveXClient(oauthProvider: { AppModel.xOAuth }),
+                    client: xClient,
                     postsReadCap: { AppModel.xPostsReadCap }
                 )
-                + GitHubTools.make(client: LiveGitHubClient()))
+                + GitHubTools.make(client: githubClient),
+            writeRegistry: writeRegistry,
+            proposalCloud: memoryCloud)
     }
 
     /// This device's id on the Source entries it writes: made once and kept in UserDefaults, which is per device.
@@ -781,6 +861,26 @@ extension AppModel {
     nonisolated static let xClientIDKey = "xClientID"
     nonisolated static let xPostsReadCapKey = "xPostsReadCap"
     nonisolated static let monthlyBudgetUSDKey = "monthlyBudgetUSD"
+    nonisolated static let corePlacementKey = "corePlacement"
+    nonisolated static let cacheIdleMinutesKey = "cacheIdleMinutes"
+
+    /// "Memory in prompt" as set in Settings; B (Core in the "memory updated" entry) by default.
+    nonisolated static var savedCorePlacement: CorePlacement {
+        UserDefaults.standard.string(forKey: corePlacementKey).flatMap(CorePlacement.init(rawValue:)) ?? .default
+    }
+
+    /// The cache-idle threshold in minutes as set in Settings; 60 by default.
+    nonisolated static var savedCacheIdleMinutes: Int {
+        let saved = UserDefaults.standard.integer(forKey: cacheIdleMinutesKey)
+        return saved > 0 ? saved : Int(WorkingContextPolicy.defaultCacheIdleThreshold / 60)
+    }
+
+    /// The working context policy, reading both settings at each Turn.
+    nonisolated static var workingContextPolicy: WorkingContextPolicy {
+        WorkingContextPolicy(
+            cacheIdleThreshold: { TimeInterval(AppModel.savedCacheIdleMinutes * 60) },
+            corePlacement: { AppModel.savedCorePlacement })
+    }
     nonisolated static let xRedirectURI = URL(string: "zwei://oauth/x")!
 
     /// Monthly Budget in USD as entered in Settings → Spend, or `nil` if unset.
@@ -827,12 +927,16 @@ extension AppModel {
         defer { source.close() }
         let cloud = makeMemoryCloud(source: source)
         let notes = MemoryNoteStore(cloud: cloud, source: source)
+        let activity = try? ActivityStore.open(at: source.url, device: source.device)
         let writer = MemoryWriter(
             MemoryWriter.Configuration(
                 source: source,
                 notes: notes,
                 cloud: cloud,
-                providers: .gemini(apiKey: key)
+                providers: .gemini(apiKey: key),
+                activity: activity,
+                monthlyBudgetUSD: { AppModel.monthlyBudgetUSD },
+                corePlacement: { AppModel.savedCorePlacement }
             )
         )
         let outcome = await writer.runNow(reason: .backgroundTask)

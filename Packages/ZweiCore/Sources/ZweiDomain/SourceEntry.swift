@@ -38,6 +38,16 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let reaction = EntryKind(rawValue: "reaction")
     /// A hand edit saved from the Library ("Your edit"), replacing the edited line's previous citations.
     public static let handEdit = EntryKind(rawValue: "handEdit")
+    /// A Proposal card holding all Writes for a Turn, all or nothing.
+    public static let proposal = EntryKind(rawValue: "proposal")
+    /// Your Confirm of a Proposal. Its target is the Proposal entry.
+    public static let proposalConfirm = EntryKind(rawValue: "proposalConfirm")
+    /// Your Cancel of a Proposal. Its target is the Proposal entry.
+    public static let proposalCancel = EntryKind(rawValue: "proposalCancel")
+    /// Short result entry after Writes execute (from a confirmed Proposal or direct permission by message).
+    public static let writeResult = EntryKind(rawValue: "writeResult")
+    /// Records an Undo of a reversible Write. Its target is the `writeResult` entry.
+    public static let writeUndo = EntryKind(rawValue: "writeUndo")
     /// The dated "Forgotten on …" marker Forget leaves in the Chat. Its ``SourceEntry/forget`` lists the entries it
     /// redacts; every device redacts them when the marker lands in its Source (ADR 0001).
     public static let forgotten = EntryKind(rawValue: "forgotten")
@@ -143,12 +153,17 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
     public var forget: ForgetPayload?
     /// Posts only: the Workflow that produced this Post, if any (from ``post``).
     public var workflowName: String? { post?.workflowName }
+    /// Proposals only: the Writes proposed by a Turn, all or nothing.
+    public var proposal: ProposalPayload?
+    /// Write results and Undos only: per-Write execution outcomes, links and optional Undo records.
+    public var writeResult: WriteResultPayload?
 
     public init(
         id: EntryID = EntryID(), kind: EntryKind, writtenAt: Date, device: DeviceID, target: EntryID? = nil,
         text: String, status: ReplyStatus? = nil, author: ModelID? = nil, toolResults: [ToolResultRecord] = [],
         citations: [EmailCitation] = [], turn: TurnMetadata? = nil, toolCall: ToolCallPayload? = nil,
         item: ItemPayload? = nil, post: PostPayload? = nil,
+        proposal: ProposalPayload? = nil, writeResult: WriteResultPayload? = nil,
         forgottenAt: Date? = nil, forget: ForgetPayload? = nil
     ) {
         self.id = id
@@ -165,6 +180,8 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
         self.toolCall = toolCall
         self.item = item
         self.post = post
+        self.proposal = proposal
+        self.writeResult = writeResult
         self.forgottenAt = forgottenAt
         self.forget = forget
     }
@@ -192,11 +209,14 @@ public struct NewEntry: Hashable, Sendable {
     public var forget: ForgetPayload?
     /// Posts only: the Workflow that produced this Post, if any (from ``post``).
     public var workflowName: String? { post?.workflowName }
+    public var proposal: ProposalPayload?
+    public var writeResult: WriteResultPayload?
 
     public init(
         kind: EntryKind, target: EntryID? = nil, text: String, status: ReplyStatus? = nil, author: ModelID? = nil,
         toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = [], turn: TurnMetadata? = nil,
         toolCall: ToolCallPayload? = nil, item: ItemPayload? = nil, post: PostPayload? = nil,
+        proposal: ProposalPayload? = nil, writeResult: WriteResultPayload? = nil,
         forget: ForgetPayload? = nil
     ) {
         self.kind = kind
@@ -210,6 +230,8 @@ public struct NewEntry: Hashable, Sendable {
         self.toolCall = toolCall
         self.item = item
         self.post = post
+        self.proposal = proposal
+        self.writeResult = writeResult
         self.forget = forget
     }
 

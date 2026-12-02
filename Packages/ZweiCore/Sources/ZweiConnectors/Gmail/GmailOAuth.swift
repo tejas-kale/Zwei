@@ -69,10 +69,19 @@ public enum GmailOAuth {
     public static let gmailReadOnlyScope = "https://www.googleapis.com/auth/gmail.readonly"
     /// Backwards-compatible alias for ``gmailReadOnlyScope``.
     public static let readOnlyScope = gmailReadOnlyScope
+    /// Gmail modify scope (archive, mark read/unread, labels).
+    public static let gmailModifyScope = "https://www.googleapis.com/auth/gmail.modify"
+    /// Gmail send scope (sending email).
+    public static let gmailSendScope = "https://www.googleapis.com/auth/gmail.send"
     /// Google Calendar events scope (shared through the Personal-mode Google Cloud project).
     public static let calendarEventsScope = "https://www.googleapis.com/auth/calendar.events"
-    /// Default scopes requested when connecting Google: Gmail read-only plus Calendar events.
-    public static let defaultScopes: [String] = [gmailReadOnlyScope, calendarEventsScope]
+    /// Default scopes requested when connecting Google: Gmail read/modify/send plus Calendar events.
+    public static let defaultScopes: [String] = [
+        gmailReadOnlyScope,
+        gmailModifyScope,
+        gmailSendScope,
+        calendarEventsScope,
+    ]
 
     public struct AuthorizationRequest: Hashable, Sendable {
         public let url: URL

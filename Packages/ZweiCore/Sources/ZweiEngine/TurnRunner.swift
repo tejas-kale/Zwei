@@ -50,6 +50,19 @@ public actor TurnRunner {
         public var activity: ActivityStore?
         /// Monthly Budget in USD, checked at 80% to write at most one Post per month. Never stops or refuses work.
         public var monthlyBudgetUSD: (@Sendable () -> Double?)?
+        /// Working context policy: Core placement (A/B), warm context limit (~128K), keep-recent tail (~16K) and
+        /// cache-idle threshold (~60 min).
+        public var workingContext: WorkingContextPolicy
+        /// Returns the Writer's current Source cursor; compaction drops only what this cursor has passed.
+        public var writerCursor: (@Sendable () async -> ZweiDomain.EntryID?)?
+        /// Optional hook run just before compaction so the Writer can process new Source entries first (§2.4).
+        public var prepareForCompaction: (@Sendable () async -> Void)?
+        /// Registry of Write tools and clients across Gmail, Calendar, GitHub and X.
+        public var writeRegistry: WriteToolRegistry?
+        /// CloudKit database used to claim Proposals across devices (`.ifServerRecordUnchanged`).
+        public var proposalCloud: (any MemoryCloudDatabase)?
+        /// Clock for Undo expiry windows, Proposal claim timestamps and cache-idle cold detection.
+        public var clock: @Sendable () -> Date
 
         public init(
             source: SourceStore, notes: any NoteStore = EmptyNoteStore(), providers: Providers,
@@ -57,7 +70,13 @@ public actor TurnRunner {
             retryDelay: Duration = .milliseconds(500), tools: [ChatTool] = [],
             connections: ConnectionStatus = ConnectionStatus(),
             activity: ActivityStore? = nil,
-            monthlyBudgetUSD: (@Sendable () -> Double?)? = nil
+            monthlyBudgetUSD: (@Sendable () -> Double?)? = nil,
+            workingContext: WorkingContextPolicy = WorkingContextPolicy(),
+            writerCursor: (@Sendable () async -> ZweiDomain.EntryID?)? = nil,
+            prepareForCompaction: (@Sendable () async -> Void)? = nil,
+            writeRegistry: WriteToolRegistry? = nil,
+            proposalCloud: (any MemoryCloudDatabase)? = nil,
+            clock: @escaping @Sendable () -> Date = Date.init
         ) {
             self.source = source
             self.notes = notes
@@ -69,6 +88,12 @@ public actor TurnRunner {
             self.connections = connections
             self.activity = activity
             self.monthlyBudgetUSD = monthlyBudgetUSD
+            self.workingContext = workingContext
+            self.writerCursor = writerCursor
+            self.prepareForCompaction = prepareForCompaction
+            self.writeRegistry = writeRegistry
+            self.proposalCloud = proposalCloud
+            self.clock = clock
         }
     }
 
@@ -93,7 +118,10 @@ public actor TurnRunner {
     private let router: any BrainRouter
     private let toolCalls: ToolCalls
     private let activityRecorder: ActivityRecorder?
+    private let usageTracker: TurnUsageTracker
     private let spendMonitor: SpendMonitor
+    let writeCoordinator: TurnWriteCoordinator
+    let proposalClaimManager: ProposalClaimManager?
     private let lockedPath: String?
     private let connectionStatus: Mutex<ConnectionStatus>
     private var subscribers: [UUID: AsyncStream<TurnEvent>.Continuation] = [:]
@@ -104,17 +132,69 @@ public actor TurnRunner {
     /// The reply of the Turn in flight, if any.
     public private(set) var inFlight: InFlightReply?
 
+    /// Accumulates per-Turn token usage and estimated cost across one or more Gemini calls in a Turn.
+    private final class TurnUsageTracker: Sendable {
+        struct Totals: Sendable {
+            var inputTokens: Int = 0
+            var outputTokens: Int = 0
+            var cachedTokens: Int = 0
+            var estimatedCostUSD: Double = 0
+            var callCount: Int = 0
+            var lastBrain: Brain?
+            var lastInputTokens: Int = 0
+            var lastCachedTokens: Int = 0
+        }
+
+        private let state = Mutex<[ConversationID: Totals]>([:])
+
+        func reset(_ conversation: ConversationID) {
+            state.withLock { $0[conversation] = Totals() }
+        }
+
+        func record(
+            in conversation: ConversationID,
+            brain: Brain,
+            input: Int,
+            output: Int,
+            cached: Int
+        ) {
+            let cost = GeminiPricing.estimateCostUSD(
+                brain: brain, inputTokens: input, outputTokens: output, cachedTokens: cached)
+            state.withLock { map in
+                var totals = map[conversation] ?? Totals()
+                totals.inputTokens += max(0, input)
+                totals.outputTokens += max(0, output)
+                totals.cachedTokens += max(0, cached)
+                totals.estimatedCostUSD += cost
+                totals.callCount += 1
+                totals.lastBrain = brain
+                totals.lastInputTokens = max(0, input)
+                totals.lastCachedTokens = max(0, cached)
+                map[conversation] = totals
+            }
+        }
+
+        func take(_ conversation: ConversationID) -> Totals? {
+            state.withLock { $0.removeValue(forKey: conversation) }
+        }
+    }
+
     private final class Turn: Sendable {
         let message: SourceEntry
         let forced: Bool
+        let corePlacement: CorePlacement
         let startedAt: ContinuousClock.Instant
         let stopRequested = Mutex(false)
         let hadOutput = Mutex(false)
         let hadToolCall = Mutex(false)
         let conversation = Mutex<Conversation?>(nil)
-        init(message: SourceEntry, forced: Bool, startedAt: ContinuousClock.Instant = .now) {
+        init(
+            message: SourceEntry, forced: Bool, corePlacement: CorePlacement,
+            startedAt: ContinuousClock.Instant = .now
+        ) {
             self.message = message
             self.forced = forced
+            self.corePlacement = corePlacement
             self.startedAt = startedAt
         }
     }
@@ -144,13 +224,19 @@ public actor TurnRunner {
             let spendMonitor = SpendMonitor(
                 source: configuration.source,
                 activity: configuration.activity,
-                budgetProvider: configuration.monthlyBudgetUSD
+                budgetProvider: configuration.monthlyBudgetUSD,
+                clock: configuration.clock
             )
             let activityRecorder = configuration.activity.map {
-                ActivityRecorder(store: $0, spendMonitor: spendMonitor)
+                ActivityRecorder(store: $0, spendMonitor: spendMonitor, clock: configuration.clock)
             }
+            let usageTracker = TurnUsageTracker()
+            let scriptedProviders: [ScriptedProvider] =
+                if case .scripted(let providers) = configuration.providers { providers } else { [] }
             let memorySource = configuration.source
             let memoryNotes = configuration.notes
+            let workingContextPolicy = configuration.workingContext
+            let writerCursor = configuration.writerCursor
             let readerTools = ReaderTools.make(source: memorySource, notes: memoryNotes)
                 .map { $0.kitTool(calls: toolCalls, source: memorySource, activity: activityRecorder) }
             var extensions: [Extension] = [
@@ -159,49 +245,95 @@ public actor TurnRunner {
                     tools: readerTools,
                     sections: [
                         PromptSection("reader-guidance", tag: false, text: ReaderTools.guidance),
-                        PromptSection("reader-memory", tag: true) { _ in
-                            guard let rendered = try? ReaderContext.build(from: memorySource, notes: memoryNotes).rendered(),
-                                !rendered.isEmpty
+                        // Placement A puts Core in the system text (loses cache after each Writer run).
+                        // Placement B (default) omits Core here so the system text stays fixed and Core arrives in the
+                        // appended `.memoryUpdated` Source entry (§3.8).
+                        PromptSection("core-memory", tag: true) { _ in
+                            guard workingContextPolicy.corePlacement() == .systemText,
+                                let core = try? memoryNotes.core(),
+                                !core.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             else { return nil }
-                            return rendered
+                            return "## Core\n\(core.body)"
                         },
-                    ])
+                    ]),
+                Extension("zwei-working-context") {
+                    Hook.beforeRequest { _, context in
+                        activityRecorder?.markRequestStart(in: context.conversationId)
+                        return nil
+                    }
+                    Hook.afterResponse { message, context in
+                        let override = scriptedProviders.first(where: { $0.id == message.provider.rawValue })?
+                            .takeDeliveredUsage()
+                        let brain = Brain(modelID: message.model) ?? .hydrogen
+                        let input = override?.input ?? message.usage.input
+                        let output = override?.output ?? message.usage.output
+                        let cached = override?.cached ?? message.usage.cacheRead
+                        usageTracker.record(
+                            in: context.conversationId, brain: brain, input: input, output: output, cached: cached)
+                        activityRecorder?.recordModelResponse(
+                            message, usageOverride: override, in: context.conversationId)
+                    }
+                    Hook.beforeCompact { request, _ in
+                        await CompactionSummarizer.beforeCompact(
+                            request: request,
+                            source: memorySource,
+                            notes: memoryNotes,
+                            writerCursor: writerCursor
+                        )
+                    }
+                },
             ]
-            if let activityRecorder {
-                extensions.append(activityRecorder.extension)
+            var allConfiguredTools = configuration.tools
+            if let writeRegistry = configuration.writeRegistry {
+                let existingNames = Set(allConfiguredTools.map(\.name))
+                let writeTools = writeRegistry.tools(now: configuration.clock).filter { !existingNames.contains($0.name) }
+                allConfiguredTools.append(contentsOf: writeTools)
             }
-            if !configuration.tools.isEmpty {
-                var allTools = configuration.tools
+            let writeCoordinator = TurnWriteCoordinator(tools: allConfiguredTools, registry: configuration.writeRegistry)
+            if !allConfiguredTools.isEmpty {
+                var allTools = allConfiguredTools
                 if !allTools.contains(where: { $0.name == ReadItemTool.name }) {
                     allTools.append(ReadItemTool.make(source: configuration.source))
                 }
                 let kitTools = allTools.map {
-                    $0.kitTool(calls: toolCalls, source: configuration.source, activity: activityRecorder)
+                    $0.kitTool(
+                        calls: toolCalls, source: configuration.source, activity: activityRecorder,
+                        writes: writeCoordinator)
                 }
                 var sections: [PromptSection] = [
                     PromptSection("items-guidance", tag: false, text: ReadItemTool.guidance)
                 ]
-                if configuration.tools.contains(where: { $0.name.hasPrefix("gmail_") }) {
+                if allConfiguredTools.contains(where: { $0.isWrite }) {
+                    sections.append(PromptSection("writes-guidance", tag: false, text: WriteToolRegistry.guidance))
+                }
+                if allConfiguredTools.contains(where: { $0.name.hasPrefix("gmail_") }) {
                     sections.append(PromptSection("gmail-citations", tag: false, text: GmailTools.citationGuidance))
                 }
-                if configuration.tools.contains(where: { $0.name.contains("_x_") }) {
+                if allConfiguredTools.contains(where: { $0.name.contains("_x_") || $0.name.hasPrefix("x_") }) {
                     sections.append(PromptSection("x-citations", tag: false, text: XTools.citationGuidance))
                 }
-                if configuration.tools.contains(where: { $0.name.hasPrefix("github_") }) {
+                if allConfiguredTools.contains(where: { $0.name.hasPrefix("github_") }) {
                     sections.append(PromptSection("github-citations", tag: false, text: GitHubTools.citationGuidance))
                 }
-                if configuration.tools.contains(where: { $0.name.hasPrefix("calendar_") }) {
+                if allConfiguredTools.contains(where: { $0.name.hasPrefix("calendar_") }) {
                     sections.append(PromptSection("calendar-citations", tag: false, text: CalendarTools.citationGuidance))
                 }
-                extensions.append(Extension("zwei-tools", tools: kitTools, sections: sections))
+                let writeHooks: [Hook] = [
+                    Hook.beforeTool { call, context in
+                        await writeCoordinator.beforeTool(call, context: context)
+                    }
+                ]
+                extensions.append(Extension("zwei-tools", tools: kitTools, sections: sections, hooks: writeHooks))
             }
             // Unfinished kit runs are not resumed: a Turn cut off by an app exit ends as interrupted, and Retry
             // starts it afresh.
             let harness = try await Harness.open(
-                storage, models: models, extensions: extensions, settings: Self.kitSettings, resume: false)
+                storage, models: models, extensions: extensions,
+                settings: Self.kitSettings(for: configuration.workingContext), resume: false)
             let runner = TurnRunner(
                 configuration: configuration, harness: harness, toolCalls: toolCalls,
-                activityRecorder: activityRecorder, spendMonitor: spendMonitor, lockedPath: lockedPath)
+                activityRecorder: activityRecorder, usageTracker: usageTracker, spendMonitor: spendMonitor,
+                writeCoordinator: writeCoordinator, lockedPath: lockedPath)
             try await runner.start()
             return runner
         } catch {
@@ -212,7 +344,8 @@ public actor TurnRunner {
 
     private init(
         configuration: Configuration, harness: Harness, toolCalls: ToolCalls,
-        activityRecorder: ActivityRecorder?, spendMonitor: SpendMonitor, lockedPath: String?
+        activityRecorder: ActivityRecorder?, usageTracker: TurnUsageTracker, spendMonitor: SpendMonitor,
+        writeCoordinator: TurnWriteCoordinator, lockedPath: String?
     ) {
         self.configuration = configuration
         source = configuration.source
@@ -229,7 +362,10 @@ public actor TurnRunner {
         }
         self.toolCalls = toolCalls
         self.activityRecorder = activityRecorder
+        self.usageTracker = usageTracker
         self.spendMonitor = spendMonitor
+        self.writeCoordinator = writeCoordinator
+        self.proposalClaimManager = configuration.proposalCloud.map(ProposalClaimManager.init(cloud:))
         self.lockedPath = lockedPath
         connectionStatus = Mutex(configuration.connections)
         toolCalls.setOnToolCalled { [weak self] turn, name in
@@ -267,10 +403,34 @@ public actor TurnRunner {
     }
 
     // The runner owns retrying, so the kit must surface a failed call at once. Partial replies commit (and so stream
-    // to views) every 50 ms.
-    private static let kitSettings = Settings(
-        stream: Settings.Stream(maxRetries: 0), retry: Settings.Retry(enabled: false),
-        progress: Settings.Progress(partialInterval: .milliseconds(50)))
+    // to views) every 50 ms. While warm, context may grow to `warmMaxTokens` (~128K) before automatic compaction;
+    // every compaction keeps `keepRecentTokens` (~16K) word for word.
+    static func kitSettings(
+        for policy: WorkingContextPolicy,
+        keepRecentOverride: Int? = nil
+    ) -> Settings {
+        let reserveTokens = max(16_384, GeminiProvider.contextWindow - policy.warmMaxTokens)
+        return Settings(
+            stream: Settings.Stream(maxRetries: 0),
+            retry: Settings.Retry(enabled: false),
+            compaction: Settings.Compaction(
+                enabled: true,
+                reserveTokens: reserveTokens,
+                keepRecentTokens: keepRecentOverride ?? policy.keepRecentTokens,
+                backgroundTokens: 0
+            ),
+            progress: Settings.Progress(partialInterval: .milliseconds(50))
+        )
+    }
+
+    /// The thinking level configured on the current working conversation, for engine tests.
+    func currentWorkingThinkingLevel() async -> String? {
+        guard let state = loadWorkingState(),
+            let conversation = try? await harness.conversation(ConversationID(state.conversation)),
+            let agent = try? await conversation.agent()
+        else { return nil }
+        return agent.thinkingLevel.rawValue
+    }
 
     /// Stops the Turn in flight, closes the kit's working state and ends every event stream. Source stays open: it
     /// belongs to whoever opened it.
@@ -311,7 +471,7 @@ public actor TurnRunner {
 
     /// Appends to Source and announces the entry at once, so it reaches views in order with the reply's events.
     @discardableResult
-    private func append(_ draft: NewEntry) throws -> SourceEntry {
+    func append(_ draft: NewEntry) throws -> SourceEntry {
         let entry = try source.append(draft)
         announced.insert(entry.id)
         emit(.entryAdded(entry))
@@ -340,6 +500,12 @@ public actor TurnRunner {
     public func send(_ text: String, force: Brain? = nil) async throws -> SourceEntry {
         guard turn == nil else { throw TurnError.replyInProgress }
         let message = try append(.message(text))
+        // A reply that plainly accepts the latest open Proposal confirms it; if it cannot, the Brain answers it.
+        if configuration.writeRegistry != nil, ProposalReplyClassifier.isPlainAcceptance(text),
+            let openProposal = latestOpenProposal(), (try? await confirmProposal(openProposal.id)) != nil
+        {
+            return message
+        }
         await startTurn(for: message, force: force, retrying: false)
         return message
     }
@@ -374,7 +540,10 @@ public actor TurnRunner {
     // MARK: Turns
 
     private func startTurn(for message: SourceEntry, force: Brain?, retrying: Bool) async {
-        let turn = Turn(message: message, forced: force != nil)
+        let turn = Turn(
+            message: message,
+            forced: force != nil,
+            corePlacement: configuration.workingContext.corePlacement())
         self.turn = turn
         let initialBrain: Brain
         if let force {
@@ -417,9 +586,19 @@ public actor TurnRunner {
             let (conversation, fed) = try await workingConversation(for: turn.message, model: model, retrying: retrying)
             turn.conversation.withLock { $0 = conversation }
             toolCalls.expect(conversation.id, turn: turn.message.id)
+            writeCoordinator.beginTurn(
+                conversation: conversation.id, turnID: turn.message.id, userMessage: turn.message.text)
             activityRecorder?.expect(conversation.id, source: .chat, reference: .turn(turn.message.id))
+            usageTracker.reset(conversation.id)
             let events = try await harness.watchEvents(conversation.id)
-            let submission = try await conversation.submit(turn.message.text, whenBusy: .reject)
+            let inputEntry = InputEntry(
+                kind: "zwei.user",
+                data: .object([
+                    CompactionSummarizer.sourceIDKey: .string(turn.message.id.description),
+                    CompactionSummarizer.writtenAtKey: .number(turn.message.writtenAt.timeIntervalSince1970),
+                    CompactionSummarizer.kindKey: .string(turn.message.kind.rawValue),
+                ]))
+            let submission = try await conversation.submit(turn.message.text, whenBusy: .reject, entry: inputEntry)
             return .submitted(submission, events, fedThrough: fed)
         } catch {
             return .settled(.failed(String(describing: error)))
@@ -541,28 +720,44 @@ public actor TurnRunner {
         let elapsed = ContinuousClock.now - turn.startedAt
         let elapsedMs = max(
             0, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
-        var metadata = TurnMetadata(origin: origin, durationMs: elapsedMs)
+        var metadata = TurnMetadata(origin: origin, durationMs: elapsedMs, corePlacement: turn.corePlacement)
         var draft = NewEntry(
             kind: .reply, target: turn.message.id, text: inFlight?.text ?? "", author: brain.model, turn: metadata)
         var aiStudioStop: (detail: String, kind: GeminiErrorKind)?
+        var lastRequestSnapshot: WorkingContextSnapshot?
+        let trackedUsage = conversation.flatMap { usageTracker.take($0.id) }
         switch outcome {
         case .answered(let text, let author, let usage):
             draft.text = text
             draft.author = author ?? draft.author
             draft.status = .complete
-            if let usage {
+            let effectiveBrain = draft.author?.brain ?? brain
+            if let trackedUsage, trackedUsage.callCount > 0 {
+                metadata.inputTokens = trackedUsage.inputTokens > 0 ? trackedUsage.inputTokens : nil
+                metadata.outputTokens = trackedUsage.outputTokens > 0 ? trackedUsage.outputTokens : nil
+                metadata.cachedTokens = trackedUsage.cachedTokens
+                metadata.estimatedCostUSD = trackedUsage.estimatedCostUSD
+                lastRequestSnapshot = WorkingContextSnapshot(
+                    brain: trackedUsage.lastBrain ?? effectiveBrain,
+                    requestAt: configuration.clock(),
+                    inputTokens: trackedUsage.lastInputTokens,
+                    cachedTokens: trackedUsage.lastCachedTokens)
+            } else if let usage {
                 metadata.inputTokens = usage.input > 0 ? usage.input : nil
                 metadata.outputTokens = usage.output > 0 ? usage.output : nil
-                metadata.cachedTokens = usage.cacheRead > 0 ? usage.cacheRead : nil
+                metadata.cachedTokens = usage.cacheRead
+                metadata.estimatedCostUSD = GeminiPricing.estimateCostUSD(
+                    brain: effectiveBrain, inputTokens: usage.input, outputTokens: usage.output,
+                    cachedTokens: usage.cacheRead)
+                lastRequestSnapshot = WorkingContextSnapshot(
+                    brain: effectiveBrain,
+                    requestAt: configuration.clock(),
+                    inputTokens: usage.input,
+                    cachedTokens: usage.cacheRead)
             }
             if let turnCalls = try? configuration.activity?.calls(forTurn: turn.message.id), !turnCalls.isEmpty {
                 let totalCost = turnCalls.reduce(0.0) { $0 + $1.estimatedCostUSD }
                 metadata.estimatedCostUSD = totalCost
-            } else if let usage {
-                let effectiveBrain = draft.author?.brain ?? brain
-                metadata.estimatedCostUSD = GeminiPricing.estimateCostUSD(
-                    brain: effectiveBrain, inputTokens: usage.input, outputTokens: usage.output,
-                    cachedTokens: usage.cacheRead)
             }
             draft.turn = metadata
             if let conversation {
@@ -584,7 +779,37 @@ public actor TurnRunner {
         }
         do {
             let reply = try append(draft)
-            if let conversation { recordFed(conversation, before: fedBefore, turn: turn.message, reply: reply) }
+            if let conversation {
+                recordFed(
+                    conversation, before: fedBefore, turn: turn.message, reply: reply,
+                    lastRequest: lastRequestSnapshot)
+                let (stagedWrites, directResults) = writeCoordinator.takeTurnWriteArtifacts(in: conversation.id)
+                if !directResults.isEmpty {
+                    let summary = Self.summarizeWriteResults(directResults)
+                    try append(
+                        NewEntry(
+                            kind: .writeResult,
+                            target: turn.message.id,
+                            text: summary,
+                            writeResult: WriteResultPayload(proposalID: nil, results: directResults)
+                        ))
+                }
+                if !stagedWrites.isEmpty {
+                    let previousOpen = latestOpenProposal()
+                    let summary = Self.summarizeProposal(stagedWrites)
+                    try append(
+                        NewEntry(
+                            kind: .proposal,
+                            target: turn.message.id,
+                            text: summary,
+                            proposal: ProposalPayload(
+                                writes: stagedWrites,
+                                supersedes: previousOpen?.id,
+                                turnID: turn.message.id
+                            )
+                        ))
+                }
+            }
         } catch {
             // Source could not be written (closed under us); the Turn is lost on this device.
         }

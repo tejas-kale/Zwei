@@ -98,7 +98,7 @@ public final class SourceStore: Sendable {
                 kind: draft.kind, writtenAt: Self.date(millis), device: device, target: draft.target,
                 text: draft.text, status: draft.status, author: draft.author, toolResults: draft.toolResults,
                 citations: draft.citations, turn: draft.turn, toolCall: draft.toolCall, item: draft.item,
-                post: draft.post, forget: draft.forget)
+                post: draft.post, proposal: draft.proposal, writeResult: draft.writeResult, forget: draft.forget)
             try Self.write(entry, millis: millis, to: db)
             state.newestMillis = millis
             try Self.applyForget(entry, to: db, state: &state)
@@ -117,7 +117,8 @@ public final class SourceStore: Sendable {
             id: entry.id, kind: entry.kind, writtenAt: Self.date(millis), device: entry.device, target: entry.target,
             text: entry.text, status: entry.status, author: entry.author, toolResults: entry.toolResults,
             citations: entry.citations, turn: entry.turn, toolCall: entry.toolCall, item: entry.item,
-            post: entry.post, forgottenAt: entry.forgottenAt, forget: entry.forget)
+            post: entry.post, proposal: entry.proposal, writeResult: entry.writeResult,
+            forgottenAt: entry.forgottenAt, forget: entry.forget)
         let written = try state.withLock { state -> (SourceEntry, [AsyncStream<SourceEntry>.Continuation])? in
             let db = try state.open()
             let exists = try db.query("SELECT 1 FROM source_entries WHERE id = ?", [.text(entry.id.description)]) {

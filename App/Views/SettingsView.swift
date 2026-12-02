@@ -36,6 +36,7 @@ struct SettingsView: View {
             Form {
                 spendSection
                 geminiSection
+                workingContextSection
                 gmailSection
                 xSection
                 githubSection
@@ -48,6 +49,7 @@ struct SettingsView: View {
             Form {
                 spendSection
                 geminiSection
+                workingContextSection
                 Section {
                     NavigationLink {
                         Form { gmailSection }
@@ -127,6 +129,35 @@ struct SettingsView: View {
             }
         } header: {
             Text("Spend")
+        }
+    }
+
+    // MARK: Working context
+
+    private var workingContextSection: some View {
+        Section {
+            Picker(
+                "Memory in prompt",
+                selection: Binding(get: { model.corePlacement }, set: { model.updateCorePlacement($0) })
+            ) {
+                Text("In the memory updated entry").tag(CorePlacement.memoryUpdatedEntry)
+                Text("In the system text").tag(CorePlacement.systemText)
+            }
+            Stepper(
+                value: Binding(get: { model.cacheIdleMinutes }, set: { model.updateCacheIdleMinutes($0) }),
+                in: 1...1440, step: 5
+            ) {
+                LabeledContent("Cache idle after") {
+                    Text("\(model.cacheIdleMinutes) min").monospacedDigit()
+                }
+            }
+        } header: {
+            Text("Working context")
+        } footer: {
+            Text(
+                "Core in the memory updated entry keeps Gemini's cache warm; in the system text it is re-read after "
+                    + "every memory update. After this long idle, the next message compacts older context first. "
+                    + "Each reply's Brain pop-up shows its cached tokens and cost.")
         }
     }
 

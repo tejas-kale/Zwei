@@ -22,6 +22,8 @@ public struct ChatTimeline: Hashable, Sendable {
     private let latestReply: [EntryID: SourceEntry]
     private let itemsByToolCall: [EntryID: [SourceEntry]]
     private let reactionsByTarget: [EntryID: [SourceEntry]]
+    private let proposalStates: [EntryID: ProposalState]
+    private let undoneWriteIDsByResult: [EntryID: Set<UUID>]
 
     /// - Parameter window: Source entries in Source order (oldest first).
     public init(_ window: [SourceEntry], calendar: Calendar = .current) {
@@ -30,6 +32,8 @@ public struct ChatTimeline: Hashable, Sendable {
         var latest: [EntryID: SourceEntry] = [:]
         var toolCallIDs: Set<EntryID> = []
         var groupedReactions: [EntryID: [SourceEntry]] = [:]
+        var proposalStateMap: [EntryID: ProposalState] = [:]
+        var undoneByResult: [EntryID: Set<UUID>] = [:]
         for entry in window {
             if entry.kind == .reply, let target = entry.target {
                 latest[target] = entry
@@ -37,6 +41,33 @@ public struct ChatTimeline: Hashable, Sendable {
                 toolCallIDs.insert(entry.id)
             } else if entry.kind == .reaction, let target = entry.target {
                 groupedReactions[target, default: []].append(entry)
+            } else if entry.kind == .proposal {
+                proposalStateMap[entry.id] = .open
+                if let superseded = entry.proposal?.supersedes {
+                    proposalStateMap[superseded] = .superseded(by: entry.id)
+                }
+            } else if entry.kind == .proposalConfirm, let target = entry.target {
+                if case .open? = proposalStateMap[target] {
+                    proposalStateMap[target] = .confirmed(by: entry.device, at: entry.writtenAt)
+                } else if proposalStateMap[target] == nil {
+                    proposalStateMap[target] = .confirmed(by: entry.device, at: entry.writtenAt)
+                }
+            } else if entry.kind == .proposalCancel, let target = entry.target {
+                proposalStateMap[target] = .cancelled(by: entry.device, at: entry.writtenAt)
+            } else if entry.kind == .writeResult,
+                let proposalID = entry.writeResult?.proposalID ?? entry.target,
+                let payload = entry.writeResult
+            {
+                if payload.allSucceeded {
+                    proposalStateMap[proposalID] = .completed(resultEntry: entry)
+                } else if payload.hasPartialFailure {
+                    proposalStateMap[proposalID] = .partiallyFailed(resultEntry: entry)
+                } else {
+                    proposalStateMap[proposalID] = .failed(resultEntry: entry)
+                }
+            } else if entry.kind == .writeUndo, let target = entry.target {
+                let ids = entry.writeResult?.results.filter(\.succeeded).map(\.id) ?? []
+                undoneByResult[target, default: []].formUnion(ids)
             }
         }
         var groupedItems: [EntryID: [SourceEntry]] = [:]
@@ -58,6 +89,9 @@ public struct ChatTimeline: Hashable, Sendable {
             if entry.kind == .reaction, entry.target != nil {
                 return false
             }
+            if entry.kind == .proposalConfirm || entry.kind == .proposalCancel || entry.kind == .writeUndo {
+                return false
+            }
             return true
         }
         var days: [Day] = []
@@ -75,6 +109,8 @@ public struct ChatTimeline: Hashable, Sendable {
         latestReply = latest
         itemsByToolCall = groupedItems
         reactionsByTarget = groupedReactions
+        proposalStates = proposalStateMap
+        undoneWriteIDsByResult = undoneByResult
     }
 
     /// The reply that currently answers `message` in this window, if any.
@@ -101,5 +137,25 @@ public struct ChatTimeline: Hashable, Sendable {
     /// Whether `entry` is a Post with no Reaction acknowledging it yet.
     public func isUnacknowledgedPost(_ entry: SourceEntry) -> Bool {
         entry.kind == .post && reactions(for: entry.id).isEmpty
+    }
+
+    /// Folded lifecycle state of the Proposal `proposalID`.
+    public func proposalState(for proposalID: EntryID) -> ProposalState {
+        proposalStates[proposalID] ?? .open
+    }
+
+    /// Open Proposals in this timeline, oldest first.
+    public var openProposals: [SourceEntry] {
+        entries.filter { $0.kind == .proposal && proposalState(for: $0.id).isOpen }
+    }
+
+    /// The newest open Proposal in this timeline, if any.
+    public var latestOpenProposal: SourceEntry? {
+        openProposals.last
+    }
+
+    /// Whether `writeID` in `resultEntryID` has already been undone.
+    public func isUndone(writeID: UUID, in resultEntryID: EntryID) -> Bool {
+        undoneWriteIDsByResult[resultEntryID]?.contains(writeID) ?? false
     }
 }

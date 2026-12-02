@@ -82,8 +82,8 @@ public protocol XClient: Sendable {
 public struct LiveXClient: XClient, Sendable {
     public static let baseURL = URL(string: "https://api.x.com/2")!
 
-    private let oauthProvider: @Sendable () -> XOAuth?
-    private let transport: XHTTPTransport
+    let oauthProvider: @Sendable () -> XOAuth?
+    let transport: XHTTPTransport
 
     public init(oauth: XOAuth, transport: @escaping XHTTPTransport = defaultXHTTPTransport) {
         self.oauthProvider = { oauth }
