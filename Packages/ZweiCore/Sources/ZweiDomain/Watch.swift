@@ -34,6 +34,7 @@ public struct WatchState: Hashable, Codable, Sendable {
     public var handled: [WatchHandled]
     public var service: String?
     public var filter: String?
+    public var lastMacPollAt: Date?
     public init(cursor: String? = nil, handled: [WatchHandled] = [], service: String? = nil, filter: String? = nil) {
         self.cursor = cursor
         self.handled = handled

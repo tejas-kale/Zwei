@@ -8,6 +8,30 @@ import ZweiMemory
 import ZweiSource
 
 @Suite struct WatchRunnerTests {
+    @Test func phoneChecksOnlyWhenMacPollIsStale() async throws {
+        let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
+        let workflow = Workflow(id: "watch", name: "Notifications", prompt: "Summarise", watch: WatchSpec(service: "github", sentence: "Unread", filter: "all:false"))
+        let draft = try source.append(NewEntry(kind: .workflowDraft, text: "draft", workflow: WorkflowDraftPayload(workflow: workflow)))
+        try source.append(NewEntry(kind: .workflowConfirm, target: draft.id, text: "Confirmed"))
+        let clock = Mutex(Date(timeIntervalSince1970: 1_800_000_000))
+        let requests = Mutex(0)
+        let github = LiveGitHubClient(tokenStore: InMemoryGitHubTokenStore(initial: "test")) { request in
+            requests.withLock { $0 += 1 }
+            return (Data("[]".utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Last-Modified": "Tue, 02 Dec 2025 00:00:00 GMT"])!)
+        }
+        let cloud = InMemoryMemoryCloudDatabase()
+        let poller = WatchPoller(github: github)
+        let mac = WorkflowRunner(.init(source: source, cloud: cloud, providers: .scripted([ScriptedProvider.gemini()]), clock: { clock.withLock { $0 } }, watchPoller: poller, watchDevice: .mac))
+        let phone = WorkflowRunner(.init(source: source, cloud: cloud, providers: .scripted([ScriptedProvider.gemini()]), clock: { clock.withLock { $0 } }, watchPoller: poller, watchDevice: .iPhone))
+        await mac.pollWatches()
+        clock.withLock { $0 = $0.addingTimeInterval(60) }
+        await phone.pollWatches()
+        #expect(requests.withLock { $0 } == 1)
+        clock.withLock { $0 = $0.addingTimeInterval(301) }
+        await phone.pollWatches()
+        #expect(requests.withLock { $0 } == 2)
+    }
+
     @Test func changingAWatchFilterStartsFreshProgress() async throws {
         let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
         let clock = Mutex(Date(timeIntervalSince1970: 1_800_000_000))

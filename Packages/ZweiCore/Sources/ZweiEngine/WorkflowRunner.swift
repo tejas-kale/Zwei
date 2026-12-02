@@ -38,6 +38,8 @@ public actor WorkflowRunner {
     /// What the model answers when a Run has nothing worth posting.
     public static let nothingToPost = "NOTHING_TO_POST"
 
+    public enum WatchDevice: Sendable { case mac, iPhone }
+
     public struct Configuration: Sendable {
         public var source: SourceStore
         public var notes: any NoteStore
@@ -50,6 +52,7 @@ public actor WorkflowRunner {
         /// Connector read tools; a Run gets those of the connectors its Workflow may use, and nothing else.
         public var tools: [ChatTool]
         public var watchPoller: WatchPoller?
+        public var watchDevice: WatchDevice
         /// Write tools, offered so a Run can propose; they never run inside a Run.
         public var writeRegistry: WriteToolRegistry?
         public var activity: ActivityStore?
@@ -76,7 +79,7 @@ public actor WorkflowRunner {
             claimDuration: TimeInterval = WorkflowClaim.defaultDuration,
             renewalInterval: Duration = WorkflowClaim.defaultRenewalInterval, lateAfter: TimeInterval = 15 * 60,
             overdueAfter: TimeInterval = 0, calendar: Calendar = .current, clock: @escaping @Sendable () -> Date = Date.init,
-            watchPoller: WatchPoller? = nil
+            watchPoller: WatchPoller? = nil, watchDevice: WatchDevice = .mac
         ) {
             self.source = source
             self.notes = notes
@@ -85,6 +88,7 @@ public actor WorkflowRunner {
             self.router = router
             self.tools = tools
             self.watchPoller = watchPoller
+            self.watchDevice = watchDevice
             self.writeRegistry = writeRegistry
             self.activity = activity
             self.callTimeout = callTimeout
@@ -187,6 +191,9 @@ public actor WorkflowRunner {
         for workflow in workflows() where !workflow.isPaused {
             guard let watch = workflow.watch, watch.isSupported else { continue }
             let now = configuration.clock()
+            if configuration.watchDevice == .iPhone,
+               let existing = try? await claims.fetch(workflowID: workflow.id),
+               let last = existing.watchState?.lastMacPollAt, now.timeIntervalSince(last) < 300 { continue }
             let claim: WorkflowClaim
             do {
                 guard case .claimed(let held) = try await claims.tryClaim(workflowID: workflow.id, due: now,
@@ -217,6 +224,7 @@ public actor WorkflowRunner {
                 return (item, WatchHandled(key: "\(item.service.rawValue):\(item.serviceID)", version: version))
             }.filter { !state.handled.contains($0.1) }
             state.cursor = batch.cursor
+            if configuration.watchDevice == .mac { state.lastMacPollAt = now }
             guard !fresh.isEmpty else {
                 try? await claims.finish(claim, now: configuration.clock(), watchState: state)
                 continue
