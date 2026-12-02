@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import ZweiDomain
 import ZweiEngine
@@ -199,12 +200,20 @@ import ZweiSource
             }
             try await Task.sleep(for: .milliseconds(10))
         }
+        _ = try await eventually(.seconds(2)) { await engine1.inFlight == nil ? true : nil }
         #expect(reply1?.status == .complete)
         #expect(reply1?.text == "Cleared after backoff.")
         #expect(try source1.newest(50).filter { $0.kind == .post }.isEmpty)
 
         // 2. Persistent 429 that won't clear: fails with Retry and makes ONE Post.
-        let source2 = try SourceStore.open(at: nil, device: EngineHarness.device)
+        // Source records the reply and the cap Post separately. Widen that real timing window so this test
+        // cannot mistake seeing the reply for the Turn (including its self-notice) having settled.
+        let appends = Mutex(0)
+        let source2 = try SourceStore.open(at: nil, device: EngineHarness.device, clock: {
+            let count = appends.withLock { $0 += 1; return $0 }
+            if count == 3 { Thread.sleep(forTimeInterval: 0.05) }
+            return Date()
+        })
         let gemini2 = ScriptedProvider.gemini()
         gemini2.script(
             .failure("HTTP 429 RESOURCE_EXHAUSTED"),
@@ -223,11 +232,13 @@ import ZweiSource
             }
             try await Task.sleep(for: .milliseconds(10))
         }
+        _ = try await eventually(.seconds(2)) { await engine2.inFlight == nil ? true : nil }
         #expect(reply2?.status?.isRetryable == true)
         let posts = try source2.newest(50).filter { $0.kind == .post }
         #expect(posts.count == 1)
-        #expect(posts[0].post?.isSelfNotice == true)
-        #expect(posts[0].post?.noticeKind == .spendCapReached)
-        #expect(posts[0].post?.needsAttention == true)
+        let post = try #require(posts.first)
+        #expect(post.post?.isSelfNotice == true)
+        #expect(post.post?.noticeKind == .spendCapReached)
+        #expect(post.post?.needsAttention == true)
     }
 }
