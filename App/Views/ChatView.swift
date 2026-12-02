@@ -9,6 +9,7 @@ struct ChatView: View {
     let openSettings: () -> Void
     @State private var draft = ""
     @State private var forcedBrain: Brain?
+    @State private var inspectingTurnCalls: EntryID?
     @FocusState private var isComposerFocused: Bool
 
     private static let bottom = "chat-bottom"
@@ -35,7 +36,8 @@ struct ChatView: View {
                                     items: timeline.items(for: entry.id),
                                     loadItemContent: { model.itemContent(for: $0) },
                                     canRetry: entry.id == lastRetryableReply(in: timeline) && !model.isReplying,
-                                    retry: { model.retry() }
+                                    retry: { model.retry() },
+                                    showCalls: { inspectingTurnCalls = $0 }
                                 )
                                 .id(entry.id)
                             }
@@ -57,6 +59,15 @@ struct ChatView: View {
                 #endif
                 .onChange(of: timeline.entries.last?.id) { proxy.scrollTo(Self.bottom, anchor: .bottom) }
                 .onChange(of: model.inFlight?.text) { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+
+                let attentionPosts = needsAttentionPosts(in: timeline)
+                if !attentionPosts.isEmpty {
+                    NeedsYouTray(posts: attentionPosts) { targetID in
+                        withAnimation {
+                            proxy.scrollTo(targetID, anchor: .center)
+                        }
+                    }
+                }
             }
 
             if !model.canSend && !model.hasGeminiKey {
@@ -66,6 +77,13 @@ struct ChatView: View {
         }
         .background(ZweiTheme.canvas)
         .navigationTitle("Zwei")
+        .sheet(item: $inspectingTurnCalls) { turnID in
+            TurnCallsSheet(turnID: turnID)
+        }
+    }
+
+    private func needsAttentionPosts(in timeline: ChatTimeline) -> [SourceEntry] {
+        timeline.entries.filter { $0.kind == .post && ($0.post?.needsAttention ?? true) }
     }
 
     /// Retry is offered only on the newest reply, when it was stopped or failed.
@@ -253,6 +271,7 @@ struct EntryRow: View {
     let loadItemContent: (ItemVersionID) -> ItemContent?
     let canRetry: Bool
     let retry: () -> Void
+    let showCalls: (EntryID) -> Void
 
     var body: some View {
         switch entry.kind {
@@ -262,6 +281,8 @@ struct EntryRow: View {
             ToolCardView(toolCall: entry, items: items, loadContent: loadItemContent)
         case .item:
             ToolCardView(toolCall: nil, items: [entry], loadContent: loadItemContent)
+        case .post:
+            PostRow(entry: entry)
         case .reply:
             VStack(alignment: .leading, spacing: 8) {
                 if !entry.text.isEmpty {
@@ -273,7 +294,13 @@ struct EntryRow: View {
                 }
                 HStack(spacing: 10) {
                     if let brain = entry.author?.brain {
-                        BrainDot(brain: brain, writtenAt: entry.writtenAt, metadata: entry.turn)
+                        BrainDot(
+                            brain: brain,
+                            writtenAt: entry.writtenAt,
+                            metadata: entry.turn,
+                            turnID: entry.target,
+                            showCalls: showCalls
+                        )
                     }
                     status
                 }
@@ -313,11 +340,14 @@ struct EntryRow: View {
     }
 }
 
-/// Coloured Brain dot under each reply; tapping or clicking opens a pop-up with the Brain, origin, time and tokens.
+/// Coloured Brain dot under each reply; tapping or clicking opens a pop-up with the Brain, origin, time, tokens,
+/// estimated cost and "Show calls".
 private struct BrainDot: View {
     let brain: Brain
     let writtenAt: Date
     let metadata: TurnMetadata?
+    let turnID: EntryID?
+    let showCalls: (EntryID) -> Void
     @State private var showingPopover = false
 
     var body: some View {
@@ -364,11 +394,30 @@ private struct BrainDot: View {
                             .foregroundStyle(.secondary)
                         Text(tokensText)
                     }
+                    GridRow {
+                        Text("Est. cost")
+                            .foregroundStyle(.secondary)
+                        Text(costText)
+                            .monospacedDigit()
+                    }
                 }
                 .font(.caption)
+
+                if let turnID {
+                    Divider()
+                    Button {
+                        showingPopover = false
+                        showCalls(turnID)
+                    } label: {
+                        Label("Show calls", systemImage: "list.bullet.rectangle")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(ZweiTheme.accent)
+                }
             }
             .padding(12)
-            .frame(minWidth: 190, alignment: .leading)
+            .frame(minWidth: 210, alignment: .leading)
             .presentationCompactAdaptation(.popover)
         }
     }
@@ -396,6 +445,109 @@ private struct BrainDot: View {
         }
         return "\(input) in · \(output) out"
     }
+
+    private var costText: String {
+        if let cost = metadata?.estimatedCostUSD {
+            return SpendFormatter.estimatedUSD(cost)
+        }
+        guard let metadata, (metadata.inputTokens != nil || metadata.outputTokens != nil) else {
+            return "—"
+        }
+        let estimated = GeminiPricing.estimateCostUSD(
+            brain: brain,
+            inputTokens: metadata.inputTokens ?? 0,
+            outputTokens: metadata.outputTokens ?? 0,
+            cachedTokens: metadata.cachedTokens ?? 0
+        )
+        return SpendFormatter.estimatedUSD(estimated)
+    }
+}
+
+/// A Post in the Chat: Workflow Run Posts and Zwei's notices about itself (belonging to no Workflow).
+/// Carries a leading accent rule (red for a failed Run).
+private struct PostRow: View {
+    let entry: SourceEntry
+
+    private var ruleColor: Color {
+        entry.post?.isFailure == true ? .red : ZweiTheme.accent
+    }
+
+    private var title: String {
+        entry.post?.workflowName ?? "Zwei"
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(ruleColor)
+                .frame(width: 3)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ruleColor)
+                    Text(entry.writtenAt.formatted(date: .omitted, time: .shortened))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                MarkdownText(text: entry.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+/// Compact "Needs you" tray above the composer listing unacknowledged Posts; tapping jumps to the Post.
+private struct NeedsYouTray: View {
+    let posts: [SourceEntry]
+    let jumpTo: (EntryID) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Text("Needs you")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(ZweiTheme.accent)
+                ForEach(posts) { post in
+                    Button {
+                        jumpTo(post.id)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(post.post?.isFailure == true ? Color.red : ZweiTheme.accent)
+                                .frame(width: 6, height: 6)
+                            Text(label(for: post))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(ZweiTheme.surface, in: Capsule())
+                        .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+        .frame(maxWidth: ZweiTheme.readingMaxWidth)
+    }
+
+    private func label(for post: SourceEntry) -> String {
+        if let name = post.post?.workflowName { return name }
+        switch post.post?.noticeKind {
+        case .budgetWarning: return "80% of budget"
+        case .spendCapReached: return "AI Studio stopped calls"
+        case nil: return "Zwei notice"
+        }
+    }
+}
+
+extension EntryID: @retroactive Identifiable {
+    public var id: UUID { rawValue }
 }
 
 /// The reply of the Turn running now, before it is in Source.

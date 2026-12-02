@@ -46,12 +46,18 @@ public actor TurnRunner {
         public var tools: [ChatTool]
         /// Initial connection state of external read-only tools (Gmail, X), reflected in ``TurnRunner/missingSetup``.
         public var connections: ConnectionStatus
+        /// Activity store for recording every Gemini, Routing and connector Call (no content).
+        public var activity: ActivityStore?
+        /// Monthly Budget in USD, checked at 80% to write at most one Post per month. Never stops or refuses work.
+        public var monthlyBudgetUSD: (@Sendable () -> Double?)?
 
         public init(
             source: SourceStore, notes: any NoteStore = EmptyNoteStore(), providers: Providers,
             router: (any BrainRouter)? = nil, callTimeout: CallTimeout = .standard,
             retryDelay: Duration = .milliseconds(500), tools: [ChatTool] = [],
-            connections: ConnectionStatus = ConnectionStatus()
+            connections: ConnectionStatus = ConnectionStatus(),
+            activity: ActivityStore? = nil,
+            monthlyBudgetUSD: (@Sendable () -> Double?)? = nil
         ) {
             self.source = source
             self.notes = notes
@@ -61,6 +67,8 @@ public actor TurnRunner {
             self.retryDelay = retryDelay
             self.tools = tools
             self.connections = connections
+            self.activity = activity
+            self.monthlyBudgetUSD = monthlyBudgetUSD
         }
     }
 
@@ -84,6 +92,8 @@ public actor TurnRunner {
     let harness: Harness
     private let router: any BrainRouter
     private let toolCalls: ToolCalls
+    private let activityRecorder: ActivityRecorder?
+    private let spendMonitor: SpendMonitor
     private let lockedPath: String?
     private let connectionStatus: Mutex<ConnectionStatus>
     private var subscribers: [UUID: AsyncStream<TurnEvent>.Continuation] = [:]
@@ -131,10 +141,18 @@ public actor TurnRunner {
                     .memory
                 }
             let toolCalls = ToolCalls()
+            let spendMonitor = SpendMonitor(
+                source: configuration.source,
+                activity: configuration.activity,
+                budgetProvider: configuration.monthlyBudgetUSD
+            )
+            let activityRecorder = configuration.activity.map {
+                ActivityRecorder(store: $0, spendMonitor: spendMonitor)
+            }
             let memorySource = configuration.source
             let memoryNotes = configuration.notes
             let readerTools = ReaderTools.make(source: memorySource, notes: memoryNotes)
-                .map { $0.kitTool(calls: toolCalls, source: memorySource) }
+                .map { $0.kitTool(calls: toolCalls, source: memorySource, activity: activityRecorder) }
             var extensions: [Extension] = [
                 Extension(
                     "zwei-memory",
@@ -149,12 +167,17 @@ public actor TurnRunner {
                         },
                     ])
             ]
+            if let activityRecorder {
+                extensions.append(activityRecorder.extension)
+            }
             if !configuration.tools.isEmpty {
                 var allTools = configuration.tools
                 if !allTools.contains(where: { $0.name == ReadItemTool.name }) {
                     allTools.append(ReadItemTool.make(source: configuration.source))
                 }
-                let kitTools = allTools.map { $0.kitTool(calls: toolCalls, source: configuration.source) }
+                let kitTools = allTools.map {
+                    $0.kitTool(calls: toolCalls, source: configuration.source, activity: activityRecorder)
+                }
                 var sections: [PromptSection] = [
                     PromptSection("items-guidance", tag: false, text: ReadItemTool.guidance)
                 ]
@@ -174,7 +197,8 @@ public actor TurnRunner {
             let harness = try await Harness.open(
                 storage, models: models, extensions: extensions, settings: Self.kitSettings, resume: false)
             let runner = TurnRunner(
-                configuration: configuration, harness: harness, toolCalls: toolCalls, lockedPath: lockedPath)
+                configuration: configuration, harness: harness, toolCalls: toolCalls,
+                activityRecorder: activityRecorder, spendMonitor: spendMonitor, lockedPath: lockedPath)
             try await runner.start()
             return runner
         } catch {
@@ -183,7 +207,10 @@ public actor TurnRunner {
         }
     }
 
-    private init(configuration: Configuration, harness: Harness, toolCalls: ToolCalls, lockedPath: String?) {
+    private init(
+        configuration: Configuration, harness: Harness, toolCalls: ToolCalls,
+        activityRecorder: ActivityRecorder?, spendMonitor: SpendMonitor, lockedPath: String?
+    ) {
         self.configuration = configuration
         source = configuration.source
         self.harness = harness
@@ -198,6 +225,8 @@ public actor TurnRunner {
             }
         }
         self.toolCalls = toolCalls
+        self.activityRecorder = activityRecorder
+        self.spendMonitor = spendMonitor
         self.lockedPath = lockedPath
         connectionStatus = Mutex(configuration.connections)
         toolCalls.setOnToolCalled { [weak self] turn, name in
@@ -349,7 +378,22 @@ public actor TurnRunner {
             initialBrain = force
         } else {
             let recent = (try? source.page(before: message.id, limit: Decision1Router.defaultRecentEntriesLimit)) ?? []
-            initialBrain = (try? await router.route(message: message.text, recentEntries: recent)) ?? .hydrogen
+            let routeStart = ContinuousClock.now
+            do {
+                initialBrain = try await router.route(message: message.text, recentEntries: recent)
+                activityRecorder?.recordRoutingCall(
+                    turn: message.id,
+                    latencyMs: ActivityRecorder.elapsedMs(since: routeStart),
+                    outcome: .succeeded
+                )
+            } catch {
+                activityRecorder?.recordRoutingCall(
+                    turn: message.id,
+                    latencyMs: ActivityRecorder.elapsedMs(since: routeStart),
+                    outcome: .failed(reason: ActivityRecorder.sanitizedFailureReason(String(describing: error)))
+                )
+                initialBrain = .hydrogen
+            }
         }
         let reply = InFlightReply(message: message.id, author: initialBrain.model, text: "")
         inFlight = reply
@@ -370,6 +414,7 @@ public actor TurnRunner {
             let (conversation, fed) = try await workingConversation(for: turn.message, model: model, retrying: retrying)
             turn.conversation.withLock { $0 = conversation }
             toolCalls.expect(conversation.id, turn: turn.message.id)
+            activityRecorder?.expect(conversation.id, source: .chat, reference: .turn(turn.message.id))
             let events = try await harness.watchEvents(conversation.id)
             let submission = try await conversation.submit(turn.message.text, whenBusy: .reject)
             return .submitted(submission, events, fedThrough: fed)
@@ -496,6 +541,7 @@ public actor TurnRunner {
         var metadata = TurnMetadata(origin: origin, durationMs: elapsedMs)
         var draft = NewEntry(
             kind: .reply, target: turn.message.id, text: inFlight?.text ?? "", author: brain.model, turn: metadata)
+        var aiStudioStop: (detail: String, kind: GeminiErrorKind)?
         switch outcome {
         case .answered(let text, let author, let usage):
             draft.text = text
@@ -505,8 +551,17 @@ public actor TurnRunner {
                 metadata.inputTokens = usage.input > 0 ? usage.input : nil
                 metadata.outputTokens = usage.output > 0 ? usage.output : nil
                 metadata.cachedTokens = usage.cacheRead > 0 ? usage.cacheRead : nil
-                draft.turn = metadata
             }
+            if let turnCalls = try? configuration.activity?.calls(forTurn: turn.message.id), !turnCalls.isEmpty {
+                let totalCost = turnCalls.reduce(0.0) { $0 + $1.estimatedCostUSD }
+                metadata.estimatedCostUSD = totalCost
+            } else if let usage {
+                let effectiveBrain = draft.author?.brain ?? brain
+                metadata.estimatedCostUSD = GeminiPricing.estimateCostUSD(
+                    brain: effectiveBrain, inputTokens: usage.input, outputTokens: usage.output,
+                    cachedTokens: usage.cacheRead)
+            }
+            draft.turn = metadata
             if let conversation {
                 let captured = toolCalls.takeResults(conversation.id)
                 draft.toolResults = captured.results
@@ -519,12 +574,19 @@ public actor TurnRunner {
         case .failed(let detail):
             draft.text = ""
             draft.status = .failed(.providerError(detail))
+            let kind = GeminiErrorClassifier.classify(detail)
+            if kind == .quotaExhausted || kind == .rateLimited {
+                aiStudioStop = (detail, kind)
+            }
         }
         do {
             let reply = try append(draft)
             if let conversation { recordFed(conversation, before: fedBefore, turn: turn.message, reply: reply) }
         } catch {
             // Source could not be written (closed under us); the Turn is lost on this device.
+        }
+        if let aiStudioStop {
+            spendMonitor.recordAIStudioStop(detail: aiStudioStop.detail, kind: aiStudioStop.kind)
         }
         inFlight = nil
         if self.turn === turn { self.turn = nil }

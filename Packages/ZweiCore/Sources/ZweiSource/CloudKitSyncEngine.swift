@@ -13,6 +13,7 @@
 
         public init(
             containerIdentifier: String = SourceSyncSchema.containerIdentifier,
+            recordType: String = SourceSyncSchema.entryRecordType,
             stateSerialization: Data?,
             delegate: any SyncEngineDelegate
         ) throws {
@@ -20,7 +21,7 @@
             let restoredState = try stateSerialization.map {
                 try JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0)
             }
-            let bridge = DelegateBridge(delegate: delegate)
+            let bridge = DelegateBridge(delegate: delegate, recordType: recordType)
             let config = CKSyncEngine.Configuration(
                 database: database,
                 stateSerialization: restoredState,
@@ -30,13 +31,15 @@
             self.engine = CKSyncEngine(config)
         }
 
-        /// Factory for wiring ``SourceSync`` to Apple's `CKSyncEngine`.
+        /// Factory for wiring ``SourceSync`` or ``ActivitySync`` to Apple's `CKSyncEngine`.
         public static func factory(
-            containerIdentifier: String = SourceSyncSchema.containerIdentifier
+            containerIdentifier: String = SourceSyncSchema.containerIdentifier,
+            recordType: String = SourceSyncSchema.entryRecordType
         ) -> SyncEngineFactory {
             { stateSerialization, delegate in
                 try CloudKitSyncEngine(
                     containerIdentifier: containerIdentifier,
+                    recordType: recordType,
                     stateSerialization: stateSerialization,
                     delegate: delegate
                 )
@@ -75,9 +78,11 @@
 
         private final class DelegateBridge: CKSyncEngineDelegate, Sendable {
             let delegate: any SyncEngineDelegate
+            let recordType: String
 
-            init(delegate: any SyncEngineDelegate) {
+            init(delegate: any SyncEngineDelegate, recordType: String) {
                 self.delegate = delegate
+                self.recordType = recordType
             }
 
             func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
@@ -118,7 +123,7 @@
                     let deleted = sent.deletedRecordIDs.map {
                         CloudRecordID(
                             zoneName: $0.zoneID.zoneName,
-                            type: SourceSyncSchema.entryRecordType,
+                            type: recordType,
                             name: $0.recordName
                         )
                     }
@@ -126,7 +131,7 @@
                         FailedRecordDelete(
                             recordID: CloudRecordID(
                                 zoneName: id.zoneID.zoneName,
-                                type: SourceSyncSchema.entryRecordType,
+                                type: recordType,
                                 name: id.recordName
                             ),
                             code: CloudKitSyncEngine.mapError(error)
@@ -167,7 +172,7 @@
                         return .saveRecord(
                             CloudRecordID(
                                 zoneName: id.zoneID.zoneName,
-                                type: SourceSyncSchema.entryRecordType,
+                                type: recordType,
                                 name: id.recordName
                             ))
                     case .deleteRecord(let id):
@@ -175,7 +180,7 @@
                         return .deleteRecord(
                             CloudRecordID(
                                 zoneName: id.zoneID.zoneName,
-                                type: SourceSyncSchema.entryRecordType,
+                                type: recordType,
                                 name: id.recordName
                             ))
                     @unknown default:
