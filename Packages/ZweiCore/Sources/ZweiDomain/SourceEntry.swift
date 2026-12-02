@@ -48,6 +48,9 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let writeResult = EntryKind(rawValue: "writeResult")
     /// Records an Undo of a reversible Write. Its target is the `writeResult` entry.
     public static let writeUndo = EntryKind(rawValue: "writeUndo")
+    /// The dated "Forgotten on …" marker Forget leaves in the Chat. Its ``SourceEntry/forget`` lists the entries it
+    /// redacts; every device redacts them when the marker lands in its Source (ADR 0001).
+    public static let forgotten = EntryKind(rawValue: "forgotten")
     /// A Workflow drafted (or edited, or deleted) in the Chat, waiting for you to confirm it. Holds ``SourceEntry/workflow``.
     public static let workflowDraft = EntryKind(rawValue: "workflowDraft")
     /// Your Confirm of a Workflow draft. Its target is the ``workflowDraft`` entry.
@@ -150,6 +153,10 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
     public var item: ItemPayload?
     /// Posts only: originating Workflow (nil for Zwei's notices about itself), notice kind and attention state.
     public var post: PostPayload?
+    /// When Forget redacted this entry (``redacted(at:)``); its content is gone and the Chat hides it.
+    public var forgottenAt: Date?
+    /// Forgotten markers only: the entries (and Items) the marker redacts.
+    public var forget: ForgetPayload?
     /// Posts only: the Workflow that produced this Post, if any (from ``post``).
     public var workflowName: String? { post?.workflowName }
     /// Proposals only: the Writes proposed by a Turn, all or nothing.
@@ -165,6 +172,7 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
         citations: [EmailCitation] = [], turn: TurnMetadata? = nil, toolCall: ToolCallPayload? = nil,
         item: ItemPayload? = nil, post: PostPayload? = nil,
         proposal: ProposalPayload? = nil, writeResult: WriteResultPayload? = nil,
+        forgottenAt: Date? = nil, forget: ForgetPayload? = nil,
         workflow: WorkflowDraftPayload? = nil
     ) {
         self.id = id
@@ -183,6 +191,8 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
         self.post = post
         self.proposal = proposal
         self.writeResult = writeResult
+        self.forgottenAt = forgottenAt
+        self.forget = forget
         self.workflow = workflow
     }
 
@@ -205,6 +215,8 @@ public struct NewEntry: Hashable, Sendable {
     public var toolCall: ToolCallPayload?
     public var item: ItemPayload?
     public var post: PostPayload?
+    /// Forgotten markers only: what the marker redacts.
+    public var forget: ForgetPayload?
     /// Posts only: the Workflow that produced this Post, if any (from ``post``).
     public var workflowName: String? { post?.workflowName }
     public var proposal: ProposalPayload?
@@ -219,6 +231,7 @@ public struct NewEntry: Hashable, Sendable {
         toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = [], turn: TurnMetadata? = nil,
         toolCall: ToolCallPayload? = nil, item: ItemPayload? = nil, post: PostPayload? = nil,
         proposal: ProposalPayload? = nil, writeResult: WriteResultPayload? = nil,
+        forget: ForgetPayload? = nil,
         workflow: WorkflowDraftPayload? = nil, id: EntryID? = nil
     ) {
         self.kind = kind
@@ -234,6 +247,7 @@ public struct NewEntry: Hashable, Sendable {
         self.post = post
         self.proposal = proposal
         self.writeResult = writeResult
+        self.forget = forget
         self.workflow = workflow
         self.id = id
     }
@@ -247,4 +261,43 @@ public struct NewEntry: Hashable, Sendable {
     public static func handEdit(_ text: String, targeting target: EntryID? = nil) -> NewEntry {
         NewEntry(kind: .handEdit, target: target, text: text)
     }
+
+    /// The "Forgotten on …" marker that redacts `entries` (and wipes every stored version of `items`) on every device.
+    public static func forgotten(_ entries: [EntryID], items: [ItemReference] = []) -> NewEntry {
+        NewEntry(kind: .forgotten, text: "Forgotten", forget: ForgetPayload(entryIDs: entries, items: items))
+    }
+}
+
+/// One Item by its service reference, covering every version of it.
+public struct ItemReference: Hashable, Codable, Sendable {
+    public var service: ItemService
+    public var serviceID: String
+
+    public init(service: ItemService, serviceID: String) {
+        self.service = service
+        self.serviceID = serviceID
+    }
+}
+
+/// What a Forgotten marker redacts: whole Source entries, and Items whose every stored version is wiped.
+public struct ForgetPayload: Hashable, Codable, Sendable {
+    public var entryIDs: [EntryID]
+    public var items: [ItemReference]
+
+    public init(entryIDs: [EntryID], items: [ItemReference] = []) {
+        self.entryIDs = entryIDs
+        self.items = items
+    }
+}
+
+extension SourceEntry {
+    /// This entry with its content gone: the envelope stays (so order and targets hold), everything you or a model
+    /// wrote is cleared, and ``forgottenAt`` is set. Redaction is Source's only rewrite (ADR 0001).
+    public func redacted(at date: Date) -> SourceEntry {
+        SourceEntry(
+            id: id, kind: kind, writtenAt: writtenAt, device: device, target: target, text: "", forgottenAt: date)
+    }
+
+    /// Whether Forget redacted this entry.
+    public var isForgotten: Bool { forgottenAt != nil }
 }

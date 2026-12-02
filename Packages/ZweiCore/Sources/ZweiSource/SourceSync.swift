@@ -137,8 +137,17 @@ public actor SourceSync {
         }
         guard entry.device == source.device, !enqueuedInSession.contains(entry.id) else { return }
         enqueuedInSession.insert(entry.id)
-        await engine?.add(pendingRecordZoneChanges: [.saveRecord(SourceSyncSchema.recordID(for: entry.id))])
+        await engine?.add(
+            pendingRecordZoneChanges: [.saveRecord(SourceSyncSchema.recordID(for: entry.id))]
+                + Self.redactionDeletes(for: entry))
         saveLastEnqueuedID(entry.id)
+    }
+
+    /// A Forgotten marker written here also deletes the CloudKit records of the entries it redacts, whichever device
+    /// wrote them, so no content stays in iCloud. Other devices redact on receiving the marker.
+    private static func redactionDeletes(for entry: SourceEntry) -> [PendingRecordZoneChange] {
+        guard entry.kind == .forgotten, let forget = entry.forget else { return [] }
+        return forget.entryIDs.map { .deleteRecord(SourceSyncSchema.recordID(for: $0)) }
     }
 
     private func enqueuePendingLocalEntries() async {
@@ -151,6 +160,7 @@ public actor SourceSync {
             if !enqueuedInSession.contains(entry.id) {
                 enqueuedInSession.insert(entry.id)
                 toSave.append(.saveRecord(SourceSyncSchema.recordID(for: entry.id)))
+                toSave.append(contentsOf: Self.redactionDeletes(for: entry))
             }
             newestLocalID = entry.id
         }
@@ -264,7 +274,12 @@ public actor SourceSync {
                     staleChanges.append(change)
                     continue
                 }
-                recordsToSave.append(record)
+                if entry.isForgotten {
+                    // Forgotten before it was sent: never upload it; make sure no copy stays in iCloud.
+                    recordIDsToDelete.append(id)
+                } else {
+                    recordsToSave.append(record)
+                }
             case .deleteRecord(let id):
                 recordIDsToDelete.append(id)
             }

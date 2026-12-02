@@ -48,6 +48,12 @@ public actor MemoryWriter {
         public var includeCoreInUpdateEntry: Bool
         public var clock: @Sendable () -> Date
         public var redactedEntryIDs: @Sendable () -> Set<ZweiDomain.EntryID>
+        /// Activity store for recording the Writer's Gemini Calls under the Writer Spend category.
+        public var activity: ActivityStore?
+        /// Monthly Budget in USD, checked at 80% after Writer Calls.
+        public var monthlyBudgetUSD: (@Sendable () -> Double?)?
+        /// Overrides `includeCoreInUpdateEntry` dynamically from the "Memory in prompt" setting.
+        public var corePlacement: (@Sendable () -> CorePlacement)?
 
         public init(
             source: SourceStore,
@@ -58,9 +64,12 @@ public actor MemoryWriter {
             leaseDuration: TimeInterval = WriterLease.defaultDuration,
             renewalInterval: Duration = WriterLease.defaultRenewalInterval,
             callTimeout: CallTimeout = .standard,
-            includeCoreInUpdateEntry: Bool = false,
+            includeCoreInUpdateEntry: Bool = true,
             clock: @escaping @Sendable () -> Date = { Date() },
-            redactedEntryIDs: @escaping @Sendable () -> Set<ZweiDomain.EntryID> = { [] }
+            redactedEntryIDs: @escaping @Sendable () -> Set<ZweiDomain.EntryID> = { [] },
+            activity: ActivityStore? = nil,
+            monthlyBudgetUSD: (@Sendable () -> Double?)? = nil,
+            corePlacement: (@Sendable () -> CorePlacement)? = nil
         ) {
             self.source = source
             self.notes = notes
@@ -73,6 +82,9 @@ public actor MemoryWriter {
             self.includeCoreInUpdateEntry = includeCoreInUpdateEntry
             self.clock = clock
             self.redactedEntryIDs = redactedEntryIDs
+            self.activity = activity
+            self.monthlyBudgetUSD = monthlyBudgetUSD
+            self.corePlacement = corePlacement
         }
     }
 
@@ -91,6 +103,12 @@ public actor MemoryWriter {
 
     /// Current Writer status (last updated time, consecutive failures, and status line for Library).
     public var status: WriterStatus { statusValue }
+
+    /// The last Source entry the Writer has processed (the lease cursor), or `nil` if none or unreadable. Compaction
+    /// drops only what this has passed (§3.9).
+    public func cursor() async -> ZweiDomain.EntryID? {
+        try? await leaseManager.fetch()?.cursor
+    }
 
     /// Starts observing Source changes and periodically checking the quiet-period threshold while the app is open.
     public func startMonitoring(quietPollInterval: Duration = .seconds(30)) {
@@ -206,11 +224,17 @@ public actor MemoryWriter {
                         id: note.id, title: note.title, updatedAt: note.updatedAt, summary: note.summary)
                 }
 
+            let includeCore =
+                if let placement = configuration.corePlacement {
+                    placement() == .memoryUpdatedEntry
+                } else {
+                    configuration.includeCoreInUpdateEntry
+                }
             let updateText = MemoryUpdateFormatter.format(
                 recent: derived.recent,
                 topicNotes: allNotesSorted,
                 core: core,
-                includeCore: configuration.includeCoreInUpdateEntry
+                includeCore: includeCore
             )
             let updateEntry = try configuration.source.append(NewEntry(kind: .memoryUpdated, text: updateText))
 
@@ -304,7 +328,9 @@ public actor MemoryWriter {
         let toolCalls = ToolCalls()
         let writerTools = WriterTools.make(
             notes: configuration.notes,
-            redactedEntryIDs: configuration.redactedEntryIDs,
+            redactedEntryIDs: { [configuration] in
+                configuration.redactedEntryIDs().union(configuration.source.redactedEntryIDs())
+            },
             clock: configuration.clock
         ).map { $0.kitTool(calls: toolCalls, source: configuration.source) }
 
@@ -314,13 +340,33 @@ public actor MemoryWriter {
             sections: [PromptSection("writer-guidance", tag: false, text: WriterTools.guidance)]
         )
 
+        var extensions: [Extension] = [kitExtension]
+        let activityRecorder: ActivityRecorder?
+        if let activityStore = configuration.activity {
+            let spendMonitor = SpendMonitor(
+                source: configuration.source,
+                activity: activityStore,
+                budgetProvider: configuration.monthlyBudgetUSD,
+                clock: configuration.clock
+            )
+            let recorder = ActivityRecorder(
+                store: activityStore,
+                spendMonitor: spendMonitor,
+                clock: configuration.clock
+            )
+            activityRecorder = recorder
+            extensions.append(recorder.extension)
+        } else {
+            activityRecorder = nil
+        }
+
         let settings = Settings(
             stream: Settings.Stream(maxRetries: 0),
             retry: Settings.Retry(enabled: false),
             progress: Settings.Progress(partialInterval: .milliseconds(50))
         )
         let harness = try await Harness.open(
-            .memory, models: models, extensions: [kitExtension], settings: settings, resume: false)
+            .memory, models: models, extensions: extensions, settings: settings, resume: false)
 
         defer {
             Task { try? await harness.close() }
@@ -333,6 +379,7 @@ public actor MemoryWriter {
         )
         let conversation = try await harness.createConversation(agent: agent)
         toolCalls.expect(conversation.id, turn: SourceEntryID())
+        activityRecorder?.expect(conversation.id, source: .writer, reference: nil)
         let events = try await harness.watchEvents(conversation.id)
         let submission = try await conversation.submit(prompt, whenBusy: .reject)
         let outcome = await TurnRunner.drive(

@@ -30,14 +30,14 @@ struct ReactionPillsView: View {
     }
 }
 
-/// The action row under each message, reply and Post (§8 Chat 3): React, Copy, Show in Library, a slot for Forget…,
+/// The action row under each message, reply and Post (§8 Chat 3): React, Copy, Show in Library, Forget…,
 /// and on Zwei's replies the Brain dot.
 struct ActionRowView: View {
     let entry: SourceEntry
     let alignment: HorizontalAlignment
     let onReact: (String) -> Void
     let onShowInLibrary: () -> Void
-    /// Slot for Forget… (wired to the Forget preview sheet once it lands). When `nil`, the slot stays reserved.
+    /// Opens the Forget preview for this entry. When `nil`, the slot stays reserved.
     var onForget: (() -> Void)? = nil
     /// Opens the Turn's calls sheet from the Brain dot's pop-up.
     var showCalls: (EntryID) -> Void = { _ in }
@@ -116,7 +116,7 @@ struct ActionRowView: View {
             .disabled(onForget == nil)
             .opacity(onForget == nil ? 0.45 : 1)
             .accessibilityLabel("Forget…")
-            .help(onForget == nil ? "Forget… (available once Library lands)" : "Forget…")
+            .help("Forget…")
 
             // 5. Brain dot (on Zwei's replies only)
             if entry.kind == .reply, let brain = entry.author?.brain {
@@ -218,6 +218,13 @@ struct BrainDotButton: View {
                             .foregroundStyle(.secondary)
                         Text(costText)
                             .monospacedDigit()
+                    }
+                    if let placement = metadata?.corePlacement {
+                        GridRow {
+                            Text("Core")
+                                .foregroundStyle(.secondary)
+                            Text(placement.shortLabel)
+                        }
                     }
                 }
                 .font(.caption)

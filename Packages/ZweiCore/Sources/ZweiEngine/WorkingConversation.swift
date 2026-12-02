@@ -13,11 +13,13 @@ extension TurnRunner {
         var fedThrough: SourceEntryID?
         /// ``SourceStore/reorderCount`` when it was last fed. A change means an entry landed before ones it holds.
         var reorderCount: Int
+        /// Snapshot of the last completed request on this conversation, for cold-cache detection.
+        var lastRequest: WorkingContextSnapshot?
     }
 
     static let workingStateKey = "engine.workingState"
 
-    private func loadWorkingState() -> WorkingState? {
+    func loadWorkingState() -> WorkingState? {
         guard let data = try? source.localValue(for: Self.workingStateKey) else { return nil }
         return try? JSONDecoder().decode(WorkingState.self, from: data)
     }
@@ -32,6 +34,10 @@ extension TurnRunner {
     /// Normally the existing conversation, fed what Source gained since. When retrying, or when the existing one is
     /// still busy with a call the watchdog abandoned, a fork without the last prompt, so it is never sent twice and a
     /// hung call cannot block the Chat. Rebuilt from Source when there is none, or Source was reordered.
+    ///
+    /// When the Turn is cold (Brain changed, idle past the cache-idle threshold, or almost no cached tokens last time),
+    /// compacts older context before sending (§3.9), keeping the newest ~16K tokens word for word and dropping only
+    /// what the Writer's cursor has passed.
     func workingConversation(for prompt: SourceEntry, model: ModelID, retrying: Bool) async throws
         -> (Conversation, fedThrough: SourceEntryID?)
     {
@@ -40,6 +46,7 @@ extension TurnRunner {
         let reorderCount = source.reorderCount
         let state = loadWorkingState()
         var conversation: Conversation?
+        var currentFedThrough = state?.fedThrough
         if let state, state.reorderCount == reorderCount,
             let existing = try await harness.conversation(ConversationID(state.conversation))
         {
@@ -48,7 +55,7 @@ extension TurnRunner {
                 conversation = existing
             } else {
                 let entries = view.entries
-                switch entries.lastIndex(where: { $0.kind == .user }) {
+                switch entries.lastIndex(where: { $0.kind == .user || $0.kind == "zwei.user" }) {
                 case nil where !view.isBusy: conversation = existing
                 case nil: conversation = nil
                 case let lastUser? where lastUser == entries.startIndex: conversation = nil
@@ -56,35 +63,103 @@ extension TurnRunner {
                 }
             }
             if let conversation {
-                let unfed = try source.entries(after: state.fedThrough).filter { SourceEntry.ordered($0, before: prompt) }
+                let unfed = try source.entries(after: currentFedThrough).filter { SourceEntry.ordered($0, before: prompt) }
                 let drafts = Self.history(Array(unfed))
                 if !drafts.isEmpty {
                     try await harness.commit { tx in
                         for draft in drafts { try await tx.append(draft, to: conversation.id) }
                     }
+                    currentFedThrough = unfed.last?.id ?? currentFedThrough
                 }
             }
         }
-        let before = try source.page(before: prompt.id, limit: 1).last?.id
+        var before = try source.page(before: prompt.id, limit: 1).last?.id
         if let conversation {
             try await conversation.configure(agent)
+            if let currentBrain = model.brain,
+                configuration.workingContext.evaluateCold(
+                    previous: state?.lastRequest,
+                    currentBrain: currentBrain,
+                    now: configuration.clock()
+                ) != nil
+            {
+                // Run the Writer just before compaction if wired (§2.4), then feed any new entries (such as a fresh
+                // `.memoryUpdated` entry) that landed before `prompt`.
+                if let prepare = configuration.prepareForCompaction {
+                    await prepare()
+                    let postPrepUnfed = try source.entries(after: currentFedThrough).filter {
+                        SourceEntry.ordered($0, before: prompt)
+                    }
+                    let postPrepDrafts = Self.history(Array(postPrepUnfed))
+                    if !postPrepDrafts.isEmpty {
+                        try await harness.commit { tx in
+                            for draft in postPrepDrafts { try await tx.append(draft, to: conversation.id) }
+                        }
+                        before = try source.page(before: prompt.id, limit: 1).last?.id
+                    }
+                }
+                // A failed compaction never fails the Turn: it sends the longer context instead.
+                try? await compactBeforeSending(conversation)
+            }
         } else {
             let drafts = Self.history(try source.entries(after: nil).filter { SourceEntry.ordered($0, before: prompt) })
             conversation = try await harness.createConversation(agent: agent) { tx, id in
                 for draft in drafts { try await tx.append(draft, to: id) }
             }
+            // Rebuilt (after Forget, a reorder, or a lost state): drop what the old conversations held.
+            if let conversation { try source.deleteKitConversations(keeping: Int(conversation.id.rawValue)) }
         }
         guard let conversation else { preconditionFailure("A working conversation was found or created") }
         saveWorkingState(
-            WorkingState(conversation: Int(conversation.id.rawValue), fedThrough: before, reorderCount: reorderCount))
+            WorkingState(
+                conversation: Int(conversation.id.rawValue),
+                fedThrough: before,
+                reorderCount: reorderCount,
+                lastRequest: state?.lastRequest))
         return (conversation, before)
+    }
+
+    /// Compacts `conversation` synchronously before a cold Turn sends, adjusting `keepRecentTokens` so PiDurableKit
+    /// never cuts through entries after the Writer's cursor.
+    private func compactBeforeSending(_ conversation: Conversation) async throws {
+        let policy = configuration.workingContext
+        var effectiveKeep = policy.keepRecentTokens
+        if let cursorID = await configuration.writerCursor?(),
+            let cursorEntry = try? source.entry(cursorID),
+            let contextView = try? await conversation.context()
+        {
+            effectiveKeep = CompactionSummarizer.effectiveKeepRecentTokens(
+                view: contextView,
+                baseKeepRecentTokens: policy.keepRecentTokens,
+                source: source,
+                cursorEntry: cursorEntry
+            )
+        }
+
+        // The kit's cut follows `keepRecentTokens`, so widen it for this one compaction, then restore it.
+        let adjusted = effectiveKeep != policy.keepRecentTokens
+        if adjusted {
+            try await harness.updateSettings(Self.kitSettings(for: policy, keepRecentOverride: effectiveKeep))
+        }
+        do {
+            _ = try await harness.waitForTask(try await conversation.compact())
+        } catch {
+            if adjusted { try? await harness.updateSettings(Self.kitSettings(for: policy)) }
+            throw error
+        }
+        if adjusted { try await harness.updateSettings(Self.kitSettings(for: policy)) }
     }
 
     /// After a Turn: the conversation also holds the Turn's message and reply. If anything else landed in Source
     /// after `before` meanwhile (another device's Turn), the conversation no longer matches Source's order, so it is
     /// dropped and rebuilt before the next Turn.
-    func recordFed(_ conversation: Conversation, before: SourceEntryID?, turn message: SourceEntry, reply: SourceEntry)
-    {
+    func recordFed(
+        _ conversation: Conversation,
+        before: SourceEntryID?,
+        turn message: SourceEntry,
+        reply: SourceEntry,
+        lastRequest: WorkingContextSnapshot? = nil
+    ) {
         guard var state = loadWorkingState(), state.conversation == Int(conversation.id.rawValue),
             let since = try? source.entries(after: before)
         else { return }
@@ -96,6 +171,9 @@ extension TurnRunner {
         }
         if others.isEmpty {
             state.fedThrough = reply.id
+            if let lastRequest {
+                state.lastRequest = lastRequest
+            }
             saveWorkingState(state)
         } else {
             saveWorkingState(nil)
@@ -106,6 +184,7 @@ extension TurnRunner {
     /// summaries with Item IDs so follow-up Turns can call `read_item`), and replies that answered (a stopped reply
     /// only if it has text). Entries of other kinds are left out until their tickets say how they read.
     static func history(_ entries: [SourceEntry]) -> [PiDurableKit.EntryDraft] {
+        let entries = entries.filter { !$0.isForgotten }
         var itemsByToolCall: [SourceEntryID: [SourceEntry]] = [:]
         var turnsWithToolCalls: Set<SourceEntryID> = []
         for entry in entries {
@@ -117,10 +196,16 @@ extension TurnRunner {
         }
         var drafts: [PiDurableKit.EntryDraft] = []
         for entry in entries {
+            let provenance: JSONObject = [
+                CompactionSummarizer.sourceIDKey: .string(entry.id.description),
+                CompactionSummarizer.writtenAtKey: .number(entry.writtenAt.timeIntervalSince1970),
+                CompactionSummarizer.kindKey: .string(entry.kind.rawValue),
+            ]
             switch entry.kind {
             case .message:
                 let user = UserMessage(content: [.text(entry.text)], timestamp: entry.writtenAt)
-                drafts.append(PiDurableKit.EntryDraft(kind: .user, model: [.user(user)]))
+                drafts.append(
+                    PiDurableKit.EntryDraft(kind: .user, data: .object(provenance), model: [.user(user)]))
             case .toolCall:
                 let toolName = entry.toolCall?.toolName ?? entry.text
                 let storedItems = (itemsByToolCall[entry.id] ?? []).compactMap { itemEntry -> ItemSummaryFormatter.StoredItem? in
@@ -132,10 +217,13 @@ extension TurnRunner {
                 let formatted = ItemSummaryFormatter.format(items: storedItems)
                 let note = UserMessage(
                     content: [.text("[Tool \(toolName)]\n\(formatted)")], timestamp: entry.writtenAt)
+                var data = provenance
+                data["zweiToolName"] = .string(toolName)
+                data["zweiToolText"] = .string(formatted)
                 drafts.append(
                     PiDurableKit.EntryDraft(
                         kind: .user,
-                        data: .object(["zweiToolName": .string(toolName), "zweiToolText": .string(formatted)]),
+                        data: .object(data),
                         model: [.user(note)]))
             case .reply:
                 guard entry.status == .complete || (entry.status == .stopped && !entry.text.isEmpty) else { continue }
@@ -144,25 +232,30 @@ extension TurnRunner {
                     for result in entry.toolResults {
                         let note = UserMessage(
                             content: [.text("[Tool \(result.toolName)]\n\(result.text)")], timestamp: entry.writtenAt)
+                        var data = provenance
+                        data["zweiToolName"] = .string(result.toolName)
+                        data["zweiToolText"] = .string(result.text)
                         drafts.append(
                             PiDurableKit.EntryDraft(
                                 kind: .user,
-                                data: .object([
-                                    "zweiToolName": .string(result.toolName), "zweiToolText": .string(result.text),
-                                ]),
+                                data: .object(data),
                                 model: [.user(note)]))
                     }
                 }
                 let assistant = AssistantMessage(
                     content: [.text(entry.text)], provider: ProviderID(entry.author?.provider ?? ""),
                     model: entry.author?.model ?? "", timestamp: entry.writtenAt)
-                drafts.append(PiDurableKit.EntryDraft(kind: .assistant, model: [.assistant(assistant)]))
+                drafts.append(
+                    PiDurableKit.EntryDraft(
+                        kind: .assistant, data: .object(provenance), model: [.assistant(assistant)]))
             case .memoryUpdated:
                 let note = UserMessage(content: [.text("[Memory updated]\n\(entry.text)")], timestamp: entry.writtenAt)
-                drafts.append(PiDurableKit.EntryDraft(kind: .user, model: [.user(note)]))
+                drafts.append(
+                    PiDurableKit.EntryDraft(kind: .user, data: .object(provenance), model: [.user(note)]))
             case .proposal, .proposalConfirm, .proposalCancel, .writeResult, .writeUndo:
                 let note = UserMessage(content: [.text(Self.writeNote(entry))], timestamp: entry.writtenAt)
-                drafts.append(PiDurableKit.EntryDraft(kind: .user, model: [.user(note)]))
+                drafts.append(
+                    PiDurableKit.EntryDraft(kind: .user, data: .object(provenance), model: [.user(note)]))
             default:
                 continue
             }
