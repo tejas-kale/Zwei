@@ -104,7 +104,7 @@ public enum WorkflowTools {
     }
 
     static func describe(_ workflow: Workflow) -> String {
-        var parts = ["\(workflow.name), \(workflow.schedule.summary)"]
+        var parts = ["\(workflow.name), \(workflow.triggerSummary)"]
         parts.append(workflow.connectors.isEmpty ? "no connectors" : "reads " + workflow.connectors.joined(separator: ", "))
         if let brain = workflow.pinnedBrain { parts.append("on \(brain.displayName)") }
         return parts.joined(separator: "; ")

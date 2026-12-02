@@ -92,16 +92,26 @@ public struct WorkflowSchedule: Hashable, Codable, Sendable {
     }
 }
 
-/// A stored prompt with a Schedule and the connectors it may use, which Zwei runs on its own (§5.1).
+/// A stored prompt with a Schedule or a Watch (never both) and the connectors it may use, which Zwei runs on its own
+/// (§5.1).
 ///
 /// Workflows live in Source as confirmed ``EntryKind/workflowDraft`` entries, so they sync like the rest of the Chat;
 /// ``WorkflowCatalog`` folds them.
-public struct Workflow: Hashable, Codable, Sendable, Identifiable {
+public struct Workflow: Hashable, Sendable, Identifiable {
     /// Stable across edits.
     public var id: String
     public var name: String
     public var prompt: String
-    public var schedule: WorkflowSchedule
+    /// When it runs, for a scheduled Workflow. Setting it clears ``watch``.
+    private enum Trigger: Hashable, Sendable {
+        case schedule(WorkflowSchedule)
+        case watch(WatchSpec)
+    }
+    private var trigger: Trigger
+    public var schedule: WorkflowSchedule? {
+        get { if case .schedule(let value) = trigger { return value }; return nil }
+        set { if let newValue { trigger = .schedule(newValue) } }
+    }
     /// Connector services its Runs may read (`gmail`, `calendar`, `github`, `x`).
     public var connectors: [String]
     /// A Brain the Workflow always runs on. Unpinned Runs are routed between Lite and Hydrogen; Neon only when pinned.
@@ -109,27 +119,82 @@ public struct Workflow: Hashable, Codable, Sendable, Identifiable {
     public var isPaused: Bool
     /// When the Workflow was first confirmed; due times before it never run. Set by ``WorkflowCatalog``.
     public var activeSince: Date?
+    /// What it watches, for a Watch Workflow. Setting it clears ``schedule``.
+    public var watch: WatchSpec? {
+        get { if case .watch(let value) = trigger { return value }; return nil }
+        set { if let newValue { trigger = .watch(newValue) } }
+    }
 
+    /// - Note: A Watch wins when both are given.
     public init(
-        id: String = UUID().uuidString, name: String, prompt: String, schedule: WorkflowSchedule,
-        connectors: [String] = [], pinnedBrain: Brain? = nil, isPaused: Bool = false, activeSince: Date? = nil
+        id: String = UUID().uuidString, name: String, prompt: String, schedule: WorkflowSchedule? = nil,
+        connectors: [String] = [], pinnedBrain: Brain? = nil, isPaused: Bool = false, activeSince: Date? = nil,
+        watch: WatchSpec? = nil
     ) {
         self.id = id
         self.name = name
         self.prompt = prompt
-        self.schedule = schedule
+        precondition(watch != nil || schedule != nil, "A Workflow needs a Schedule or a Watch")
+        self.trigger = watch.map(Trigger.watch) ?? .schedule(schedule!)
         self.connectors = connectors
         self.pinnedBrain = pinnedBrain
         self.isPaused = isPaused
         self.activeSince = activeSince
     }
 
+    /// A plain sentence for the Schedule or the Watch.
+    public var triggerSummary: String {
+        if let watch { return "Watching: \(watch.sentence)" }
+        return schedule?.summary ?? "No trigger"
+    }
+
     /// The due time a Run should cover now, if any: the latest Schedule time at or before `now` that falls after the
-    /// Workflow became active. One late Run covers every missed time since the last (§5.11).
+    /// Workflow became active. One late Run covers every missed time since the last (§5.11). A Watch has none: it
+    /// runs when a poll finds matches.
     public func dueTime(at now: Date, calendar: Calendar = .current) -> Date? {
-        guard !isPaused, let due = schedule.latestDue(atOrBefore: now, calendar: calendar) else { return nil }
+        guard !isPaused, let schedule, let due = schedule.latestDue(atOrBefore: now, calendar: calendar) else {
+            return nil
+        }
         if let activeSince, due < activeSince { return nil }
         return due
+    }
+}
+
+extension Workflow: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, prompt, schedule, connectors, pinnedBrain, isPaused, activeSince, watch
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let schedule = try container.decodeIfPresent(WorkflowSchedule.self, forKey: .schedule)
+        let watch = try container.decodeIfPresent(WatchSpec.self, forKey: .watch)
+        guard (schedule == nil) != (watch == nil) else {
+            throw DecodingError.dataCorruptedError(forKey: .schedule, in: container, debugDescription: "A Workflow needs exactly one Schedule or Watch")
+        }
+        self.init(
+            id: try container.decode(String.self, forKey: .id),
+            name: try container.decode(String.self, forKey: .name),
+            prompt: try container.decode(String.self, forKey: .prompt),
+            schedule: schedule,
+            connectors: try container.decodeIfPresent([String].self, forKey: .connectors) ?? [],
+            pinnedBrain: try container.decodeIfPresent(Brain.self, forKey: .pinnedBrain),
+            isPaused: try container.decodeIfPresent(Bool.self, forKey: .isPaused) ?? false,
+            activeSince: try container.decodeIfPresent(Date.self, forKey: .activeSince),
+            watch: watch)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(prompt, forKey: .prompt)
+        try container.encodeIfPresent(schedule, forKey: .schedule)
+        try container.encode(connectors, forKey: .connectors)
+        try container.encodeIfPresent(pinnedBrain, forKey: .pinnedBrain)
+        try container.encode(isPaused, forKey: .isPaused)
+        try container.encodeIfPresent(activeSince, forKey: .activeSince)
+        try container.encodeIfPresent(watch, forKey: .watch)
     }
 }
 

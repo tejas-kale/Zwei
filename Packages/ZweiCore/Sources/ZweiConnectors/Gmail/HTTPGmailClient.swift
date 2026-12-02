@@ -19,6 +19,29 @@ public struct HTTPGmailClient: GmailClient, Sendable {
         self.session = session
     }
 
+    /// Reads all Gmail history pages since the supplied history ID without advancing any stored cursor.
+    public func history(since cursor: String) async throws -> GmailHistoryPage {
+        var token: String?
+        var ids: [String] = []
+        var seen = Set<String>()
+        var latest = cursor
+        repeat {
+            var query = [URLQueryItem(name: "startHistoryId", value: cursor)]
+            if let token { query.append(URLQueryItem(name: "pageToken", value: token)) }
+            let data = try await get(path: "/gmail/v1/users/me/history", queryItems: query)
+            let page = try JSONDecoder().decode(HistoryResponse.self, from: data)
+            for record in page.history ?? [] {
+                let refs = (record.messages ?? []) + (record.messagesAdded ?? []).map(\.message)
+                    + (record.messagesDeleted ?? []).map(\.message)
+                    + (record.labelsAdded ?? []).map(\.message) + (record.labelsRemoved ?? []).map(\.message)
+                for ref in refs where seen.insert(ref.id).inserted { ids.append(ref.id) }
+            }
+            latest = page.historyId
+            token = page.nextPageToken
+        } while token != nil
+        return GmailHistoryPage(messageIDs: ids, cursor: latest)
+    }
+
     public func searchMessages(query: String, maxResults: Int = 10) async throws -> [GmailMessageSummary] {
         var queryItems = [URLQueryItem(name: "maxResults", value: String(max(1, min(maxResults, 50))))]
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -96,6 +119,21 @@ public struct HTTPGmailClient: GmailClient, Sendable {
     }
 
     // MARK: Wire decoding
+
+    private struct HistoryResponse: Decodable {
+        struct Ref: Decodable { let id: String }
+        struct Change: Decodable { let message: Ref }
+        struct Record: Decodable {
+            let messages: [Ref]?
+            let messagesAdded: [Change]?
+            let messagesDeleted: [Change]?
+            let labelsAdded: [Change]?
+            let labelsRemoved: [Change]?
+        }
+        let history: [Record]?
+        let historyId: String
+        let nextPageToken: String?
+    }
 
     private struct MessageListResponse: Decodable {
         struct Ref: Decodable {

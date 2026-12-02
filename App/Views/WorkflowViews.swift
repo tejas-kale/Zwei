@@ -25,7 +25,7 @@ struct WorkflowDraftCard: View {
                 }
                 .foregroundStyle(ZweiTheme.accent)
                 Text(payload.workflow.name).font(.headline)
-                Text(payload.workflow.schedule.summary).font(.subheadline)
+                Text(payload.workflow.triggerSummary).font(.subheadline)
                 if !payload.isDeletion {
                     Text(payload.workflow.prompt).font(.callout).foregroundStyle(.secondary)
                     Text(details(payload.workflow)).font(.caption).foregroundStyle(.secondary)
@@ -71,7 +71,7 @@ struct WorkflowsSettingsSection: View {
                 ForEach(model.workflows) { workflow in
                     VStack(alignment: .leading, spacing: 10) {
                         LabeledContent(workflow.name) {
-                            Text(workflow.isPaused ? "Paused" : workflow.schedule.summary).foregroundStyle(.secondary)
+                            Text(workflow.isPaused ? "Paused" : workflow.triggerSummary).foregroundStyle(.secondary)
                         }
                         Text(workflow.prompt).font(.callout).foregroundStyle(.secondary)
                         HStack {
@@ -161,19 +161,21 @@ private struct WorkflowEditor: View {
                 TextEditor(text: $workflow.prompt).frame(minHeight: 90).accessibilityLabel("Run prompt")
                 Toggle("Paused", isOn: $workflow.isPaused)
             }
+            if workflow.schedule != nil {
             Section("Schedule") {
-                Stepper("Hour: \(workflow.schedule.hour)", value: $workflow.schedule.hour, in: 0...23)
-                Stepper("Minute: \(workflow.schedule.minute)", value: $workflow.schedule.minute, in: 0...59)
+                Stepper("Hour: \(workflow.schedule?.hour ?? 8)", value: schedule.hour, in: 0...23)
+                Stepper("Minute: \(workflow.schedule?.minute ?? 0)", value: schedule.minute, in: 0...59)
                 ForEach(WorkflowSchedule.Weekday.allCases, id: \.self) { day in
                     Toggle(dayName(day), isOn: Binding(get: {
-                        workflow.schedule.weekdays?.contains(day) ?? true
+                        schedule.wrappedValue.weekdays?.contains(day) ?? true
                     }, set: { enabled in
-                        var days = workflow.schedule.weekdays ?? Set(WorkflowSchedule.Weekday.allCases)
+                        var days = schedule.wrappedValue.weekdays ?? Set(WorkflowSchedule.Weekday.allCases)
                         if enabled { days.insert(day) } else { days.remove(day) }
                         // Keep at least one selected day; an empty set means daily in the stored model.
-                        if !days.isEmpty { workflow.schedule.weekdays = days.count == 7 ? nil : days }
+                        if !days.isEmpty { schedule.wrappedValue.weekdays = days.count == 7 ? nil : days }
                     }))
                 }
+            }
             }
             Section("Reads") {
                 ForEach(["gmail", "calendar", "github", "x"], id: \.self) { service in
@@ -199,6 +201,11 @@ private struct WorkflowEditor: View {
                         || workflow.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+    }
+
+    private var schedule: Binding<WorkflowSchedule> {
+        Binding(get: { workflow.schedule ?? WorkflowSchedule(hour: 8, minute: 0) },
+                set: { workflow.schedule = $0 })
     }
 
     private func dayName(_ day: WorkflowSchedule.Weekday) -> String {
