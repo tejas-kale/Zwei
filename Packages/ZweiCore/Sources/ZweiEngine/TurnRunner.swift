@@ -134,7 +134,7 @@ public actor TurnRunner {
             let memorySource = configuration.source
             let memoryNotes = configuration.notes
             let readerTools = ReaderTools.make(source: memorySource, notes: memoryNotes)
-                .map { $0.kitTool(calls: toolCalls) }
+                .map { $0.kitTool(calls: toolCalls, source: memorySource) }
             var extensions: [Extension] = [
                 Extension(
                     "zwei-memory",
