@@ -13,6 +13,12 @@ public enum MemoryStoreError: Error, Sendable, Equatable, LocalizedError {
     case conflictRetryExhausted(noteID: String)
     /// Cloud record could not be decoded into a Topic note.
     case invalidRecord(noteID: String)
+    /// The note changed on the server (e.g. a concurrent hand edit) since the caller read it.
+    case serverRecordChanged(latest: TopicNote)
+    /// Line index was out of range for a hand edit.
+    case invalidLineIndex(Int)
+    /// Hand edit text was empty.
+    case emptyLineEdit
 
     public var errorDescription: String? {
         switch self {
@@ -24,6 +30,12 @@ public enum MemoryStoreError: Error, Sendable, Equatable, LocalizedError {
             "Could not resolve CloudKit conflicts while saving note '\(noteID)'."
         case .invalidRecord(let noteID):
             "Could not decode Topic note record '\(noteID)'."
+        case .serverRecordChanged(let latest):
+            "Note '\(latest.title)' was updated concurrently."
+        case .invalidLineIndex(let index):
+            "Line \(index) does not exist in this note."
+        case .emptyLineEdit:
+            "Line text cannot be empty."
         }
     }
 }
@@ -83,6 +95,82 @@ public final class MemoryNoteStore: NoteStore, Sendable {
     }
 
     // MARK: CloudKit sync & conflict-merging writes
+
+    /// Returns the current known CloudKit changeTag for `id`, if loaded.
+    public func changeTag(for id: String) -> String? {
+        state.withLock { $0[id]?.changeTag }
+    }
+
+    /// Returns a snapshot of every loaded note's CloudKit changeTag, keyed by note id.
+    public func allChangeTags() -> [String: String?] {
+        state.withLock { entries in
+            var map: [String: String?] = [:]
+            for (id, entry) in entries {
+                map[id] = entry.changeTag
+            }
+            return map
+        }
+    }
+
+    /// Refreshes a single note from CloudKit into the local snapshot.
+    @discardableResult
+    public func refreshNote(id: String) async throws -> TopicNote? {
+        guard let record = try await cloud.fetch(recordType: MemoryCloudSchema.noteRecordType, id: id),
+            let note = try Self.decode(record)
+        else {
+            return state.withLock { $0[id]?.note }
+        }
+        state.withLock {
+            $0[note.id] = Entry(note: note, changeTag: record.changeTag, systemFields: record.systemFields)
+        }
+        persistCache()
+        return note
+    }
+
+    /// Saves a Topic note or Core with strict `.ifServerRecordUnchanged` semantics against `expectedChangeTag`.
+    ///
+    /// Unlike ``save(_:merge:)``, this does NOT silently merge conflicts: if either the local snapshot (e.g. a
+    /// same-device hand edit) or the server (e.g. a cross-device hand edit) has a different `changeTag`, the snapshot
+    /// is refreshed to the newer version and ``MemoryStoreError/serverRecordChanged(latest:)`` is thrown so the
+    /// Writer can re-read and revise on top.
+    @discardableResult
+    public func saveStrict(_ note: TopicNote, expectedChangeTag: String?) async throws -> TopicNote {
+        if note.isCore, note.body.count > TopicNote.coreCharacterLimit {
+            throw MemoryStoreError.coreExceedsLimit(count: note.body.count, limit: TopicNote.coreCharacterLimit)
+        }
+
+        let currentEntry = state.withLock { $0[note.id] }
+        if let currentEntry, currentEntry.changeTag != expectedChangeTag {
+            // Another writer (such as a same-device hand edit) already updated this note since the caller read it.
+            let latest = (try? await refreshNote(id: note.id)) ?? currentEntry.note
+            throw MemoryStoreError.serverRecordChanged(latest: latest)
+        }
+
+        let record = try Self.encode(
+            note,
+            changeTag: expectedChangeTag,
+            systemFields: currentEntry?.changeTag == expectedChangeTag ? currentEntry?.systemFields : nil
+        )
+        do {
+            let savedRecord = try await cloud.saveIfUnchanged(record)
+            state.withLock {
+                $0[note.id] = Entry(
+                    note: note, changeTag: savedRecord.changeTag, systemFields: savedRecord.systemFields)
+            }
+            persistCache()
+            return note
+        } catch MemoryCloudError.serverRecordChanged(let serverRecord) {
+            guard let serverNote = try Self.decode(serverRecord) else {
+                throw MemoryStoreError.invalidRecord(noteID: note.id)
+            }
+            state.withLock {
+                $0[serverNote.id] = Entry(
+                    note: serverNote, changeTag: serverRecord.changeTag, systemFields: serverRecord.systemFields)
+            }
+            persistCache()
+            throw MemoryStoreError.serverRecordChanged(latest: serverNote)
+        }
+    }
 
     /// Fetches all Topic notes and Core from CloudKit and refreshes the local snapshot.
     @discardableResult
