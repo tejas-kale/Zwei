@@ -33,6 +33,15 @@ public enum AlertPolicy {
         return timeline.needsYouPosts.count + timeline.openProposals.count
     }
 
+    /// Only known Posts can clear their Alerts. Redacted Posts are absent from the Chat fold, but their raw
+    /// envelopes still identify delivered Alerts whose previews must disappear after Forget.
+    public static func postsWhoseAlertsShouldClear(entries: [SourceEntry]) -> Set<EntryID> {
+        let timeline = ChatTimeline(entries)
+        return Set(entries.filter {
+            $0.kind == .post && ($0.isForgotten || !timeline.isUnacknowledgedPost($0))
+        }.map(\.id))
+    }
+
     /// A Turn never alerts, and a Post is already visible while Zwei is in front.
     public static func shouldShowBanner(isPost: Bool, isForeground: Bool) -> Bool {
         isPost && !isForeground

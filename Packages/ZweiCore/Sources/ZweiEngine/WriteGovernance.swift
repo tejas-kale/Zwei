@@ -27,12 +27,10 @@ public enum WritePermissionEvaluator {
             return .needsProposal(reason: "No user instruction for \(toolName)")
         }
 
-        // 1. The user's message must explicitly name the action.
-        let actionNamed = spec.actionVerbs.contains { verb in
-            containsPhrase(normalize(verb), in: normalizedMessage)
-        }
-        guard actionNamed else {
-            return .needsProposal(reason: "Action not explicitly requested")
+        // Merely mentioning an action is not permission: questions, conditions, quoted examples and denials all
+        // contain action words. Direct execution requires an affirmative request; uncertainty stays a Proposal.
+        guard explicitlyRequestsAction(spec.actionVerbs, in: normalizedMessage) else {
+            return .needsProposal(reason: "Action not affirmatively and unconditionally requested")
         }
 
         let preview = spec.preview(arguments)
@@ -79,7 +77,7 @@ public enum WritePermissionEvaluator {
         // Direct match against target hints (e.g. message ID, recipient email, repo, #issue, event ID).
         for hint in preview.targetHints {
             let normHint = normalize(hint)
-            if normHint.count >= 2 && normalizedMessage.contains(normHint) {
+            if normHint.count >= 2 && containsPhrase(normHint, in: normalizedMessage) {
                 return true
             }
         }
@@ -158,6 +156,20 @@ public enum WritePermissionEvaluator {
             .replacingOccurrences(of: "”", with: "\"")
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func explicitlyRequestsAction(_ verbs: [String], in message: String) -> Bool {
+        // Quoted material can be the content of an authorised email, but cannot itself authorise a tool call.
+        let instruction = message.replacingOccurrences(of: "\"[^\"]*\"|`[^`]*`", with: "", options: .regularExpression)
+        let blockers = ["not", "never", "don't", "dont", "do not", "cannot", "can't", "avoid",
+                        "without", "unless", "if", "except", "maybe", "perhaps", "whether"]
+        guard !blockers.contains(where: { containsPhrase($0, in: instruction) }) else { return false }
+        let polite = "(?:(?:can|could|will|would) you (?:please )?|i (?:want|need) you to |i'd like you to )?"
+        return verbs.contains { verb in
+            let action = NSRegularExpression.escapedPattern(for: normalize(verb))
+            let pattern = "^(?:please )?\(polite)\(action)(?![a-z0-9])"
+            return instruction.range(of: pattern, options: .regularExpression) != nil
+        }
     }
 
     private static func containsPhrase(_ phrase: String, in normalizedText: String) -> Bool {
@@ -348,6 +360,8 @@ public enum ProposalConfirmOutcome: Hashable, Sendable {
     case failed(SourceEntry)
     case targetChanged(freshProposal: SourceEntry)
     case alreadyClaimed(by: DeviceID)
+    /// The other device has finished; its result has not reached this Source yet.
+    case completedElsewhere(by: DeviceID)
 }
 
 /// Errors thrown by Proposal Confirm, Cancel, Retry and Undo operations.

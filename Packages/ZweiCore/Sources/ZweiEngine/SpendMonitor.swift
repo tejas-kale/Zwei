@@ -14,7 +14,7 @@ public final class SpendMonitor: Sendable {
     private let budgetProvider: (@Sendable () -> Double?)?
     private let clock: @Sendable () -> Date
     private let calendar: Calendar
-    private let spendCapNoticePosted = Mutex(false)
+    private let availabilityLock = Mutex(())
 
     public init(
         source: SourceStore,
@@ -75,18 +75,40 @@ public final class SpendMonitor: Sendable {
         try? activity.setLocalValue(Data([1]), for: localKey)
     }
 
-    /// Clears the active AI Studio stop notice flag once a Gemini call succeeds again.
+    /// Hard-stop periods persist in Source so reopened and synced runners also leave those due times missed.
+    /// An active stop ends at `.distantFuture` until a Gemini call succeeds.
+    public var aiStudioStopIntervals: [DateInterval] {
+        let entries = (try? source.entries(ofKinds: [.aiStudioStopped, .aiStudioResumed])) ?? []
+        var intervals: [DateInterval] = []
+        var start: Date?
+        for entry in entries {
+            if entry.kind == .aiStudioStopped {
+                if start == nil { start = entry.writtenAt }
+            } else if let stoppedAt = start {
+                intervals.append(DateInterval(start: stoppedAt, end: max(stoppedAt, entry.writtenAt)))
+                start = nil
+            }
+        }
+        if let start { intervals.append(DateInterval(start: start, end: .distantFuture)) }
+        return intervals
+    }
+
+    public var isAIStudioStopped: Bool { aiStudioStopIntervals.last?.end == .distantFuture }
+
+    /// Records recovery once, retaining the preceding stop period so its Runs are never caught up.
     public func recordGeminiSuccess() {
-        spendCapNoticePosted.withLock { $0 = false }
+        availabilityLock.withLock { _ in
+            guard isAIStudioStopped else { return }
+            _ = try? source.append(NewEntry(kind: .aiStudioResumed, text: ""))
+        }
     }
 
     /// Writes one self-notice Post to "Needs you" when AI Studio stops calls (HTTP 402 or persistent 429).
     public func recordAIStudioStop(detail: String, kind: GeminiErrorKind) {
         guard kind == .quotaExhausted || kind == .rateLimited else { return }
-        let shouldPost = spendCapNoticePosted.withLock { posted -> Bool in
-            if posted { return false }
-            posted = true
-            return true
+        let shouldPost = availabilityLock.withLock { _ -> Bool in
+            guard !isAIStudioStopped else { return false }
+            return (try? source.append(NewEntry(kind: .aiStudioStopped, text: ""))) != nil
         }
         guard shouldPost else { return }
 

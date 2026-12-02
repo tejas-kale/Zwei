@@ -56,6 +56,24 @@ targets:
         ZWEI_CLOUDKIT_CONDITION_NO: ""
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(ZWEI_CLOUDKIT_CONDITION_$(CODE_SIGNING_ALLOWED))"
 
+  # Runs the app's presentation model without launching a live account or creating an application window.
+  ZweiAppTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - AppTests
+      - App/AppModel.swift
+      - App/BackgroundProcessingTask.swift
+      - App/MainAppLoginItem.swift
+      - App/PostAlerts.swift
+      - App/WebAuthSession.swift
+    dependencies:
+      - package: ZweiCore
+        product: ZweiCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tejaskale.zwei.tests
+        GENERATE_INFOPLIST_FILE: YES
   NotificationService:
     type: app-extension
     platform: iOS
@@ -77,3 +95,10 @@ targets:
         ZWEI_CLOUDKIT_CONDITION_YES: ZWEI_CLOUDKIT
         ZWEI_CLOUDKIT_CONDITION_NO: ""
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(ZWEI_CLOUDKIT_CONDITION_$(CODE_SIGNING_ALLOWED))"
+schemes:
+  ZweiAppTests:
+    build:
+      targets:
+        ZweiAppTests: all
+    test:
+      targets: [ZweiAppTests]

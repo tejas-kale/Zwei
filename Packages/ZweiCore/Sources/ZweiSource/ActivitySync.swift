@@ -1,6 +1,12 @@
 import Foundation
+import CryptoKit
 import Synchronization
 import ZweiDomain
+
+private struct ActivityCallEnvelope: Codable {
+    let sequence: Int
+    let month: YearMonth
+}
 
 /// CloudKit zone, record type and encrypted-field mapping for Activity Calls.
 ///
@@ -12,6 +18,21 @@ public enum ActivitySyncSchema {
     /// CloudKit record type for one Activity Call.
     public static let callRecordType = "ActivityCall"
 
+    public static let contributionRecordType = "ActivityContribution"
+
+    static func snapshotID(_ snapshot: ActivitySnapshot) -> CloudRecordID {
+        let key = "\(snapshot.origin)/\(snapshot.month.key)/\(snapshot.bucket.rawValue)"
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return CloudRecordID(zoneName: zoneName, type: contributionRecordType,
+                             name: "contribution-\(digest)-\(snapshot.sequence)")
+    }
+
+    static func snapshotRecord(_ snapshot: ActivitySnapshot) throws -> CloudRecord {
+        var record = CloudRecord(id: snapshotID(snapshot))
+        record[encrypted: .payload] = .data(try JSONEncoder().encode(snapshot))
+        return record
+    }
+
     public static func recordID(for id: UUID) -> CloudRecordID {
         CloudRecordID(zoneName: zoneName, type: callRecordType, name: id.uuidString)
     }
@@ -19,11 +40,18 @@ public enum ActivitySyncSchema {
     /// Encodes an ``ActivityCall`` as a ``CloudRecord``, putting minimal envelope metadata in plain fields and the
     /// entire Call payload in end-to-end encrypted fields.
     public static func record(for call: ActivityCall) throws -> CloudRecord {
+        try record(for: call, contribution: nil)
+    }
+
+    static func record(for call: ActivityCall, contribution: ActivityContribution?) throws -> CloudRecord {
         var record = CloudRecord(id: recordID(for: call.id))
         record[plain: .kind] = .string(callRecordType)
         record[plain: .writtenAt] = .date(call.startedAt)
         record[plain: .device] = .string(call.device.rawValue)
         record[encrypted: .payload] = .data(try JSONEncoder().encode(call))
+        if let contribution, let sequence = contribution.sequence {
+            record[encrypted: .text] = .data(try JSONEncoder().encode(ActivityCallEnvelope(sequence: sequence, month: contribution.month)))
+        }
         return record
     }
 
@@ -58,7 +86,7 @@ public actor ActivitySync {
     public func start() async throws {
         guard engine == nil else { return }
 
-        _ = try? activity.pruneCallsOlderThan(days: ActivityStore.retentionDays)
+        try activity.pruneCallsOlderThan(days: ActivityStore.retentionDays)
 
         let savedState = try activity.localValue(for: Self.engineStateKey)
         let bridge = DelegateBridge(owner: self)
@@ -77,6 +105,7 @@ public actor ActivitySync {
         }
 
         await enqueuePendingLocalCalls()
+        await enqueueRetentionChanges()
     }
 
     public func stop() async {
@@ -95,7 +124,9 @@ public actor ActivitySync {
 
     public func sendChanges() async throws {
         guard let engine else { return }
+        try activity.pruneCallsOlderThan()
         await enqueuePendingLocalCalls()
+        await enqueueRetentionChanges()
         try await engine.sendChanges()
     }
 
@@ -128,6 +159,17 @@ public actor ActivitySync {
         }
     }
 
+    private func enqueueRetentionChanges() async {
+        guard let engine else { return }
+        let snapshots = (try? activity.snapshotsForLocalCalls()) ?? []
+        let uploaded = (try? activity.uploadedSnapshotNames()) ?? []
+        let deletions = (try? activity.expiredCallIDs()) ?? []
+        let obsolete = (try? activity.obsoleteSnapshotNames()) ?? []
+        await engine.add(pendingRecordZoneChanges: snapshots.filter { !uploaded.contains(ActivitySyncSchema.snapshotID($0).name) }.map { .saveRecord(ActivitySyncSchema.snapshotID($0)) }
+            + deletions.map { .deleteRecord(ActivitySyncSchema.recordID(for: $0)) }
+            + obsolete.map { .deleteRecord(CloudRecordID(zoneName: ActivitySyncSchema.zoneName, type: ActivitySyncSchema.contributionRecordType, name: $0)) })
+    }
+
     // MARK: SyncEngineDelegate forwarding
 
     private func handleEvent(_ event: SyncEngineEvent) async {
@@ -137,20 +179,45 @@ public actor ActivitySync {
 
         case .fetchedRecordZoneChanges(let modifications, _):
             for record in modifications {
+                if record.id.type == ActivitySyncSchema.contributionRecordType,
+                   let data = record[encrypted: .payload]?.data,
+                   let snapshot = try? JSONDecoder().decode(ActivitySnapshot.self, from: data),
+                   record.id == ActivitySyncSchema.snapshotID(snapshot) {
+                    try? activity.confirmedSnapshot(snapshot, name: record.id.name)
+                    continue
+                }
                 guard let call = try? ActivitySyncSchema.call(from: record) else { continue }
                 remoteInserted.insert(call.id)
-                let inserted = (try? activity.insert(call)) ?? false
+                let envelope = record[encrypted: .text]?.data.flatMap { try? JSONDecoder().decode(ActivityCallEnvelope.self, from: $0) }
+                let inserted = (try? activity.insert(call, sequence: envelope?.sequence, month: envelope?.month)) ?? false
                 if !inserted {
                     remoteInserted.remove(call.id)
                 }
             }
+            _ = try? activity.pruneCallsOlderThan()
+            await enqueueRetentionChanges()
 
         case .sentDatabaseChanges(let savedZones, _, _, _):
             if savedZones.contains(ActivitySyncSchema.zoneName) {
                 try? activity.setLocalValue(Data([1]), for: Self.zoneCreatedKey)
             }
 
-        case .sentRecordZoneChanges(_, let failedSaves, _, _):
+        case .sentRecordZoneChanges(let saved, let failedSaves, let deleted, let failedDeletes):
+            for record in saved where record.id.type == ActivitySyncSchema.contributionRecordType {
+                if let data = record[encrypted: .payload]?.data,
+                   let snapshot = try? JSONDecoder().decode(ActivitySnapshot.self, from: data) {
+                    try? activity.confirmedSnapshot(snapshot, name: record.id.name)
+                }
+            }
+            for id in deleted where id.type == ActivitySyncSchema.contributionRecordType { try? activity.forgetSnapshotName(id.name) }
+            for id in deleted where id.type == ActivitySyncSchema.callRecordType {
+                if let uuid = UUID(uuidString: id.name) { try? activity.markCloudCallDeleted(uuid) }
+            }
+            for failure in failedDeletes where failure.code == .unknownItem {
+                if failure.recordID.type == ActivitySyncSchema.contributionRecordType { try? activity.forgetSnapshotName(failure.recordID.name) }
+                if let uuid = UUID(uuidString: failure.recordID.name) { try? activity.markCloudCallDeleted(uuid) }
+            }
+            await enqueueRetentionChanges()
             var needsZoneSave = false
             var retryRecords: [PendingRecordZoneChange] = []
             for failure in failedSaves {
@@ -159,6 +226,13 @@ public actor ActivitySync {
                     needsZoneSave = true
                     retryRecords.append(.saveRecord(failure.record.id))
                 case .serverRecordChanged:
+                    if failure.record.id.type == ActivitySyncSchema.contributionRecordType,
+                       let data = failure.serverRecord?[encrypted: .payload]?.data,
+                       let snapshot = try? JSONDecoder().decode(ActivitySnapshot.self, from: data),
+                       ActivitySyncSchema.snapshotID(snapshot) == failure.record.id {
+                        try? activity.confirmedSnapshot(snapshot, name: failure.record.id.name)
+                        await enqueueRetentionChanges()
+                    }
                     if let serverRecord = failure.serverRecord,
                         let call = try? ActivitySyncSchema.call(from: serverRecord)
                     {
@@ -183,7 +257,9 @@ public actor ActivitySync {
                 try? activity.setLocalValue(nil, for: Self.zoneCreatedKey)
                 await engine?.add(pendingDatabaseChanges: [.saveZone(ActivitySyncSchema.zoneName)])
                 enqueuedInSession.removeAll()
+                try? activity.resetUploadedSnapshots()
                 await enqueuePendingLocalCalls()
+                await enqueueRetentionChanges()
             }
         }
     }
@@ -196,11 +272,19 @@ public actor ActivitySync {
         for change in pendingChanges {
             switch change {
             case .saveRecord(let id):
+                if id.type == ActivitySyncSchema.contributionRecordType {
+                    let snapshots = (try? activity.snapshotsForLocalCalls()) ?? []
+                    if let snapshot = snapshots.first(where: { ActivitySyncSchema.snapshotID($0) == id }),
+                       let record = try? ActivitySyncSchema.snapshotRecord(snapshot) {
+                        recordsToSave.append(record)
+                    } else { staleChanges.append(change) }
+                    continue
+                }
                 guard id.zoneName == ActivitySyncSchema.zoneName,
                     id.type == ActivitySyncSchema.callRecordType,
                     let uuid = UUID(uuidString: id.name),
                     let call = try? activity.call(uuid),
-                    let record = try? ActivitySyncSchema.record(for: call)
+                    let record = try? ActivitySyncSchema.record(for: call, contribution: activity.contribution(for: uuid))
                 else {
                     staleChanges.append(change)
                     continue

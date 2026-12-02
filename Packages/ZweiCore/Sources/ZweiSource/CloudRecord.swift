@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import ZweiDomain
 
 /// One field value, in the types CloudKit stores natively.
@@ -7,11 +8,20 @@ public enum CloudValue: Sendable, Hashable, Codable {
     case int(Int)
     case date(Date)
     case data(Data)
+    /// Decrypted bytes transported as a private-database CKAsset, whose key CloudKit encrypts automatically.
+    case asset(Data)
 
     public var string: String? { if case .string(let value) = self { value } else { nil } }
     public var int: Int? { if case .int(let value) = self { value } else { nil } }
     public var date: Date? { if case .date(let value) = self { value } else { nil } }
-    public var data: Data? { if case .data(let value) = self { value } else { nil } }
+    public var data: Data? {
+        switch self { case .data(let value), .asset(let value): value; default: nil }
+    }
+
+    /// Keep small content in encryptedValues; assets are excluded from CloudKit's inline record-size limit.
+    public static func encryptedBytes(_ bytes: Data, inlineLimit: Int = 64 * 1024) -> CloudValue {
+        bytes.count > inlineLimit ? .asset(bytes) : .data(bytes)
+    }
 }
 
 /// A record's identity in the user's CloudKit private database: its zone, record type and record name.
@@ -90,6 +100,33 @@ public enum SourceSyncSchema {
     public static let legacyZoneName = "Chats"
     /// CloudKit record type for one Source entry.
     public static let entryRecordType = "SourceEntry"
+    public static let itemContentRecordType = "ItemContent"
+    private static let itemContentPrefix = "item-content-"
+
+    /// Body records use an opaque version identity, shared by every Source entry referring to that version.
+    public static func recordID(for version: ItemVersionID) -> CloudRecordID {
+        let digest = SHA256.hash(data: Data(version.rawValue.utf8)).map { String(format: "%02x", $0) }.joined()
+        return CloudRecordID(zoneName: zoneName, type: itemContentRecordType, name: itemContentPrefix + digest)
+    }
+
+    /// CKSyncEngine persists record IDs without types. The reserved prefix restores the content record type.
+    public static func recordType(forRecordName name: String) -> String {
+        name.hasPrefix(itemContentPrefix) ? itemContentRecordType : entryRecordType
+    }
+
+    public static func record(for content: ItemContent) throws -> CloudRecord {
+        var record = CloudRecord(id: recordID(for: content.versionID))
+        record[encrypted: .payload] = .encryptedBytes(try JSONEncoder().encode(content))
+        return record
+    }
+
+    public static func itemContent(from record: CloudRecord) throws -> ItemContent? {
+        guard record.id.zoneName == zoneName, record.id.type == itemContentRecordType,
+              let data = record[encrypted: .payload]?.data else { return nil }
+        let content = try JSONDecoder().decode(ItemContent.self, from: data)
+        guard record.id == recordID(for: content.versionID) else { return nil }
+        return content
+    }
 
     /// The CloudKit record identity for a Source entry: record name equals the entry's UUID string.
     public static func recordID(for id: EntryID) -> CloudRecordID {

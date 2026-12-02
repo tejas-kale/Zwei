@@ -37,6 +37,8 @@ public actor SourceSync {
     private var remoteInserted: Set<EntryID> = []
     /// Entry IDs already enqueued in this session, avoiding duplicate pending saves.
     private var enqueuedInSession: Set<EntryID> = []
+    private var enqueuedContent: Set<ItemVersionID> = []
+    private var contentVersions: [String: ItemVersionID] = [:]
 
     public init(
         source: SourceStore, engineFactory: @escaping SyncEngineFactory,
@@ -72,6 +74,10 @@ public actor SourceSync {
     public func start() async throws {
         guard engine == nil else { return }
 
+        // Restore content identities before the driver can ask for a persisted pending batch.
+        for content in try source.itemContents() {
+            contentVersions[SourceSyncSchema.recordID(for: content.versionID).name] = content.versionID
+        }
         let savedState = try source.localValue(for: Self.engineStateKey)
         let bridge = DelegateBridge(owner: self)
         let driver = try engineFactory(savedState, bridge)
@@ -97,6 +103,7 @@ public actor SourceSync {
 
         // Enqueue any local entries written before sync started.
         await enqueuePendingLocalEntries()
+        await enqueuePendingItemContents()
     }
 
     /// Stops watching local changes and shuts down the sync engine driver.
@@ -119,6 +126,7 @@ public actor SourceSync {
     public func sendChanges() async throws {
         guard let engine else { return }
         await enqueuePendingLocalEntries()
+        await enqueuePendingItemContents()
         try await engine.sendChanges()
     }
 
@@ -165,17 +173,56 @@ public actor SourceSync {
         enqueuedInSession.insert(entry.id)
         _ = pushDecision(for: entry)
         _ = suppressMacDecision(for: entry)
+        if entry.item != nil { await enqueuePendingItemContents() }
         await engine?.add(
             pendingRecordZoneChanges: [.saveRecord(SourceSyncSchema.recordID(for: entry.id))]
-                + Self.redactionDeletes(for: entry))
+                + redactionDeletes(for: entry))
         saveLastEnqueuedID(entry.id)
     }
 
     /// A Forgotten marker written here also deletes the CloudKit records of the entries it redacts, whichever device
     /// wrote them, so no content stays in iCloud. Other devices redact on receiving the marker.
-    private static func redactionDeletes(for entry: SourceEntry) -> [PendingRecordZoneChange] {
+    private func redactionDeletes(for entry: SourceEntry) -> [PendingRecordZoneChange] {
         guard entry.kind == .forgotten, let forget = entry.forget else { return [] }
-        return forget.entryIDs.map { .deleteRecord(SourceSyncSchema.recordID(for: $0)) }
+        return Set(forget.entryIDs + source.redactedEntryIDs()).map { .deleteRecord(SourceSyncSchema.recordID(for: $0)) }
+            + ((try? source.redactedItemVersionIDs()) ?? []).map { .deleteRecord(SourceSyncSchema.recordID(for: $0)) }
+    }
+
+    private func enqueuePendingItemContents() async {
+        guard let engine else { return }
+        var changes: [PendingRecordZoneChange] = []
+        for content in (try? source.itemContents()) ?? [] {
+            contentVersions[SourceSyncSchema.recordID(for: content.versionID).name] = content.versionID
+            if enqueuedContent.insert(content.versionID).inserted {
+                changes.append(.saveRecord(SourceSyncSchema.recordID(for: content.versionID)))
+            }
+        }
+        changes += ((try? source.redactedItemVersionIDs()) ?? []).map { .deleteRecord(SourceSyncSchema.recordID(for: $0)) }
+        if !changes.isEmpty { await engine.add(pendingRecordZoneChanges: changes) }
+    }
+
+    private func receive(_ record: CloudRecord) async {
+        if let content = try? SourceSyncSchema.itemContent(from: record) {
+            // Save also remembers rejected versions, so replayed assets are removed from the cloud.
+            let forgotten = (try? source.isForgottenItem(service: content.service, serviceID: content.serviceID)) == true
+            _ = try? source.saveItemContent(content)
+            if forgotten {
+                await engine?.add(pendingRecordZoneChanges: [.deleteRecord(record.id)])
+            } else {
+                contentVersions[record.id.name] = content.versionID
+                enqueuedContent.insert(content.versionID)
+            }
+            return
+        }
+        guard let entry = try? SourceSyncSchema.entry(from: record) else { return }
+        remoteInserted.insert(entry.id)
+        let inserted = (try? source.insert(entry)) ?? false
+        if !inserted { remoteInserted.remove(entry.id) }
+        if entry.kind == .forgotten {
+            await engine?.add(pendingRecordZoneChanges: redactionDeletes(for: entry))
+        } else if (try? source.entry(entry.id))?.isForgotten == true {
+            await engine?.add(pendingRecordZoneChanges: [.deleteRecord(record.id)])
+        }
     }
 
     private func enqueuePendingLocalEntries() async {
@@ -190,7 +237,7 @@ public actor SourceSync {
                 _ = pushDecision(for: entry)
                 _ = suppressMacDecision(for: entry)
                 toSave.append(.saveRecord(SourceSyncSchema.recordID(for: entry.id)))
-                toSave.append(contentsOf: Self.redactionDeletes(for: entry))
+                toSave.append(contentsOf: redactionDeletes(for: entry))
             }
             newestLocalID = entry.id
         }
@@ -222,14 +269,13 @@ public actor SourceSync {
             try? source.setLocalValue(data, for: Self.engineStateKey)
 
         case .fetchedRecordZoneChanges(let modifications, _):
-            for record in modifications {
-                guard let entry = try? SourceSyncSchema.entry(from: record) else { continue }
-                remoteInserted.insert(entry.id)
-                let inserted = (try? source.insert(entry)) ?? false
-                if !inserted {
-                    remoteInserted.remove(entry.id)
-                }
-            }
+            // Forget wins even when an old asset and its marker arrive in the same fetch. Bodies are available
+            // before Item entries are announced to readers, regardless of CloudKit's record ordering.
+            let markers = modifications.filter { (try? SourceSyncSchema.entry(from: $0))?.kind == .forgotten }
+            for record in markers { await receive(record) }
+            for record in modifications where record.id.type == SourceSyncSchema.itemContentRecordType { await receive(record) }
+            for record in modifications where record.id.type != SourceSyncSchema.itemContentRecordType
+                && (try? SourceSyncSchema.entry(from: record))?.kind != .forgotten { await receive(record) }
 
         case .sentDatabaseChanges(let savedZones, _, let deletedZones, let failedZoneDeletes):
             if savedZones.contains(SourceSyncSchema.zoneName) {
@@ -254,13 +300,7 @@ public actor SourceSync {
                     retryRecords.append(.saveRecord(failure.record.id))
                 case .serverRecordChanged:
                     // Source entries are append-only: accept the server copy if present.
-                    if let serverRecord = failure.serverRecord,
-                        let entry = try? SourceSyncSchema.entry(from: serverRecord)
-                    {
-                        remoteInserted.insert(entry.id)
-                        let inserted = (try? source.insert(entry)) ?? false
-                        if !inserted { remoteInserted.remove(entry.id) }
-                    }
+                    if let serverRecord = failure.serverRecord { await receive(serverRecord) }
                 case .unknownItem, .networkUnavailable, .notAuthenticated, .other:
                     break
                 }
@@ -279,8 +319,10 @@ public actor SourceSync {
                 try? source.setLocalValue(nil, for: Self.sourceZoneCreatedKey)
                 await engine?.add(pendingDatabaseChanges: [.saveZone(SourceSyncSchema.zoneName)])
                 enqueuedInSession.removeAll()
+                enqueuedContent.removeAll()
                 try? source.setLocalValue(nil, for: Self.lastEnqueuedIDKey)
                 await enqueuePendingLocalEntries()
+                await enqueuePendingItemContents()
             case .signOut, .switchAccounts:
                 break
             }
@@ -295,6 +337,16 @@ public actor SourceSync {
         for change in pendingChanges {
             switch change {
             case .saveRecord(let id):
+                if id.type == SourceSyncSchema.itemContentRecordType {
+                    if let version = contentVersions[id.name], let content = try? source.itemContent(for: version),
+                       let record = try? SourceSyncSchema.record(for: content) {
+                        recordsToSave.append(record)
+                    } else {
+                        // Forget can erase a body after it was queued; never upload its earlier asset.
+                        recordIDsToDelete.append(id)
+                    }
+                    continue
+                }
                 guard id.zoneName == SourceSyncSchema.zoneName,
                     id.type == SourceSyncSchema.entryRecordType,
                     let uuid = UUID(uuidString: id.name),

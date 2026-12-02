@@ -237,6 +237,7 @@ public actor TurnRunner {
             let memoryNotes = configuration.notes
             let workingContextPolicy = configuration.workingContext
             let writerCursor = configuration.writerCursor
+            let prepareForCompaction = configuration.prepareForCompaction
             let readerTools = ReaderTools.make(source: memorySource, notes: memoryNotes)
                 .map { $0.kitTool(calls: toolCalls, source: memorySource, activity: activityRecorder) }
             var extensions: [Extension] = [
@@ -274,7 +275,10 @@ public actor TurnRunner {
                             message, usageOverride: override, in: context.conversationId)
                     }
                     Hook.beforeCompact { request, _ in
-                        await CompactionSummarizer.beforeCompact(
+                        // Cold Turns prepare before choosing their cut. The kit can also start threshold or
+                        // overflow compactions itself, including during a Turn: those must run the Writer too.
+                        if request.reason != .manual { await prepareForCompaction?() }
+                        return await CompactionSummarizer.beforeCompact(
                             request: request,
                             source: memorySource,
                             notes: memoryNotes,
@@ -728,6 +732,8 @@ public actor TurnRunner {
         let trackedUsage = conversation.flatMap { usageTracker.take($0.id) }
         switch outcome {
         case .answered(let text, let author, let usage):
+            // Recovery is operational state even when Activity recording is disabled.
+            spendMonitor.recordGeminiSuccess()
             draft.text = text
             draft.author = author ?? draft.author
             draft.status = .complete

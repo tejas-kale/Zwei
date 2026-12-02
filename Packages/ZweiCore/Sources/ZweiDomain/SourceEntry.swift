@@ -34,6 +34,9 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let post = EntryKind(rawValue: "post")
     /// Appended silently after a Writer run, holding Recent and the Topic notes list for working context.
     public static let memoryUpdated = EntryKind(rawValue: "memoryUpdated")
+    /// Content-free operational markers: Runs due while AI Studio has stopped calls remain missed after recovery.
+    public static let aiStudioStopped = EntryKind(rawValue: "aiStudioStopped")
+    public static let aiStudioResumed = EntryKind(rawValue: "aiStudioResumed")
     /// An emoji Reaction attached to a message, reply or Post. Its target is that entry; its text is the emoji.
     public static let reaction = EntryKind(rawValue: "reaction")
     /// A hand edit saved from the Library ("Your edit"), replacing the edited line's previous citations.

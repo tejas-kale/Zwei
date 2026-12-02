@@ -104,7 +104,7 @@ struct WorkflowsSettingsSection: View {
             Text("Workflows")
         } footer: {
             Text(
-                "Workflows run on your Mac, which opens at login and stays in the menu bar with its window closed. Each Run ends in at most one Post in the Chat. A Run due while the Mac sleeps happens when it wakes, and its Post says it was late; your iPhone also catches up on overdue Runs when you open Zwei."
+                "Workflows run on your Mac, which opens at login and stays in the menu bar with its window closed. Each Run ends in at most one Post in the Chat. A Run due while the Mac sleeps happens when it wakes, and its Post says it was late; your iPhone also catches up on overdue Runs when you open Zwei. Spend values in recent Runs are estimates."
             )
         }
         .sheet(item: $editing) { workflow in

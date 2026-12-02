@@ -59,7 +59,7 @@ public enum WorkflowTools {
                     "prompt": "What the Run should do",
                     "service": "gmail, calendar or github",
                     "sentence": "Plain sentence describing the Watch",
-                    "filter": "Gmail search, Calendar free text, or GitHub all:true/all:false",
+                    "filter": "Gmail search, Calendar free text, or GitHub all:true/all:false and participating:true/participating:false (space-separated)",
                     "connectors": "Comma-separated connectors the Run may read, or none",
                     "brain": "auto, lite, hydrogen or neon"
                 ]

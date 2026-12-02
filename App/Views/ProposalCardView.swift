@@ -121,7 +121,7 @@ struct ProposalCardView: View {
                     .controlSize(.small)
                 Spacer()
             }
-        case .completed, .cancelled, .superseded:
+        case .completed, .completedElsewhere, .cancelled, .superseded:
             EmptyView()
         }
     }
@@ -135,7 +135,7 @@ struct ProposalCardView: View {
         switch state {
         case .open: "checkmark.shield"
         case .confirmed: "arrow.triangle.2.circlepath"
-        case .completed: "checkmark.circle.fill"
+        case .completed, .completedElsewhere: "checkmark.circle.fill"
         case .partiallyFailed, .failed: "exclamationmark.triangle.fill"
         case .cancelled: "xmark.circle"
         case .superseded: "arrow.uturn.right.circle"
@@ -145,7 +145,7 @@ struct ProposalCardView: View {
     private var headerColor: Color {
         switch state {
         case .open, .confirmed: ZweiTheme.accent
-        case .completed: .green
+        case .completed, .completedElsewhere: .green
         case .partiallyFailed, .failed: .orange
         case .cancelled, .superseded: .secondary
         }
@@ -163,7 +163,7 @@ struct ProposalCardView: View {
         switch state {
         case .open: "Needs you"
         case .confirmed: "Confirmed"
-        case .completed: "Done"
+        case .completed, .completedElsewhere: "Done"
         case .partiallyFailed: "Partial failure"
         case .failed: "Failed"
         case .cancelled: "Cancelled"
@@ -175,7 +175,7 @@ struct ProposalCardView: View {
         switch state {
         case .open: ZweiTheme.accent
         case .confirmed: .blue
-        case .completed: .green
+        case .completed, .completedElsewhere: .green
         case .partiallyFailed, .failed: .orange
         case .cancelled, .superseded: .secondary
         }

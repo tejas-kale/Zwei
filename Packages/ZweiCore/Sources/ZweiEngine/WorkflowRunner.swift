@@ -13,6 +13,8 @@ public enum WorkflowRunOutcome: Hashable, Sendable {
     case posted(ZweiDomain.EntryID)
     /// Nothing worth posting.
     case quiet
+    /// AI Studio stopped calls: this due time is settled without a Post or a catch-up Run.
+    case missed
     /// The Run failed; another attempt is due at `retryAt` (nil if the claim could not be updated).
     case failed(reason: String, retryAt: Date?)
     /// The last attempt failed: this device posted the failure notice.
@@ -106,11 +108,13 @@ public actor WorkflowRunner {
     private let configuration: Configuration
     private let claims: WorkflowClaimManager
     private let router: any BrainRouter
+    private let spendMonitor: SpendMonitor
     private var isRunning = false
 
     public init(_ configuration: Configuration) {
         self.configuration = configuration
         claims = WorkflowClaimManager(cloud: configuration.cloud)
+        spendMonitor = SpendMonitor(source: configuration.source, activity: configuration.activity, clock: configuration.clock)
         if let router = configuration.router {
             self.router = router
         } else {
@@ -257,6 +261,18 @@ public actor WorkflowRunner {
             }
             renewer.cancel()
             await renewer.value
+            var settledState = state
+            for (_, handled) in fresh {
+                settledState.handled.removeAll { $0.key == handled.key }
+                settledState.handled.append(handled)
+            }
+            if spendMonitor.isAIStudioStopped || (pending != nil && spendMonitor.aiStudioStopIntervals.contains(where: { $0.start <= claim.dueAt && claim.dueAt < $0.end })) {
+                do {
+                    try await claims.finish(active.withLock { $0 }, now: configuration.clock(), watchState: settledState, missed: true)
+                    outcomes.append(.missed)
+                } catch { outcomes.append(.failed(reason: "Watch could not settle", retryAt: nil)) }
+                continue
+            }
             if pending == nil {
                 do {
                     let staged = try await claims.stageWatch(active.withLock { $0 }, pending: WatchPending(spec: watch, cursor: batch.cursor, items: batch.items))
@@ -277,8 +293,7 @@ public actor WorkflowRunner {
             if (try? configuration.source.entry(postID)) != nil {
                 runRenewer.cancel()
                 await runRenewer.value
-                for (_, handled) in fresh { state.handled.removeAll { $0.key == handled.key }; state.handled.append(handled) }
-                try? await claims.finish(active.withLock { $0 }, now: configuration.clock(), watchState: state)
+                try? await claims.finish(active.withLock { $0 }, now: configuration.clock(), watchState: settledState)
                 continue
             }
             let result = await execute(workflow, claim: claim, postID: postID, matched: fresh.map(\.0))
@@ -290,16 +305,15 @@ public actor WorkflowRunner {
                 do {
                     let post = try configuration.source.append(draft)
                     if var proposal { proposal.target = post.id; try configuration.source.append(proposal) }
-                    for (_, handled) in fresh { state.handled.removeAll { $0.key == handled.key }; state.handled.append(handled) }
-                    try await claims.finish(held, now: configuration.clock(), watchState: state)
+                    try await claims.finish(held, now: configuration.clock(), watchState: settledState)
                     outcomes.append(.posted(post.id))
                 } catch { outcomes.append(.failed(reason: "Watch could not settle", retryAt: nil)) }
             case .quiet:
-                for (_, handled) in fresh { state.handled.removeAll { $0.key == handled.key }; state.handled.append(handled) }
-                do { try await claims.finish(held, now: configuration.clock(), watchState: state); outcomes.append(.quiet) }
+                do { try await claims.finish(held, now: configuration.clock(), watchState: settledState); outcomes.append(.quiet) }
                 catch { outcomes.append(.failed(reason: "Watch could not settle", retryAt: nil)) }
             case .failed(let reason):
-                outcomes.append(await fail(workflow, due: claim.dueAt, claim: held, reason: reason))
+                outcomes.append(await fail(workflow, due: claim.dueAt, claim: held, reason: reason,
+                    postID: postID, watchState: settledState))
             }
         }
         return outcomes
@@ -317,6 +331,10 @@ public actor WorkflowRunner {
             claim = claimed
         } catch {
             return nil
+        }
+        if spendMonitor.isAIStudioStopped || spendMonitor.aiStudioStopIntervals.contains(where: { $0.start <= due && due < $0.end }) {
+            try? await claims.finish(claim, now: configuration.clock(), missed: true)
+            return .missed
         }
         let postID = Self.postID(workflowID: workflow.id, due: due)
         if (try? source.entry(postID)) != nil {
@@ -366,21 +384,34 @@ public actor WorkflowRunner {
         }
     }
 
-    private func fail(_ workflow: Workflow, due: Date, claim: WorkflowClaim, reason: String) async -> WorkflowRunOutcome {
+    private func fail(
+        _ workflow: Workflow, due: Date, claim: WorkflowClaim, reason: String,
+        postID: SourceEntryID? = nil, watchState: WatchState? = nil
+    ) async -> WorkflowRunOutcome {
         let now = configuration.clock()
         do {
-            switch try await claims.fail(claim, now: now, policy: configuration.retryPolicy) {
-            case .willRetry(let at):
-                return .failed(reason: reason, retryAt: at)
-            case .gaveUp:
-                let notice = try configuration.source.append(
-                    NewEntry(
-                        kind: .post,
-                        text: "\(workflow.name): Run failed. \(reason)",
-                        post: PostPayload(
-                            workflowID: workflow.id, workflowName: workflow.name, isFailure: true, dueAt: due),
-                        id: Self.postID(workflowID: workflow.id, due: due)))
-                return .gaveUp(notice.id)
+            let kind = GeminiErrorClassifier.classify(reason)
+            if kind == .quotaExhausted || (kind == .rateLimited && claim.lastFailureKind == "rateLimited") {
+                spendMonitor.recordAIStudioStop(detail: reason, kind: kind)
+                try await claims.finish(claim, now: now, watchState: watchState, missed: true)
+                return .missed
+            }
+            if claim.attempts >= configuration.retryPolicy.maxAttempts {
+                let id = postID ?? Self.postID(workflowID: workflow.id, due: due)
+                // Persist the deterministic failure Post before settling the claim: a crash can safely retry
+                // this batch and find its Post, but must never finish a batch whose notice was lost.
+                if try configuration.source.entry(id) == nil {
+                    try configuration.source.append(NewEntry(
+                        kind: .post, text: "\(workflow.name): Run failed. \(reason)",
+                        post: PostPayload(workflowID: workflow.id, workflowName: workflow.name, isFailure: true,
+                            runID: id.description, dueAt: due, attempt: claim.attempts), id: id))
+                }
+                try await claims.finish(claim, now: now, watchState: watchState)
+                return .gaveUp(id)
+            }
+            switch try await claims.fail(claim, now: now, policy: configuration.retryPolicy, failureKind: String(describing: kind)) {
+            case .willRetry(let at): return .failed(reason: reason, retryAt: at)
+            case .gaveUp: return .failed(reason: reason, retryAt: nil)
             }
         } catch {
             return .failed(reason: reason, retryAt: nil)
@@ -401,9 +432,12 @@ public actor WorkflowRunner {
         let due = claim.dueAt
         // One late Run covers every Schedule time since the last settled one (or since the Workflow began).
         let coveredSince = [claim.previousDueAt, workflow.activeSince].compactMap { $0 }.max()
+        let stoppedIntervals = spendMonitor.aiStudioStopIntervals
         let covered =
             coveredSince.flatMap {
-                workflow.schedule?.dueTimes(after: $0, through: due, calendar: configuration.calendar).count
+                workflow.schedule?.dueTimes(after: $0, through: due, calendar: configuration.calendar).filter { due in
+                    !stoppedIntervals.contains { $0.start <= due && due < $0.end }
+                }.count
             } ?? 1
         let runID = postID.description
         let earlier = ChatTimeline(
@@ -460,7 +494,27 @@ public actor WorkflowRunner {
         if let pinned = workflow.pinnedBrain {
             brain = pinned
         } else {
-            let routed = (try? await router.route(message: workflow.prompt, recentEntries: [])) ?? .hydrogen
+            let startedAt = configuration.clock()
+            let start = ContinuousClock.now
+            let routed: Brain
+            let outcome: CallOutcome
+            var routingStop: String?
+            do {
+                routed = try await router.route(message: workflow.prompt, recentEntries: [])
+                outcome = .succeeded
+            } catch {
+                routed = .hydrogen
+                outcome = .failed(reason: "routing_failed")
+                if case Decision1Error.httpError(let status, let body) = error {
+                    let detail = "\(status) \(body)"
+                    if GeminiErrorClassifier.classify(detail) == .quotaExhausted { routingStop = detail }
+                }
+            }
+            _ = try? configuration.activity?.record(ActivityCall(
+                startedAt: startedAt, device: source.device, kind: .routing, source: .routing,
+                reference: .run(runID), estimatedCostUSD: 0,
+                latencyMs: ActivityRecorder.elapsedMs(since: start), outcome: outcome))
+            if let routingStop { return .failed(routingStop) }
             brain = routed == .neon ? .hydrogen : routed
         }
 
@@ -554,6 +608,7 @@ public actor WorkflowRunner {
             case .failed(let detail):
                 return .failed(detail)
             case .answered(let text, let author, _):
+                spendMonitor.recordGeminiSuccess()
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let quiet = trimmed.isEmpty || trimmed == Self.nothingToPost
                 if quiet && staged.isEmpty { return .quiet }

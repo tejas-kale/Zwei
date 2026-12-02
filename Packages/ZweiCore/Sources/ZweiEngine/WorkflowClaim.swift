@@ -19,16 +19,19 @@ public struct WorkflowClaim: Hashable, Sendable {
     /// No device may retry before this.
     public var nextRetryAt: Date?
     public var finished: Bool
+    public var missed: Bool
     /// The due time settled before this one, if any: a late Run covers every Schedule time after it (§5.11).
     public var previousDueAt: Date?
     public var watchState: WatchState?
     public var watchPending: WatchPending?
+    /// A content-free classifier category used to distinguish repeated rate limits from other failures.
+    public var lastFailureKind: String?
     public var changeTag: String?
     public var systemFields: Data?
 
     public init(
         workflowID: String, dueAt: Date, holder: DeviceID, expiresAt: Date, attempts: Int, nextRetryAt: Date? = nil,
-        finished: Bool = false, previousDueAt: Date? = nil, watchState: WatchState? = nil, watchPending: WatchPending? = nil, changeTag: String? = nil, systemFields: Data? = nil
+        finished: Bool = false, missed: Bool = false, previousDueAt: Date? = nil, watchState: WatchState? = nil, watchPending: WatchPending? = nil, lastFailureKind: String? = nil, changeTag: String? = nil, systemFields: Data? = nil
     ) {
         self.workflowID = workflowID
         self.dueAt = dueAt
@@ -37,9 +40,11 @@ public struct WorkflowClaim: Hashable, Sendable {
         self.attempts = attempts
         self.nextRetryAt = nextRetryAt
         self.finished = finished
+        self.missed = missed
         self.previousDueAt = previousDueAt
         self.watchState = watchState
         self.watchPending = watchPending
+        self.lastFailureKind = lastFailureKind
         self.changeTag = changeTag
         self.systemFields = systemFields
     }
@@ -143,9 +148,10 @@ public struct WorkflowClaimManager: Sendable {
     }
 
     /// Settles the due time: the Run posted, ended quiet, or gave up after its notice.
-    public func finish(_ claim: WorkflowClaim, now: Date, watchState: WatchState? = nil) async throws {
+    public func finish(_ claim: WorkflowClaim, now: Date, watchState: WatchState? = nil, missed: Bool = false) async throws {
         var updated = claim
         updated.finished = true
+        updated.missed = missed
         if let watchState { updated.watchState = watchState; updated.watchPending = nil }
         updated.expiresAt = now
         updated.nextRetryAt = nil
@@ -154,9 +160,10 @@ public struct WorkflowClaimManager: Sendable {
 
     /// Records a failed attempt and frees the claim: either a retry after the policy's next delay, or, after the last
     /// attempt, the end of retrying (the claim is then finished).
-    public func fail(_ claim: WorkflowClaim, now: Date, policy: WorkflowRetryPolicy) async throws -> FailureResult {
+    public func fail(_ claim: WorkflowClaim, now: Date, policy: WorkflowRetryPolicy, failureKind: String? = nil) async throws -> FailureResult {
         var updated = claim
         updated.expiresAt = now
+        updated.lastFailureKind = failureKind
         let result: FailureResult
         if claim.attempts >= policy.maxAttempts {
             updated.finished = true
@@ -180,18 +187,29 @@ public struct WorkflowClaimManager: Sendable {
             "expiresAt": .date(claim.expiresAt),
             "attempts": .int(claim.attempts),
             "finished": .int(claim.finished ? 1 : 0),
+            "missed": .int(claim.missed ? 1 : 0),
         ]
+        if let kind = claim.lastFailureKind { plain["lastFailureKind"] = .string(kind) }
         if let nextRetryAt = claim.nextRetryAt { plain["nextRetryAt"] = .date(nextRetryAt) }
         if let previousDueAt = claim.previousDueAt { plain["previousDueAt"] = .date(previousDueAt) }
         let state = claim.watchState.flatMap { try? JSONEncoder().encode($0) }
         let pending = claim.watchPending.flatMap { try? JSONEncoder().encode($0) }
         var encrypted: [String: CloudValue] = [:]
-        if let state { encrypted["watchState"] = .data(state) }
-        if let pending { encrypted["watchPending"] = .data(pending) }
+        if let state { encrypted["watchState"] = .encryptedBytes(state) }
+        if let pending { encrypted["watchPending"] = .encryptedBytes(pending) }
         return MemoryCloudRecord(
             recordType: recordType, id: recordID(for: claim.workflowID), changeTag: claim.changeTag,
             systemFields: claim.systemFields, plain: plain,
-            encrypted: encrypted)
+            encrypted: encrypted,
+            removedPlainFields: Set([
+                claim.nextRetryAt == nil ? "nextRetryAt" : nil,
+                claim.previousDueAt == nil ? "previousDueAt" : nil,
+                claim.lastFailureKind == nil ? "lastFailureKind" : nil,
+            ].compactMap { $0 }),
+            removedEncryptedFields: Set([
+                claim.watchState == nil ? "watchState" : nil,
+                claim.watchPending == nil ? "watchPending" : nil,
+            ].compactMap { $0 }))
     }
 
     static func decode(_ record: MemoryCloudRecord, workflowID: String) -> WorkflowClaim? {
@@ -203,9 +221,10 @@ public struct WorkflowClaimManager: Sendable {
         return WorkflowClaim(
             workflowID: workflowID, dueAt: dueAt, holder: DeviceID(holder), expiresAt: expiresAt,
             attempts: record.plain["attempts"]?.int ?? 0, nextRetryAt: record.plain["nextRetryAt"]?.date,
-            finished: (record.plain["finished"]?.int ?? 0) != 0, previousDueAt: record.plain["previousDueAt"]?.date,
+            finished: (record.plain["finished"]?.int ?? 0) != 0, missed: (record.plain["missed"]?.int ?? 0) != 0, previousDueAt: record.plain["previousDueAt"]?.date,
             watchState: record.encrypted["watchState"]?.data.flatMap { try? JSONDecoder().decode(WatchState.self, from: $0) },
             watchPending: record.encrypted["watchPending"]?.data.flatMap { try? JSONDecoder().decode(WatchPending.self, from: $0) },
+            lastFailureKind: record.plain["lastFailureKind"]?.string,
             changeTag: record.changeTag,
             systemFields: record.systemFields)
     }
