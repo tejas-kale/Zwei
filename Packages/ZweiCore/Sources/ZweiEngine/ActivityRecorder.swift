@@ -41,13 +41,17 @@ final class ActivityRecorder: Sendable {
     var `extension`: Extension {
         Extension("zwei-activity") {
             Hook.beforeRequest { [self] _, context in
-                state.withLock { $0.requestStarts[context.conversationId] = .now }
+                markRequestStart(in: context.conversationId)
                 return nil
             }
             Hook.afterResponse { [self] message, context in
                 recordModelResponse(message, in: context.conversationId)
             }
         }
+    }
+
+    func markRequestStart(in conversation: ConversationID) {
+        state.withLock { $0.requestStarts[conversation] = .now }
     }
 
     /// Records a Decision-1 Routing call (outside the kit).
@@ -115,7 +119,11 @@ final class ActivityRecorder: Sendable {
         }
     }
 
-    private func recordModelResponse(_ message: AssistantMessage, in conversation: ConversationID) {
+    func recordModelResponse(
+        _ message: AssistantMessage,
+        usageOverride: ScriptedUsage? = nil,
+        in conversation: ConversationID
+    ) {
         let (purpose, startedAt) = state.withLock { state -> (Purpose, ContinuousClock.Instant?) in
             let p = state.purposes[conversation] ?? Purpose(source: .chat, reference: nil)
             let start = state.requestStarts.removeValue(forKey: conversation)
@@ -128,9 +136,9 @@ final class ActivityRecorder: Sendable {
                 0
             }
         let brain = Brain(modelID: message.model) ?? .hydrogen
-        let input = message.usage.input
-        let output = message.usage.output
-        let cached = message.usage.cacheRead
+        let input = usageOverride?.input ?? message.usage.input
+        let output = usageOverride?.output ?? message.usage.output
+        let cached = usageOverride?.cached ?? message.usage.cacheRead
         let cost = GeminiPricing.estimateCostUSD(
             brain: brain, inputTokens: input, outputTokens: output, cachedTokens: cached)
 

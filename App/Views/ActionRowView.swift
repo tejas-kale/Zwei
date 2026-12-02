@@ -219,6 +219,13 @@ struct BrainDotButton: View {
                         Text(costText)
                             .monospacedDigit()
                     }
+                    if let placement = metadata?.corePlacement {
+                        GridRow {
+                            Text("Core")
+                                .foregroundStyle(.secondary)
+                            Text(placement.shortLabel)
+                        }
+                    }
                 }
                 .font(.caption)
 

@@ -96,6 +96,8 @@ public struct TurnMetadata: Hashable, Codable, Sendable {
     public var cachedTokens: Int?
     /// Estimated cost in USD for the Turn (tokens × list prices; always an estimate).
     public var estimatedCostUSD: Double?
+    /// Where Core sat in the working context for this Turn (§3.8).
+    public var corePlacement: CorePlacement?
 
     public init(
         origin: Origin = .routed,
@@ -103,7 +105,8 @@ public struct TurnMetadata: Hashable, Codable, Sendable {
         inputTokens: Int? = nil,
         outputTokens: Int? = nil,
         cachedTokens: Int? = nil,
-        estimatedCostUSD: Double? = nil
+        estimatedCostUSD: Double? = nil,
+        corePlacement: CorePlacement? = nil
     ) {
         self.origin = origin
         self.durationMs = durationMs
@@ -111,5 +114,6 @@ public struct TurnMetadata: Hashable, Codable, Sendable {
         self.outputTokens = outputTokens
         self.cachedTokens = cachedTokens
         self.estimatedCostUSD = estimatedCostUSD
+        self.corePlacement = corePlacement
     }
 }

@@ -46,4 +46,29 @@ import ZweiDomain
         let legacyDecoded = try JSONDecoder().decode(SourceEntry.self, from: legacyData)
         #expect(legacyDecoded.turn == nil)
     }
+
+    @Test func corePlacementDefaultsToMemoryUpdatedEntryAndRoundTripsInTurnMetadata() throws {
+        #expect(CorePlacement.default == .memoryUpdatedEntry)
+        #expect(CorePlacement.allCases == [.memoryUpdatedEntry, .systemText])
+
+        let metadata = TurnMetadata(
+            origin: .routed,
+            durationMs: 450,
+            inputTokens: 1000,
+            outputTokens: 200,
+            cachedTokens: 700,
+            estimatedCostUSD: 0.0012,
+            corePlacement: .systemText)
+        let data = try JSONEncoder().encode(metadata)
+        let decoded = try JSONDecoder().decode(TurnMetadata.self, from: data)
+        #expect(decoded == metadata)
+        #expect(decoded.corePlacement == .systemText)
+
+        // Legacy TurnMetadata JSON without `corePlacement` decodes with nil.
+        var object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object.removeValue(forKey: "corePlacement")
+        let legacyData = try JSONSerialization.data(withJSONObject: object)
+        let legacyDecoded = try JSONDecoder().decode(TurnMetadata.self, from: legacyData)
+        #expect(legacyDecoded.corePlacement == nil)
+    }
 }

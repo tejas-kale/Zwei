@@ -55,6 +55,10 @@ final class AppModel {
     private(set) var xClientIDText: String
     private(set) var xPostsReadCap: Int
     private(set) var monthlyBudgetText: String
+    /// "Memory in prompt": where Core sits in each Turn's working context.
+    private(set) var corePlacement: CorePlacement
+    /// Minutes idle after which the next Turn counts as cold and compacts first.
+    private(set) var cacheIdleMinutes: Int
     /// Incremented whenever Activity or Budget changes so Spend views refresh.
     private(set) var activityRevision: Int = 0
     /// Incremented whenever Topic notes, Core or Writer status change so Library views refresh.
@@ -93,6 +97,8 @@ final class AppModel {
         self.xPostsReadCap = savedCap > 0 ? savedCap : XTools.defaultPostsReadCap
         let savedBudget = defaults.double(forKey: Self.monthlyBudgetUSDKey)
         self.monthlyBudgetText = savedBudget > 0 ? Self.formatBudgetInput(savedBudget) : ""
+        self.corePlacement = Self.savedCorePlacement
+        self.cacheIdleMinutes = Self.savedCacheIdleMinutes
         self.geminiKeyStore = geminiKeyStore
 
         let oauth = GmailOAuthClient(
@@ -181,18 +187,30 @@ final class AppModel {
             if configuration.monthlyBudgetUSD == nil {
                 configuration.monthlyBudgetUSD = { AppModel.monthlyBudgetUSD }
             }
-            let engine = try await TurnRunner.open(configuration)
-            self.engine = engine
-            missingSetup = engine.missingSetup
+            configuration.workingContext = AppModel.workingContextPolicy
+            var writer: MemoryWriter?
             if let memoryNotes, let memoryCloud {
-                let writer = MemoryWriter(
+                writer = MemoryWriter(
                     MemoryWriter.Configuration(
                         source: source,
                         notes: memoryNotes,
                         cloud: memoryCloud,
-                        providers: configuration.providers
+                        providers: configuration.providers,
+                        activity: activity,
+                        monthlyBudgetUSD: { AppModel.monthlyBudgetUSD },
+                        corePlacement: { AppModel.savedCorePlacement }
                     )
                 )
+            }
+            if let writer {
+                // Compaction drops only what the Writer has passed, and the Writer runs just before it (§2.4, §3.9).
+                configuration.writerCursor = { await writer.cursor() }
+                configuration.prepareForCompaction = { _ = await writer.runNow(reason: .beforeCompaction) }
+            }
+            let engine = try await TurnRunner.open(configuration)
+            self.engine = engine
+            missingSetup = engine.missingSetup
+            if let writer {
                 self.memoryWriter = writer
                 await writer.startMonitoring()
                 writerStatus = await writer.status
@@ -425,6 +443,21 @@ final class AppModel {
         } catch {
             lastError = "Could not save the Gemini key: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: Working context
+
+    /// Saves "Memory in prompt". Takes effect from the next Turn and the next Writer run.
+    func updateCorePlacement(_ placement: CorePlacement) {
+        corePlacement = placement
+        UserDefaults.standard.set(placement.rawValue, forKey: Self.corePlacementKey)
+    }
+
+    /// Saves the cache-idle threshold in minutes (at least 1). Takes effect from the next Turn.
+    func updateCacheIdleMinutes(_ minutes: Int) {
+        let clamped = max(1, minutes)
+        cacheIdleMinutes = clamped
+        UserDefaults.standard.set(clamped, forKey: Self.cacheIdleMinutesKey)
     }
 
     // MARK: Connections
@@ -741,6 +774,26 @@ extension AppModel {
     nonisolated static let xClientIDKey = "xClientID"
     nonisolated static let xPostsReadCapKey = "xPostsReadCap"
     nonisolated static let monthlyBudgetUSDKey = "monthlyBudgetUSD"
+    nonisolated static let corePlacementKey = "corePlacement"
+    nonisolated static let cacheIdleMinutesKey = "cacheIdleMinutes"
+
+    /// "Memory in prompt" as set in Settings; B (Core in the "memory updated" entry) by default.
+    nonisolated static var savedCorePlacement: CorePlacement {
+        UserDefaults.standard.string(forKey: corePlacementKey).flatMap(CorePlacement.init(rawValue:)) ?? .default
+    }
+
+    /// The cache-idle threshold in minutes as set in Settings; 60 by default.
+    nonisolated static var savedCacheIdleMinutes: Int {
+        let saved = UserDefaults.standard.integer(forKey: cacheIdleMinutesKey)
+        return saved > 0 ? saved : Int(WorkingContextPolicy.defaultCacheIdleThreshold / 60)
+    }
+
+    /// The working context policy, reading both settings at each Turn.
+    nonisolated static var workingContextPolicy: WorkingContextPolicy {
+        WorkingContextPolicy(
+            cacheIdleThreshold: { TimeInterval(AppModel.savedCacheIdleMinutes * 60) },
+            corePlacement: { AppModel.savedCorePlacement })
+    }
     nonisolated static let xRedirectURI = URL(string: "zwei://oauth/x")!
 
     /// Monthly Budget in USD as entered in Settings → Spend, or `nil` if unset.
@@ -787,12 +840,16 @@ extension AppModel {
         defer { source.close() }
         let cloud = makeMemoryCloud(source: source)
         let notes = MemoryNoteStore(cloud: cloud, source: source)
+        let activity = try? ActivityStore.open(at: source.url, device: source.device)
         let writer = MemoryWriter(
             MemoryWriter.Configuration(
                 source: source,
                 notes: notes,
                 cloud: cloud,
-                providers: .gemini(apiKey: key)
+                providers: .gemini(apiKey: key),
+                activity: activity,
+                monthlyBudgetUSD: { AppModel.monthlyBudgetUSD },
+                corePlacement: { AppModel.savedCorePlacement }
             )
         )
         let outcome = await writer.runNow(reason: .backgroundTask)
