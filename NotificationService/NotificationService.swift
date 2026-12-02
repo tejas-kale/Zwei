@@ -24,11 +24,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             }
             CKContainer(identifier: "iCloud.com.tejaskale.zwei").privateCloudDatabase.fetch(withRecordID: recordID) { [weak self] record, error in
                 guard let self else { return }
+                guard let original = self.lock.withLock({ self.fallback }) else { return }
                 guard error == nil, let text = record?.encryptedValues["text"] as? String,
                       let line = text.split(whereSeparator: \.isNewline).first,
-                      let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
+                      let content = original.mutableCopy() as? UNMutableNotificationContent else {
                     self.logger.info("Post fetch or decrypt failed; using fallback")
-                    self.finish(request.content)
+                    self.finish(original)
                     return
                 }
                 content.body = String(line)
