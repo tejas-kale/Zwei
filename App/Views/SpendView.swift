@@ -88,7 +88,8 @@ struct SpendView: View {
                 HStack(spacing: 6) {
                     Text("$")
                         .foregroundStyle(.secondary)
-                    TextField("50", text: $budgetInput)
+                    TextField("Monthly budget (USD)", text: $budgetInput, prompt: Text("50"))
+                        .labelsHidden()
                         .multilineTextAlignment(.trailing)
                         .monospacedDigit()
                         .textFieldStyle(.roundedBorder)

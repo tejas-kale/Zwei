@@ -92,7 +92,7 @@ struct ActionRowView: View {
                 }
             } label: {
                 actionIcon(didCopy ? "checkmark" : "doc.on.doc")
-                    .foregroundStyle(didCopy ? ZweiTheme.green : .secondary)
+                    .foregroundStyle(didCopy ? AnyShapeStyle(ZweiTheme.green) : AnyShapeStyle(.tertiary))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Copy")
@@ -143,7 +143,7 @@ struct ActionRowView: View {
     private func actionIcon(_ systemName: String) -> some View {
         Image(systemName: systemName)
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.tertiary)
             .frame(width: 24, height: 24)
             .contentShape(Rectangle())
     }
@@ -175,6 +175,7 @@ struct BrainDotButton: View {
             Circle()
                 .fill(ZweiTheme.brainColor(brain))
                 .frame(width: 8, height: 8)
+                .opacity(0.55)
                 .frame(width: 24, height: 24)
                 .contentShape(Circle())
         }

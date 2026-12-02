@@ -53,6 +53,11 @@ struct ZweiApp: App {
                 }
         }
         #if os(macOS)
+            Settings {
+                MacSettingsView()
+                    .tint(ZweiTheme.accent)
+                    .environment(model)
+            }
             MenuBarExtra {
                 Button("Open Zwei") {
                     NSApp.activate()

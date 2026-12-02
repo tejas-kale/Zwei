@@ -20,7 +20,8 @@ audit log; #49 built the walking skeleton: one Chat on Source, Turns on Hydrogen
 
 - `App/`: the SwiftUI app. `AppModel` opens Source, keeps a window of it (newest 100 entries, older pages on scroll
   up) and folds `TurnEvent`s onto it; views render it and send intents. Chat is the main screen; its top-left gear
-  opens Settings. Settings groups Connectors, Workflows, Gemini, Spend, Memory, working context and Help. Memory
+  opens Settings (on the Mac, the app's own Settings window, one tab per group, with ⌘,; Memory moves to the Chat
+  toolbar there). Settings groups Connectors, Workflows, Gemini, Spend, Memory, working context and Help. Memory
   reuses `LibraryView` (Core, Topic notes and their sources). There is no tab bar on either device. Setup links
   live in Help; cache idle uses a numeric minutes field; each view labels Spend estimates once.
 - `NotificationService/`: iOS notification service extension, fetching the encrypted Post first line when CloudKit is available and retaining the fallback on failure. Its CloudKit diagnostics omit Post content.

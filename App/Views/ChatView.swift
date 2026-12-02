@@ -7,6 +7,8 @@ import ZweiEngine
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     let openSettings: () -> Void
+    /// Opens Memory directly (the Mac toolbar; on iPhone Memory is a group inside Settings).
+    var openMemory: () -> Void = {}
     var openLibrary: (EntryID) -> Void = { _ in }
     @State private var draft = ""
     @State private var forcedBrain: Brain?
@@ -23,8 +25,13 @@ struct ChatView: View {
     private var settingsButton: some View {
         Button(action: openSettings) { Image(systemName: "gearshape") }
             .accessibilityLabel("Settings")
-            .help("Settings")
-            .keyboardShortcut(",", modifiers: .command)
+            #if os(macOS)
+                // The Settings scene owns ⌘, on the Mac.
+                .help("Settings (⌘,)")
+            #else
+                .help("Settings")
+                .keyboardShortcut(",", modifiers: .command)
+            #endif
     }
 
     private static let bottom = "chat-bottom"
@@ -187,38 +194,21 @@ struct ChatView: View {
             ToolbarItem(placement: .topBarLeading) { settingsButton }
             #endif
             #if os(macOS)
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button(action: openMemory) {
+                        Image(systemName: "books.vertical")
+                    }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                    .accessibilityLabel("Memory")
+                    .help("Memory (⇧⌘M)")
                     Button {
                         showingPalette = true
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.caption)
-                            Text("Search or go to date")
-                                .font(.callout)
-                            Text("⌘K")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(ZweiTheme.canvas, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .stroke(ZweiTheme.border, lineWidth: 1)
-                                )
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(ZweiTheme.border, lineWidth: 1)
-                        )
+                        Image(systemName: "magnifyingglass")
                     }
-                    .buttonStyle(.plain)
                     .keyboardShortcut("k", modifiers: .command)
                     .accessibilityLabel("Search or go to date")
+                    .help("Search or go to date (⌘K)")
                 }
             #else
                 ToolbarItem(placement: .topBarTrailing) {
@@ -282,13 +272,22 @@ struct ChatView: View {
         .padding(.top, 8)
     }
 
+    #if os(macOS)
+        private static let composerRadius: CGFloat = 14
+        private static let composerVerticalPadding: CGFloat = 8
+    #else
+        private static let composerRadius: CGFloat = 20
+        private static let composerVerticalPadding: CGFloat = 10
+    #endif
+
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: 10) {
             TextField("Message Zwei…", text: $draft, axis: .vertical)
                 .focused($isComposerFocused)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
-                .font(.body)
+                .font(EntryRow.messageFont)
+                .padding(.vertical, 4)
                 .submitLabel(.send)
                 .onSubmit(send)
                 .onKeyPress(keys: [.return], phases: .down) { press in
@@ -306,41 +305,42 @@ struct ChatView: View {
                     model.stop()
                 } label: {
                     Image(systemName: "stop.fill")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(ZweiTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .frame(width: 26, height: 26)
+                        .background(ZweiTheme.accent, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Stop")
+                .help("Stop")
             } else {
                 Button(action: send) {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(
-                            canSend ? ZweiTheme.accent : Color.secondary.opacity(0.35),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(canSend ? Color.white : Color.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(canSend ? ZweiTheme.accent : Color.secondary.opacity(0.15), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("Send")
+                .help("Send (↩)")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, Self.composerVerticalPadding)
+        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: Self.composerRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(ZweiTheme.borderStrong, lineWidth: 1)
+            RoundedRectangle(cornerRadius: Self.composerRadius, style: .continuous)
+                .stroke(isComposerFocused ? ZweiTheme.borderStrong : ZweiTheme.border, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
+        .shadow(color: .black.opacity(0.04), radius: 8, y: 2)
         .frame(maxWidth: ZweiTheme.readingMaxWidth)
         .padding(.horizontal, 16)
         .padding(.top, 6)
-        .padding(.bottom, 16)
+        .padding(.bottom, 14)
     }
 
     private var forceChip: some View {
@@ -367,28 +367,28 @@ struct ChatView: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 if let forcedBrain {
                     Circle()
                         .fill(ZweiTheme.brainColor(forcedBrain))
-                        .frame(width: 7, height: 7)
+                        .frame(width: 6, height: 6)
                 }
-                Text("\(forcedBrain?.displayName ?? "Auto") ▾")
+                Text(forcedBrain?.displayName ?? "Auto")
                     .font(.caption.weight(.medium))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
             }
             .foregroundStyle(forcedBrain == nil ? .secondary : .primary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(
-                ZweiTheme.canvas,
-                in: Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(ZweiTheme.borderStrong, lineWidth: 1))
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
         .disabled(model.isReplying)
+        .help("Choose the Brain for the next message")
         .accessibilityLabel(forcedBrain.map { "Force \($0.displayName)" } ?? "Brain routing: Auto")
     }
 
@@ -473,7 +473,7 @@ struct EntryRow: View {
 
     var body: some View {
         switch entry.kind {
-        case .message, .reply, .post, .toolCall, .item, .proposal, .writeResult:
+        case .message, .reply, .post, .toolCall, .item, .proposal, .writeResult, .workflowDraft:
             rowWithTimestamp {
                 entryContent
             }
@@ -550,10 +550,9 @@ struct EntryRow: View {
             ToolCardView(toolCall: nil, items: [entry], loadContent: loadItemContent)
         case .reply:
             VStack(alignment: .leading, spacing: 6) {
-                VStack(alignment: .leading, spacing: 8) {
+                ReplyBubble {
                     if !entry.text.isEmpty {
                         MarkdownText(text: entry.text)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if !entry.citations.isEmpty {
                         Citations(citations: entry.citations)
@@ -815,14 +814,40 @@ private struct InFlightRow: View {
     let reply: InFlightReply
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if reply.text.isEmpty {
-                RespondingIndicator()
-            } else {
-                MarkdownText(text: reply.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        if reply.text.isEmpty {
+            RespondingIndicator()
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                ReplyBubble { MarkdownText(text: reply.text) }
                 StreamingPulse()
             }
+        }
+    }
+}
+
+/// Zwei's side of the Chat: a bubble that hugs its text, mirroring `UserBubble` on the leading edge.
+private struct ReplyBubble<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) { content }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    ZweiTheme.surface,
+                    in: UnevenRoundedRectangle(
+                        topLeadingRadius: 16, bottomLeadingRadius: 4, bottomTrailingRadius: 16,
+                        topTrailingRadius: 16, style: .continuous)
+                )
+                .overlay(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: 16, bottomLeadingRadius: 4, bottomTrailingRadius: 16,
+                        topTrailingRadius: 16, style: .continuous
+                    )
+                    .stroke(ZweiTheme.border, lineWidth: 1)
+                )
+            Spacer(minLength: 48)
         }
     }
 }
@@ -865,7 +890,7 @@ private struct Citations: View {
             }
         }
         .padding(10)
-        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(ZweiTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(ZweiTheme.border, lineWidth: 1))
@@ -891,12 +916,12 @@ private struct MarkdownText: View {
                         .font(EntryRow.messageFont)
                         .lineSpacing(6)
                         .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 case .heading(let level, let content):
                     inlineText(content)
                         .font(headingFont(for: level))
                         .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 4)
                 case .code(let language, let content):
                     VStack(alignment: .leading, spacing: 0) {
@@ -915,7 +940,7 @@ private struct MarkdownText: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(ZweiTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .stroke(ZweiTheme.border, lineWidth: 1))

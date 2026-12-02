@@ -7,6 +7,18 @@ struct RootView: View {
     private enum Place { case chat, settings, memory }
     @State private var place: Place = .chat
     @State private var memoryReturn: Place = .settings
+    #if os(macOS)
+        @Environment(\.openSettings) private var openSettingsWindow
+    #endif
+
+    /// On the Mac, Settings is the app's own Settings window; on iPhone it replaces the Chat.
+    private func showSettings() {
+        #if os(macOS)
+            openSettingsWindow()
+        #else
+            place = .settings
+        #endif
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -15,7 +27,10 @@ struct RootView: View {
             case .chat:
                 NavigationStack {
                     if model.isReady {
-                        ChatView(openSettings: { place = .settings }, openLibrary: { entryID in
+                        ChatView(openSettings: showSettings, openMemory: {
+                            memoryReturn = .chat
+                            place = .memory
+                        }, openLibrary: { entryID in
                             model.libraryFocusEntryID = entryID
                             memoryReturn = .chat
                             place = .memory

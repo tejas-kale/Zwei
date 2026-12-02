@@ -3,9 +3,36 @@ import ZweiConnectors
 import ZweiDomain
 import ZweiEngine
 
-/// Settings groups Connections, Workflows, Gemini, Spend, Memory and Help on both devices.
+/// Settings groups Connections, Workflows, Gemini, Spend, Memory and Help. On iPhone it is a list of groups; on the
+/// Mac each group is a tab of the app's Settings window (`pane` set), and Memory lives in the main window instead.
 struct SettingsView: View {
+    enum Pane: String, CaseIterable, Identifiable {
+        case connectors, workflows, gemini, spend, workingContext, help
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .connectors: "Connectors"
+            case .workflows: "Workflows"
+            case .gemini: "Gemini"
+            case .spend: "Spend"
+            case .workingContext: "Context"
+            case .help: "Help"
+            }
+        }
+        var systemImage: String {
+            switch self {
+            case .connectors: "point.3.connected.trianglepath.dotted"
+            case .workflows: "clock.arrow.circlepath"
+            case .gemini: "sparkles"
+            case .spend: "chart.bar"
+            case .workingContext: "text.bubble"
+            case .help: "questionmark.circle"
+            }
+        }
+    }
+
     @Environment(AppModel.self) private var model
+    var pane: Pane? = nil
     var openMemory: () -> Void = {}
     @State private var isConnectingX = false
     @State private var githubToken = ""
@@ -33,6 +60,31 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        if let pane {
+            paneView(pane)
+        } else {
+            groupList
+        }
+    }
+
+    @ViewBuilder
+    private func paneView(_ pane: Pane) -> some View {
+        switch pane {
+        case .connectors:
+            Form {
+                gmailSection
+                xSection
+                githubSection
+            }.formStyle(.grouped)
+        case .workflows: Form { WorkflowsSettingsSection() }.formStyle(.grouped)
+        case .gemini: Form { geminiSection }.formStyle(.grouped)
+        case .spend: SpendView()
+        case .workingContext: Form { workingContextSection }.formStyle(.grouped)
+        case .help: Form { helpSection }.formStyle(.grouped)
+        }
+    }
+
+    private var groupList: some View {
         Form {
             Section {
                 NavigationLink {
@@ -117,8 +169,9 @@ struct SettingsView: View {
                 Text("In the system text").tag(CorePlacement.systemText)
             }
             LabeledContent("Cache idle after (minutes)") {
-                TextField("60", value: Binding(get: { model.cacheIdleMinutes },
-                    set: { model.updateCacheIdleMinutes($0) }), format: .number.grouping(.never))
+                TextField("Cache idle after (minutes)", value: Binding(get: { model.cacheIdleMinutes },
+                    set: { model.updateCacheIdleMinutes($0) }), format: .number.grouping(.never), prompt: Text("60"))
+                    .labelsHidden()
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
                     .frame(width: 80)
@@ -280,7 +333,8 @@ struct SettingsView: View {
             }
 
             LabeledContent("Posts per request") {
-                TextField("10", value: xPostsReadCapBinding, format: .number)
+                TextField("Posts per request", value: xPostsReadCapBinding, format: .number, prompt: Text("10"))
+                    .labelsHidden()
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
                     .textFieldStyle(.roundedBorder)
@@ -337,3 +391,21 @@ struct SettingsView: View {
         }
     }
 }
+
+#if os(macOS)
+    /// The Mac's Settings window (Zwei ▸ Settings…, ⌘,): one tab per Settings group.
+    struct MacSettingsView: View {
+        @AppStorage("settingsPane") private var selection: SettingsView.Pane = .connectors
+
+        var body: some View {
+            TabView(selection: $selection) {
+                ForEach(SettingsView.Pane.allCases) { pane in
+                    SettingsView(pane: pane)
+                        .tabItem { Label(pane.title, systemImage: pane.systemImage) }
+                        .tag(pane)
+                }
+            }
+            .frame(width: 640, height: 560)
+        }
+    }
+#endif
