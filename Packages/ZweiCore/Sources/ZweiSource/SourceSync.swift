@@ -151,6 +151,7 @@ public actor SourceSync {
         }
         guard entry.device == source.device, !enqueuedInSession.contains(entry.id) else { return }
         enqueuedInSession.insert(entry.id)
+        _ = pushDecision(for: entry)
         await engine?.add(
             pendingRecordZoneChanges: [.saveRecord(SourceSyncSchema.recordID(for: entry.id))]
                 + Self.redactionDeletes(for: entry))
@@ -173,6 +174,7 @@ public actor SourceSync {
         for entry in entries where entry.device == source.device {
             if !enqueuedInSession.contains(entry.id) {
                 enqueuedInSession.insert(entry.id)
+                _ = pushDecision(for: entry)
                 toSave.append(.saveRecord(SourceSyncSchema.recordID(for: entry.id)))
                 toSave.append(contentsOf: Self.redactionDeletes(for: entry))
             }

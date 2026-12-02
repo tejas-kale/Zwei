@@ -162,9 +162,12 @@ final class AppModel {
             }
             #if ZWEI_CLOUDKIT
                 if source.url != nil {
-                    let sync = SourceSync(source: source, engineFactory: CloudKitSyncEngine.factory())
+                    let sync = SourceSync(
+                        source: source, engineFactory: CloudKitSyncEngine.factory(),
+                        phonePushEnabled: PostAlerts.phonePushEnabled(for:))
                     self.sync = sync
                     try? await sync.start()
+                    await PostAlerts.register()
                     let activitySync = ActivitySync(
                         activity: activity,
                         engineFactory: CloudKitSyncEngine.factory(recordType: ActivitySyncSchema.callRecordType)
