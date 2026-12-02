@@ -34,11 +34,12 @@ import ZweiDomain
 
     @Test func calendarPreviewUsesCalendarFreeTextQuery() async throws {
         let calendar = FakeCalendarClient(events: [
-            CalendarEvent(id: "1", summary: "Budget meeting", start: "2026-01-01", end: "2026-01-01"),
-            CalendarEvent(id: "2", summary: "Dentist", start: "2026-01-02", end: "2026-01-02")
+            CalendarEvent(id: "1", summary: "Budget meeting", start: "2026-01-01", end: "2026-01-01", updated: "2026-01-01T00:00:00Z"),
+            CalendarEvent(id: "2", summary: "Dentist", start: "2026-01-02", end: "2026-01-02"),
+            CalendarEvent(id: "3", summary: "Budget review", start: "2026-01-03", end: "2026-01-03", updated: "2026-01-02T00:00:00Z")
         ])
         let preview = try await WatchPoller(calendar: calendar).preview(WatchSpec(service: "calendar", sentence: "Budget events", filter: "budget"))
-        #expect(preview.map(\.title) == ["Budget meeting"])
+        #expect(preview.map(\.title) == ["Budget review", "Budget meeting"])
     }
 
     @Test func gmailPreviewUsesServiceFilterAndShowsMatchingItems() async throws {

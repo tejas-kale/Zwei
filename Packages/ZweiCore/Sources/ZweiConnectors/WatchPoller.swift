@@ -57,7 +57,8 @@ public struct WatchPoller: Sendable {
             }
         case "calendar":
             guard let calendar else { throw CalendarError.notConnected }
-            return try await calendar.listEvents(query: watch.filter, maxResults: max(1, limit)).map {
+            let events = try await calendar.searchWatchEvents(query: watch.filter)
+            return events.sorted { $0.updated > $1.updated }.prefix(max(1, limit)).map {
                 ItemDraft(service: .calendar, kind: .event, serviceID: $0.id, title: $0.summary,
                           subtitle: $0.start, fullText: $0.description, url: $0.htmlLink)
             }
