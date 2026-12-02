@@ -94,18 +94,22 @@ public struct TurnMetadata: Hashable, Codable, Sendable {
     public var outputTokens: Int?
     /// Cached input tokens reported by the provider.
     public var cachedTokens: Int?
+    /// Estimated cost in USD for the Turn (tokens × list prices; always an estimate).
+    public var estimatedCostUSD: Double?
 
     public init(
         origin: Origin = .routed,
         durationMs: Int? = nil,
         inputTokens: Int? = nil,
         outputTokens: Int? = nil,
-        cachedTokens: Int? = nil
+        cachedTokens: Int? = nil,
+        estimatedCostUSD: Double? = nil
     ) {
         self.origin = origin
         self.durationMs = durationMs
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.cachedTokens = cachedTokens
+        self.estimatedCostUSD = estimatedCostUSD
     }
 }

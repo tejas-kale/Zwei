@@ -30,6 +30,8 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let toolCall = EntryKind(rawValue: "toolCall")
     /// One Item brought into Source by a tool call. Its target is that tool call's entry.
     public static let item = EntryKind(rawValue: "item")
+    /// A Post started by Zwei: a Workflow Run result, a failed Run notice, or Zwei's notice about itself.
+    public static let post = EntryKind(rawValue: "post")
 }
 
 /// Why a reply has no (complete) answer.
@@ -124,12 +126,14 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
     public var toolCall: ToolCallPayload?
     /// Items only: details, preview, service reference, attachments and version pointer.
     public var item: ItemPayload?
+    /// Posts only: originating Workflow (nil for Zwei's notices about itself), notice kind and attention state.
+    public var post: PostPayload?
 
     public init(
         id: EntryID = EntryID(), kind: EntryKind, writtenAt: Date, device: DeviceID, target: EntryID? = nil,
         text: String, status: ReplyStatus? = nil, author: ModelID? = nil, toolResults: [ToolResultRecord] = [],
         citations: [EmailCitation] = [], turn: TurnMetadata? = nil, toolCall: ToolCallPayload? = nil,
-        item: ItemPayload? = nil
+        item: ItemPayload? = nil, post: PostPayload? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -144,6 +148,7 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
         self.turn = turn
         self.toolCall = toolCall
         self.item = item
+        self.post = post
     }
 
     /// The order of Source: by time written, then device, then id (which only ties for one device's clock glitch).
@@ -164,11 +169,12 @@ public struct NewEntry: Hashable, Sendable {
     public var turn: TurnMetadata?
     public var toolCall: ToolCallPayload?
     public var item: ItemPayload?
+    public var post: PostPayload?
 
     public init(
         kind: EntryKind, target: EntryID? = nil, text: String, status: ReplyStatus? = nil, author: ModelID? = nil,
         toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = [], turn: TurnMetadata? = nil,
-        toolCall: ToolCallPayload? = nil, item: ItemPayload? = nil
+        toolCall: ToolCallPayload? = nil, item: ItemPayload? = nil, post: PostPayload? = nil
     ) {
         self.kind = kind
         self.target = target
@@ -180,6 +186,7 @@ public struct NewEntry: Hashable, Sendable {
         self.turn = turn
         self.toolCall = toolCall
         self.item = item
+        self.post = post
     }
 
     public static func message(_ text: String) -> NewEntry { NewEntry(kind: .message, text: text) }

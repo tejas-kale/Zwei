@@ -63,7 +63,10 @@ import ZweiSource
         #expect(retried.status == .complete)
         #expect(retried.text == "Second answer.")
         #expect(try harness.source.entries(targeting: two.id) == [failed, retried])
-        #expect(try harness.chat().map(\.text) == ["One", "First answer.", "Two", "Second answer."])
+        #expect(
+            try harness.chat().filter { $0.kind != .post }.map(\.text) == [
+                "One", "First answer.", "Two", "Second answer.",
+            ])
         #expect(gemini.requests.last?.transcript.map(\.text) == ["One", "First answer.", "Two"])
     }
 

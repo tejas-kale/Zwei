@@ -39,10 +39,16 @@ final class AppModel {
     private(set) var gmailClientIDText: String
     private(set) var xClientIDText: String
     private(set) var xPostsReadCap: Int
+    private(set) var monthlyBudgetText: String
+    /// Incremented whenever Activity or Budget changes so Spend views refresh.
+    private(set) var activityRevision: Int = 0
 
     private var source: SourceStore?
+    private var activity: ActivityStore?
     private var sync: SourceSync?
+    private var activitySync: ActivitySync?
     private var sourceListener: Task<Void, Never>?
+    private var activityListener: Task<Void, Never>?
     private var engine: TurnRunner?
     private var makeConfiguration: ((SourceStore, String) -> TurnRunner.Configuration)?
     private var listener: Task<Void, Never>?
@@ -61,6 +67,8 @@ final class AppModel {
         self.xClientIDText = defaults.string(forKey: Self.xClientIDKey) ?? ""
         let savedCap = defaults.integer(forKey: Self.xPostsReadCapKey)
         self.xPostsReadCap = savedCap > 0 ? savedCap : XTools.defaultPostsReadCap
+        let savedBudget = defaults.double(forKey: Self.monthlyBudgetUSDKey)
+        self.monthlyBudgetText = savedBudget > 0 ? Self.formatBudgetInput(savedBudget) : ""
         self.geminiKeyStore = geminiKeyStore
 
         let oauth = GmailOAuthClient(
@@ -79,6 +87,9 @@ final class AppModel {
         do {
             let source = try openSource()
             self.source = source
+            let activity = try ActivityStore.open(at: source.url, device: source.device)
+            _ = try? activity.pruneCallsOlderThan(days: ActivityStore.retentionDays)
+            self.activity = activity
             makeConfiguration = configuration
             window = try source.newest(Self.pageSize)
             hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
@@ -87,11 +98,21 @@ final class AppModel {
             sourceListener = Task { [weak self] in
                 for await entry in sourceChanges { self?.insert(entry) }
             }
+            let activityChanges = activity.changes()
+            activityListener = Task { [weak self] in
+                for await _ in activityChanges { self?.activityRevision += 1 }
+            }
             #if ZWEI_CLOUDKIT
                 if source.url != nil {
                     let sync = SourceSync(source: source, engineFactory: CloudKitSyncEngine.factory())
                     self.sync = sync
                     try? await sync.start()
+                    let activitySync = ActivitySync(
+                        activity: activity,
+                        engineFactory: CloudKitSyncEngine.factory(recordType: ActivitySyncSchema.callRecordType)
+                    )
+                    self.activitySync = activitySync
+                    try? await activitySync.start()
                 }
             #endif
             await backfillSyncedClientIDs()
@@ -116,6 +137,12 @@ final class AppModel {
             var configuration = makeConfiguration(source, key)
             configuration.connections = TurnRunner.ConnectionStatus(
                 gmailConnected: isGmailConnected, xConnected: isXConnected)
+            if configuration.activity == nil {
+                configuration.activity = activity
+            }
+            if configuration.monthlyBudgetUSD == nil {
+                configuration.monthlyBudgetUSD = { AppModel.monthlyBudgetUSD }
+            }
             let engine = try await TurnRunner.open(configuration)
             self.engine = engine
             missingSetup = engine.missingSetup
@@ -174,6 +201,54 @@ final class AppModel {
     /// Loads the stored full text for an Item version from Source (for expanding a tool card).
     func itemContent(for versionID: ItemVersionID) -> ItemContent? {
         try? source?.itemContent(for: versionID)
+    }
+
+    // MARK: Spend & Activity
+
+    /// Saves the monthly Budget in USD (empty or non-positive clears it).
+    func updateMonthlyBudget(_ text: String) {
+        monthlyBudgetText = text
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "$", with: "")
+        if let value = Double(cleaned), value > 0 {
+            UserDefaults.standard.set(value, forKey: Self.monthlyBudgetUSDKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.monthlyBudgetUSDKey)
+        }
+        activityRevision += 1
+    }
+
+    func currentMonthSpendSummary(at date: Date = Date()) -> SpendSummary {
+        let month = YearMonth.from(date)
+        let budget = Self.monthlyBudgetUSD
+        if let summary = try? activity?.spendSummary(for: month, budgetUSD: budget) {
+            return summary
+        }
+        return SpendSummary(
+            month: month, budgetUSD: budget, totalEstimatedUSD: 0, byCategory: [:], byBrain: [:],
+            routingEstimatedUSD: 0)
+    }
+
+    func activityCalls(matching filter: ActivityFilter = ActivityFilter(), limit: Int = 200) -> [ActivityCall] {
+        (try? activity?.calls(matching: filter, limit: limit)) ?? []
+    }
+
+    func calls(forTurn turnID: EntryID) -> [ActivityCall] {
+        (try? activity?.calls(forTurn: turnID)) ?? []
+    }
+
+    func monthlyBrainTotals() -> [MonthlyBrainTotal] {
+        (try? activity?.monthlyTotals()) ?? []
+    }
+
+    func availableWorkflowsInActivity() -> [(id: String, name: String)] {
+        let calls = (try? activity?.calls(limit: 500)) ?? []
+        var seen: [String: String] = [:]
+        for call in calls {
+            if let id = call.source.workflowID, let name = call.source.workflowName, seen[id] == nil {
+                seen[id] = name
+            }
+        }
+        return seen.map { (id: $0.key, name: $0.value) }.sorted { $0.name < $1.name }
     }
 
     /// Whether this device's Turn is running.
@@ -433,7 +508,18 @@ extension AppModel {
 
     nonisolated static let xClientIDKey = "xClientID"
     nonisolated static let xPostsReadCapKey = "xPostsReadCap"
+    nonisolated static let monthlyBudgetUSDKey = "monthlyBudgetUSD"
     nonisolated static let xRedirectURI = URL(string: "zwei://oauth/x")!
+
+    /// Monthly Budget in USD as entered in Settings → Spend, or `nil` if unset.
+    nonisolated static var monthlyBudgetUSD: Double? {
+        let saved = UserDefaults.standard.double(forKey: monthlyBudgetUSDKey)
+        return saved > 0 ? saved : nil
+    }
+
+    private static func formatBudgetInput(_ value: Double) -> String {
+        value.rounded() == value ? String(Int(value)) : String(format: "%.2f", value)
+    }
 
     /// Maximum X posts read per user request, as set in Settings. Takes effect immediately.
     nonisolated static var xPostsReadCap: Int {

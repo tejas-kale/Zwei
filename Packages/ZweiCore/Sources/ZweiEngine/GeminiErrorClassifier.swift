@@ -74,7 +74,7 @@ public enum GeminiErrorClassifier {
             return .permanent
         }
 
-        // 3. Transient 429 / RPM / TPM / spend-rate limits.
+        // 3. Transient 429 / RPM / TPM / spend-rate limits ($10 per 10 minutes).
         let rateLimitSignals = [
             "429",
             "resource_exhausted",
@@ -83,6 +83,9 @@ public enum GeminiErrorClassifier {
             "too many requests",
             "requests per minute",
             "tokens per minute",
+            "spend rate",
+            "spend-rate",
+            "per 10 minutes",
             "rpm",
             "tpm",
         ]

@@ -1,5 +1,6 @@
 import SwiftUI
 import ZweiConnectors
+import ZweiDomain
 import ZweiEngine
 
 /// Settings, one of Zwei's three places: the Gemini key and Connections for now.
@@ -33,6 +34,7 @@ struct SettingsView: View {
     var body: some View {
         #if os(macOS)
             Form {
+                spendSection
                 geminiSection
                 gmailSection
                 xSection
@@ -44,6 +46,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
         #else
             Form {
+                spendSection
                 geminiSection
                 Section {
                     NavigationLink {
@@ -104,6 +107,28 @@ struct SettingsView: View {
                 .foregroundStyle(connected ? ZweiTheme.green : .secondary)
         }
     #endif
+
+    // MARK: Spend & Activity
+
+    private var spendSection: some View {
+        let _ = model.activityRevision
+        let summary = model.currentMonthSpendSummary()
+        return Section {
+            NavigationLink {
+                SpendView()
+            } label: {
+                LabeledContent {
+                    Text(SpendFormatter.estimatedUSD(summary.totalEstimatedUSD))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } label: {
+                    Label("Spend & Activity", systemImage: "chart.bar")
+                }
+            }
+        } header: {
+            Text("Spend")
+        }
+    }
 
     // MARK: Gemini
 

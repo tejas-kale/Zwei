@@ -8,18 +8,47 @@ extension ChatTool {
     /// The kit tool: runs ``execute``, persists any returned ``ItemDraft``s into Source (one ``EntryKind/toolCall``
     /// entry pointing at the Turn plus one ``EntryKind/item`` entry per Item pointing at the tool call, with shared
     /// full text stored once per version), and returns details, preview and Item IDs to the Brain.
-    func kitTool(calls: ToolCalls, source: SourceStore) -> Tool {
+    func kitTool(calls: ToolCalls, source: SourceStore, activity: ActivityRecorder? = nil) -> Tool {
         let properties = JSONObject(
             uniqueKeysWithValues: parameters.map { ($0.key, JSONValue.object(JSONSchema.string($0.value).json)) })
         var schema: JSONObject = ["type": "object", "properties": .object(properties)]
         if !parameters.isEmpty { schema["required"] = .array(parameters.keys.sorted().map(JSONValue.string)) }
         let execute = execute
         let toolName = name
+        let connectorService = ActivityRecorder.connectorService(for: toolName)
         return Tool(name, description: description, parameters: JSONSchema(schema), replay: .safe) {
             (arguments: [String: String], context: ToolCallContext) async throws -> ToolResult in
             let toolContext = calls.context(for: context.conversationId) ?? ToolContext(turn: SourceEntryID())
             await calls.notifyToolCalled(in: context.conversationId, name: toolName)
-            let output = try await execute(arguments, toolContext)
+            let startedAt = ContinuousClock.now
+            let output: ChatToolOutput
+            do {
+                output = try await execute(arguments, toolContext)
+                if let connectorService {
+                    let quotaCost = connectorService == "x" && !output.items.isEmpty ? output.items.count : nil
+                    activity?.recordConnectorCall(
+                        service: connectorService,
+                        operation: toolName,
+                        source: .chat,
+                        reference: .turn(toolContext.turn),
+                        quotaCost: quotaCost,
+                        latencyMs: ActivityRecorder.elapsedMs(since: startedAt),
+                        outcome: .succeeded
+                    )
+                }
+            } catch {
+                if let connectorService {
+                    activity?.recordConnectorCall(
+                        service: connectorService,
+                        operation: toolName,
+                        source: .chat,
+                        reference: .turn(toolContext.turn),
+                        latencyMs: ActivityRecorder.elapsedMs(since: startedAt),
+                        outcome: .failed(reason: ActivityRecorder.sanitizedFailureReason(String(describing: error)))
+                    )
+                }
+                throw error
+            }
 
             let modelText: String
             if !output.items.isEmpty {
