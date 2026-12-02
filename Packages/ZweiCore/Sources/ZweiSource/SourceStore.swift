@@ -323,7 +323,7 @@ public final class SourceStore: Sendable {
 
     // MARK: Internals
 
-    private func read(_ sql: String, _ bindings: [Connection.Value]) throws -> [SourceEntry] {
+    func read(_ sql: String, _ bindings: [Connection.Value]) throws -> [SourceEntry] {
         let bodies = try state.withLock { state in try state.open().query(sql, bindings) { $0.blob(0) ?? Data() } }
         let decoder = JSONDecoder()
         return try bodies.map { try decoder.decode(SourceEntry.self, from: $0) }

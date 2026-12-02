@@ -34,6 +34,8 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let post = EntryKind(rawValue: "post")
     /// Appended silently after a Writer run, holding Recent and the Topic notes list for working context.
     public static let memoryUpdated = EntryKind(rawValue: "memoryUpdated")
+    /// An emoji Reaction attached to a message, reply or Post. Its target is that entry; its text is the emoji.
+    public static let reaction = EntryKind(rawValue: "reaction")
 }
 
 /// Why a reply has no (complete) answer.
@@ -130,6 +132,8 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
     public var item: ItemPayload?
     /// Posts only: originating Workflow (nil for Zwei's notices about itself), notice kind and attention state.
     public var post: PostPayload?
+    /// Posts only: the Workflow that produced this Post, if any (from ``post``).
+    public var workflowName: String? { post?.workflowName }
 
     public init(
         id: EntryID = EntryID(), kind: EntryKind, writtenAt: Date, device: DeviceID, target: EntryID? = nil,
@@ -172,6 +176,8 @@ public struct NewEntry: Hashable, Sendable {
     public var toolCall: ToolCallPayload?
     public var item: ItemPayload?
     public var post: PostPayload?
+    /// Posts only: the Workflow that produced this Post, if any (from ``post``).
+    public var workflowName: String? { post?.workflowName }
 
     public init(
         kind: EntryKind, target: EntryID? = nil, text: String, status: ReplyStatus? = nil, author: ModelID? = nil,
@@ -192,4 +198,8 @@ public struct NewEntry: Hashable, Sendable {
     }
 
     public static func message(_ text: String) -> NewEntry { NewEntry(kind: .message, text: text) }
+
+    public static func reaction(_ emoji: String, targeting target: EntryID) -> NewEntry {
+        NewEntry(kind: .reaction, target: target, text: emoji)
+    }
 }
