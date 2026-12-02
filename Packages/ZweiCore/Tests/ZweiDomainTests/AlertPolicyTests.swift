@@ -11,6 +11,13 @@ import ZweiDomain
         #expect(!AlertPolicy.phonePushEnabled(writingDevice: .phone, macLastUsed: nil, now: now))
     }
 
+    @Test func alertTextIdentifiesTheWorkflowAndOutcome() {
+        #expect(AlertPolicy.title(workflowName: "Morning brief", isFailure: false, hasProposal: false) == "Morning brief posted")
+        #expect(AlertPolicy.title(workflowName: "Morning brief", isFailure: false, hasProposal: true) == "Morning brief: Proposal waiting")
+        #expect(AlertPolicy.title(workflowName: "Morning brief", isFailure: true, hasProposal: false) == "Morning brief: Run failed")
+        #expect(AlertPolicy.title(workflowName: nil, isFailure: false, hasProposal: false) == "Zwei")
+    }
+
     @Test func aTurnAndTheForegroundNeverShowABanner() {
         #expect(!AlertPolicy.shouldShowBanner(isPost: false, isForeground: false))
         #expect(!AlertPolicy.shouldShowBanner(isPost: true, isForeground: true))

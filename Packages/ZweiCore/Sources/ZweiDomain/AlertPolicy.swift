@@ -13,6 +13,14 @@ public enum AlertPolicy {
         return now.timeIntervalSince(macLastUsed) > 120
     }
 
+    /// The fallback text contains only the Workflow name, never the Post's contents.
+    public static func title(workflowName: String?, isFailure: Bool, hasProposal: Bool) -> String {
+        guard let workflowName, !workflowName.isEmpty else { return "Zwei" }
+        if isFailure { return "\(workflowName): Run failed" }
+        if hasProposal { return "\(workflowName): Proposal waiting" }
+        return "\(workflowName) posted"
+    }
+
     /// A Turn never alerts, and a Post is already visible while Zwei is in front.
     public static func shouldShowBanner(isPost: Bool, isForeground: Bool) -> Bool {
         isPost && !isForeground
