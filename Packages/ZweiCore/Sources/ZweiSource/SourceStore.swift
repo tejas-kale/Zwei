@@ -87,10 +87,11 @@ public final class SourceStore: Sendable {
             let db = try state.open()
             let millis = max(now, state.newestMillis + 1)
             let entry = SourceEntry(
-                kind: draft.kind, writtenAt: Self.date(millis), device: device, target: draft.target,
+                id: draft.id ?? EntryID(), kind: draft.kind, writtenAt: Self.date(millis), device: device, target: draft.target,
                 text: draft.text, status: draft.status, author: draft.author, toolResults: draft.toolResults,
                 citations: draft.citations, turn: draft.turn, toolCall: draft.toolCall, item: draft.item,
-                post: draft.post, proposal: draft.proposal, writeResult: draft.writeResult)
+                post: draft.post, proposal: draft.proposal, writeResult: draft.writeResult,
+                workflow: draft.workflow)
             try Self.write(entry, millis: millis, to: db)
             state.newestMillis = millis
             return (entry, Array(state.subscribers.values))
@@ -108,7 +109,8 @@ public final class SourceStore: Sendable {
             id: entry.id, kind: entry.kind, writtenAt: Self.date(millis), device: entry.device, target: entry.target,
             text: entry.text, status: entry.status, author: entry.author, toolResults: entry.toolResults,
             citations: entry.citations, turn: entry.turn, toolCall: entry.toolCall, item: entry.item,
-            post: entry.post, proposal: entry.proposal, writeResult: entry.writeResult)
+            post: entry.post, proposal: entry.proposal, writeResult: entry.writeResult,
+            workflow: entry.workflow)
         let subscribers = try state.withLock { state -> [AsyncStream<SourceEntry>.Continuation]? in
             let db = try state.open()
             let exists = try db.query("SELECT 1 FROM source_entries WHERE id = ?", [.text(entry.id.description)]) {

@@ -48,6 +48,12 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let writeResult = EntryKind(rawValue: "writeResult")
     /// Records an Undo of a reversible Write. Its target is the `writeResult` entry.
     public static let writeUndo = EntryKind(rawValue: "writeUndo")
+    /// A Workflow drafted (or edited, or deleted) in the Chat, waiting for you to confirm it. Holds ``SourceEntry/workflow``.
+    public static let workflowDraft = EntryKind(rawValue: "workflowDraft")
+    /// Your Confirm of a Workflow draft. Its target is the ``workflowDraft`` entry.
+    public static let workflowConfirm = EntryKind(rawValue: "workflowConfirm")
+    /// Acknowledges a Post with a related message (the model judged it so). Its target is the Post.
+    public static let postAcknowledge = EntryKind(rawValue: "postAcknowledge")
 }
 
 /// Why a reply has no (complete) answer.
@@ -150,13 +156,16 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
     public var proposal: ProposalPayload?
     /// Write results and Undos only: per-Write execution outcomes, links and optional Undo records.
     public var writeResult: WriteResultPayload?
+    /// Workflow drafts only: the Workflow drafted, edited or deleted.
+    public var workflow: WorkflowDraftPayload?
 
     public init(
         id: EntryID = EntryID(), kind: EntryKind, writtenAt: Date, device: DeviceID, target: EntryID? = nil,
         text: String, status: ReplyStatus? = nil, author: ModelID? = nil, toolResults: [ToolResultRecord] = [],
         citations: [EmailCitation] = [], turn: TurnMetadata? = nil, toolCall: ToolCallPayload? = nil,
         item: ItemPayload? = nil, post: PostPayload? = nil,
-        proposal: ProposalPayload? = nil, writeResult: WriteResultPayload? = nil
+        proposal: ProposalPayload? = nil, writeResult: WriteResultPayload? = nil,
+        workflow: WorkflowDraftPayload? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -174,6 +183,7 @@ public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
         self.post = post
         self.proposal = proposal
         self.writeResult = writeResult
+        self.workflow = workflow
     }
 
     /// The order of Source: by time written, then device, then id (which only ties for one device's clock glitch).
@@ -199,12 +209,17 @@ public struct NewEntry: Hashable, Sendable {
     public var workflowName: String? { post?.workflowName }
     public var proposal: ProposalPayload?
     public var writeResult: WriteResultPayload?
+    public var workflow: WorkflowDraftPayload?
+    /// The id to write it under, when the writer must know it ahead (a Run's Post, whose id derives from its
+    /// Workflow and due time so two devices never post the same Run twice). `nil` for a fresh UUID.
+    public var id: EntryID?
 
     public init(
         kind: EntryKind, target: EntryID? = nil, text: String, status: ReplyStatus? = nil, author: ModelID? = nil,
         toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = [], turn: TurnMetadata? = nil,
         toolCall: ToolCallPayload? = nil, item: ItemPayload? = nil, post: PostPayload? = nil,
-        proposal: ProposalPayload? = nil, writeResult: WriteResultPayload? = nil
+        proposal: ProposalPayload? = nil, writeResult: WriteResultPayload? = nil,
+        workflow: WorkflowDraftPayload? = nil, id: EntryID? = nil
     ) {
         self.kind = kind
         self.target = target
@@ -219,6 +234,8 @@ public struct NewEntry: Hashable, Sendable {
         self.post = post
         self.proposal = proposal
         self.writeResult = writeResult
+        self.workflow = workflow
+        self.id = id
     }
 
     public static func message(_ text: String) -> NewEntry { NewEntry(kind: .message, text: text) }

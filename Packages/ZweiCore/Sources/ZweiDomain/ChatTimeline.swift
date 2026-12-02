@@ -24,6 +24,7 @@ public struct ChatTimeline: Hashable, Sendable {
     private let reactionsByTarget: [EntryID: [SourceEntry]]
     private let proposalStates: [EntryID: ProposalState]
     private let undoneWriteIDsByResult: [EntryID: Set<UUID>]
+    private let postStates: [EntryID: PostState]
 
     /// - Parameter window: Source entries in Source order (oldest first).
     public init(_ window: [SourceEntry], calendar: Calendar = .current) {
@@ -32,6 +33,7 @@ public struct ChatTimeline: Hashable, Sendable {
         var groupedReactions: [EntryID: [SourceEntry]] = [:]
         var proposalStateMap: [EntryID: ProposalState] = [:]
         var undoneByResult: [EntryID: Set<UUID>] = [:]
+        var postStateMap: [EntryID: PostState] = [:]
         for entry in window {
             if entry.kind == .reply, let target = entry.target {
                 latest[target] = entry
@@ -67,6 +69,30 @@ public struct ChatTimeline: Hashable, Sendable {
                 let ids = entry.writeResult?.results.filter(\.succeeded).map(\.id) ?? []
                 undoneByResult[target, default: []].formUnion(ids)
             }
+            if entry.kind == .post {
+                for folded in entry.post?.supersedes ?? [] where postStateMap[folded] != .acknowledged {
+                    postStateMap[folded] = .superseded(by: entry.id)
+                }
+            }
+        }
+        // Acknowledgements: a Reaction, a related message (`postAcknowledge`), or confirming the Post's Proposal.
+        let proposalTargets = Dictionary(
+            window.filter { $0.kind == .proposal }.compactMap { entry in entry.target.map { (entry.id, $0) } },
+            uniquingKeysWith: { first, _ in first })
+        let postsByID = Dictionary(
+            window.filter { $0.kind == .post }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for entry in window {
+            let acknowledged: EntryID? =
+                switch entry.kind {
+                case .reaction, .postAcknowledge: entry.target
+                case .proposalConfirm: entry.target.flatMap { proposalTargets[$0] }
+                default: nil
+                }
+            if let acknowledged, let post = postsByID[acknowledged] {
+                postStateMap[post.id] = .acknowledged
+                // Acknowledging a Post acknowledges every Post it superseded.
+                for folded in post.post?.supersedes ?? [] { postStateMap[folded] = .acknowledged }
+            }
         }
         var groupedItems: [EntryID: [SourceEntry]] = [:]
         for entry in window where entry.kind == .item {
@@ -90,6 +116,9 @@ public struct ChatTimeline: Hashable, Sendable {
             if entry.kind == .proposalConfirm || entry.kind == .proposalCancel || entry.kind == .writeUndo {
                 return false
             }
+            if entry.kind == .workflowConfirm || entry.kind == .postAcknowledge {
+                return false
+            }
             return true
         }
         var days: [Day] = []
@@ -109,6 +138,7 @@ public struct ChatTimeline: Hashable, Sendable {
         reactionsByTarget = groupedReactions
         proposalStates = proposalStateMap
         undoneWriteIDsByResult = undoneByResult
+        postStates = postStateMap
     }
 
     /// The reply that currently answers `message` in this window, if any.
@@ -132,9 +162,24 @@ public struct ChatTimeline: Hashable, Sendable {
         return result
     }
 
-    /// Whether `entry` is a Post with no Reaction acknowledging it yet.
+    /// Whether `entry` is a Post nobody has acknowledged and no later Post has superseded.
     public func isUnacknowledgedPost(_ entry: SourceEntry) -> Bool {
-        entry.kind == .post && reactions(for: entry.id).isEmpty
+        entry.kind == .post && postState(for: entry.id) == .unacknowledged
+    }
+
+    /// Whether the Post `postID` still needs you, as far as this window shows.
+    public func postState(for postID: EntryID) -> PostState {
+        postStates[postID] ?? .unacknowledged
+    }
+
+    /// Posts for the "Needs you" tray, oldest first: unacknowledged Run Posts, failed Runs and Zwei's notices.
+    public var needsYouPosts: [SourceEntry] {
+        entries.filter { isUnacknowledgedPost($0) && ($0.post?.needsAttention ?? true) }
+    }
+
+    /// Unacknowledged Posts of one Workflow, oldest first: what its next Run folds in.
+    public func unacknowledgedPosts(ofWorkflow workflowID: String) -> [SourceEntry] {
+        entries.filter { isUnacknowledgedPost($0) && $0.post?.workflowID == workflowID }
     }
 
     /// Folded lifecycle state of the Proposal `proposalID`.

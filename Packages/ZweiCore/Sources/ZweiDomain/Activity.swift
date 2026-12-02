@@ -248,6 +248,14 @@ public struct PostPayload: Hashable, Codable, Sendable {
     public var isFailure: Bool
     /// Whether this Post currently belongs in the "Needs you" tray.
     public var needsAttention: Bool
+    /// Run Posts only: the Run that wrote it (its Activity reference, `CallReference.run`).
+    public var runID: String?
+    /// Run Posts only: the Schedule time the Run covered.
+    public var dueAt: Date?
+    /// Run Posts only: the unacknowledged earlier Posts of the same Workflow this one folded in (now Superseded).
+    public var supersedes: [EntryID]?
+    /// Run Posts only: true when the Run happened well after its due time (the Mac was asleep or off).
+    public var wasLate: Bool?
 
     public init(
         workflowID: String? = nil,
@@ -255,7 +263,11 @@ public struct PostPayload: Hashable, Codable, Sendable {
         noticeKind: NoticeKind? = nil,
         monthKey: String? = nil,
         isFailure: Bool = false,
-        needsAttention: Bool = true
+        needsAttention: Bool = true,
+        runID: String? = nil,
+        dueAt: Date? = nil,
+        supersedes: [EntryID]? = nil,
+        wasLate: Bool? = nil
     ) {
         self.workflowID = workflowID
         self.workflowName = workflowName
@@ -263,6 +275,10 @@ public struct PostPayload: Hashable, Codable, Sendable {
         self.monthKey = monthKey
         self.isFailure = isFailure
         self.needsAttention = needsAttention
+        self.runID = runID
+        self.dueAt = dueAt
+        self.supersedes = supersedes
+        self.wasLate = wasLate
     }
 
     /// True when this Post belongs to no Workflow (Zwei's notice about itself).

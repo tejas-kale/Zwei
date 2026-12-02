@@ -1,0 +1,184 @@
+import Foundation
+import ZweiDomain
+import ZweiMemory
+import ZweiSource
+
+/// A Workflow's CloudKit claim record `{ due time, holder, expiresAt, attempts, nextRetryAt }` (§5.9), separate from
+/// the Writer's lease. Whoever holds it runs the Run for `dueAt`; it is held for 5 minutes and renewed each minute,
+/// so a Run that dies frees it for any device. `finished` marks the due time done (posted, quiet, or given up).
+public struct WorkflowClaim: Hashable, Sendable {
+    public static let defaultDuration: TimeInterval = 5 * 60
+    public static let defaultRenewalInterval: Duration = .seconds(60)
+
+    public var workflowID: String
+    public var dueAt: Date
+    public var holder: DeviceID
+    public var expiresAt: Date
+    /// Runs started for `dueAt`, the one in progress included.
+    public var attempts: Int
+    /// No device may retry before this.
+    public var nextRetryAt: Date?
+    public var finished: Bool
+    public var changeTag: String?
+    public var systemFields: Data?
+
+    public init(
+        workflowID: String, dueAt: Date, holder: DeviceID, expiresAt: Date, attempts: Int, nextRetryAt: Date? = nil,
+        finished: Bool = false, changeTag: String? = nil, systemFields: Data? = nil
+    ) {
+        self.workflowID = workflowID
+        self.dueAt = dueAt
+        self.holder = holder
+        self.expiresAt = expiresAt
+        self.attempts = attempts
+        self.nextRetryAt = nextRetryAt
+        self.finished = finished
+        self.changeTag = changeTag
+        self.systemFields = systemFields
+    }
+}
+
+/// How failed Runs back off: about an hour in all, then the device whose Run fails last posts the failure notice.
+public struct WorkflowRetryPolicy: Hashable, Sendable {
+    /// The wait after each failed attempt, in seconds.
+    public var delays: [TimeInterval]
+
+    public init(delays: [TimeInterval] = [1, 2, 4, 8, 15, 30].map { $0 * 60 }) {
+        self.delays = delays
+    }
+
+    /// Attempts allowed for one due time: the first Run plus one per delay.
+    public var maxAttempts: Int { delays.count + 1 }
+}
+
+/// Takes, renews and settles Workflow claims through CloudKit with `.ifServerRecordUnchanged`.
+public struct WorkflowClaimManager: Sendable {
+    public static let recordType = "WorkflowClaim"
+    public let cloud: any MemoryCloudDatabase
+
+    public init(cloud: any MemoryCloudDatabase) {
+        self.cloud = cloud
+    }
+
+    public enum ClaimResult: Hashable, Sendable {
+        case claimed(WorkflowClaim)
+        /// Another Run (on any device) holds an unexpired claim.
+        case heldByOther(DeviceID)
+        /// An earlier attempt failed; nobody retries before this.
+        case waitingForRetry(until: Date)
+        /// This due time is already settled, or a later one has been claimed.
+        case alreadyDone
+    }
+
+    public enum FailureResult: Hashable, Sendable {
+        case willRetry(at: Date)
+        /// That was the last attempt: the caller posts the failure notice.
+        case gaveUp
+    }
+
+    public static func recordID(for workflowID: String) -> String { "workflow-claim-\(workflowID)" }
+
+    public func fetch(workflowID: String) async throws -> WorkflowClaim? {
+        try await cloud.fetch(recordType: Self.recordType, id: Self.recordID(for: workflowID))
+            .flatMap { Self.decode($0, workflowID: workflowID) }
+    }
+
+    /// Claims the Run for `due`, if nobody holds it, it is not waiting to retry and it is not settled.
+    public func tryClaim(
+        workflowID: String, due: Date, by device: DeviceID, now: Date,
+        duration: TimeInterval = WorkflowClaim.defaultDuration
+    ) async throws -> ClaimResult {
+        let existing = try await fetch(workflowID: workflowID)
+        var desired: WorkflowClaim
+        if let existing, existing.dueAt == due {
+            if existing.finished { return .alreadyDone }
+            if existing.expiresAt > now { return .heldByOther(existing.holder) }
+            if let retryAt = existing.nextRetryAt, retryAt > now { return .waitingForRetry(until: retryAt) }
+            desired = existing
+            desired.attempts += 1
+        } else if let existing, existing.dueAt > due {
+            return .alreadyDone
+        } else {
+            desired = WorkflowClaim(
+                workflowID: workflowID, dueAt: due, holder: device, expiresAt: now, attempts: 1,
+                changeTag: existing?.changeTag, systemFields: existing?.systemFields)
+        }
+        desired.holder = device
+        desired.expiresAt = now.addingTimeInterval(duration)
+        desired.nextRetryAt = nil
+        do {
+            let saved = try await cloud.saveIfUnchanged(Self.encode(desired))
+            return .claimed(Self.decode(saved, workflowID: workflowID) ?? desired)
+        } catch MemoryCloudError.serverRecordChanged(let server) {
+            let holder = server.plain["holder"]?.string.map(DeviceID.init) ?? DeviceID("other-device")
+            return .heldByOther(holder)
+        }
+    }
+
+    /// Extends the claim while its Run goes on.
+    public func renew(
+        _ claim: WorkflowClaim, now: Date, duration: TimeInterval = WorkflowClaim.defaultDuration
+    ) async throws -> WorkflowClaim {
+        var updated = claim
+        updated.expiresAt = now.addingTimeInterval(duration)
+        let saved = try await cloud.saveIfUnchanged(Self.encode(updated))
+        return Self.decode(saved, workflowID: claim.workflowID) ?? updated
+    }
+
+    /// Settles the due time: the Run posted, ended quiet, or gave up after its notice.
+    public func finish(_ claim: WorkflowClaim, now: Date) async throws {
+        var updated = claim
+        updated.finished = true
+        updated.expiresAt = now
+        updated.nextRetryAt = nil
+        _ = try await cloud.saveIfUnchanged(Self.encode(updated))
+    }
+
+    /// Records a failed attempt and frees the claim: either a retry after the policy's next delay, or, after the last
+    /// attempt, the end of retrying (the claim is then finished).
+    public func fail(_ claim: WorkflowClaim, now: Date, policy: WorkflowRetryPolicy) async throws -> FailureResult {
+        var updated = claim
+        updated.expiresAt = now
+        let result: FailureResult
+        if claim.attempts >= policy.maxAttempts {
+            updated.finished = true
+            updated.nextRetryAt = nil
+            result = .gaveUp
+        } else {
+            let retryAt = now.addingTimeInterval(policy.delays[max(0, claim.attempts - 1)])
+            updated.nextRetryAt = retryAt
+            result = .willRetry(at: retryAt)
+        }
+        _ = try await cloud.saveIfUnchanged(Self.encode(updated))
+        return result
+    }
+
+    // MARK: Record encoding (plain fields only: no content)
+
+    static func encode(_ claim: WorkflowClaim) -> MemoryCloudRecord {
+        var plain: [String: CloudValue] = [
+            "dueAt": .date(claim.dueAt),
+            "holder": .string(claim.holder.rawValue),
+            "expiresAt": .date(claim.expiresAt),
+            "attempts": .int(claim.attempts),
+            "finished": .int(claim.finished ? 1 : 0),
+        ]
+        if let nextRetryAt = claim.nextRetryAt { plain["nextRetryAt"] = .date(nextRetryAt) }
+        return MemoryCloudRecord(
+            recordType: recordType, id: recordID(for: claim.workflowID), changeTag: claim.changeTag,
+            systemFields: claim.systemFields, plain: plain)
+    }
+
+    static func decode(_ record: MemoryCloudRecord, workflowID: String) -> WorkflowClaim? {
+        guard record.recordType == recordType,
+            let dueAt = record.plain["dueAt"]?.date,
+            let holder = record.plain["holder"]?.string,
+            let expiresAt = record.plain["expiresAt"]?.date
+        else { return nil }
+        return WorkflowClaim(
+            workflowID: workflowID, dueAt: dueAt, holder: DeviceID(holder), expiresAt: expiresAt,
+            attempts: record.plain["attempts"]?.int ?? 0, nextRetryAt: record.plain["nextRetryAt"]?.date,
+            finished: (record.plain["finished"]?.int ?? 0) != 0, changeTag: record.changeTag,
+            systemFields: record.systemFields)
+    }
+}
