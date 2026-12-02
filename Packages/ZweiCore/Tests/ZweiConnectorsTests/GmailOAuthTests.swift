@@ -25,10 +25,12 @@ import ZweiDomain
         #expect(items["response_type"] == "code")
         #expect(items["access_type"] == "offline")
         #expect(items["prompt"] == "consent")
-        // Default scopes include both Gmail read-only and Google Calendar events.
+        // Default scopes include Gmail read/modify/send and Google Calendar events.
         let requestedScopes = Set((items["scope"] ?? "").split(whereSeparator: \.isWhitespace).map(String.init))
-        #expect(requestedScopes == Set([GmailOAuth.gmailReadOnlyScope, GmailOAuth.calendarEventsScope]))
+        #expect(requestedScopes == Set(GmailOAuth.defaultScopes))
         #expect(GmailOAuth.readOnlyScope == "https://www.googleapis.com/auth/gmail.readonly")
+        #expect(GmailOAuth.gmailModifyScope == "https://www.googleapis.com/auth/gmail.modify")
+        #expect(GmailOAuth.gmailSendScope == "https://www.googleapis.com/auth/gmail.send")
         #expect(GmailOAuth.calendarEventsScope == "https://www.googleapis.com/auth/calendar.events")
         #expect(request.scopes == GmailOAuth.defaultScopes)
         // PKCE S256 challenge matches SHA-256 of the code verifier.
@@ -65,7 +67,7 @@ import ZweiDomain
 
     @Test func existingGmailOnlyUserNeedsOneOffReconsentForCalendar() async throws {
         let mock = MockOAuthServer()
-        let combinedScope = "\(GmailOAuth.gmailReadOnlyScope) \(GmailOAuth.calendarEventsScope)"
+        let combinedScope = GmailOAuth.defaultScopes.joined(separator: " ")
         mock.enqueue(
             status: 200,
             json: [
@@ -89,7 +91,9 @@ import ZweiDomain
 
         #expect(try await client.isConnected())
         #expect(try await client.needsReconsent())
-        #expect(try await client.missingScopes() == [GmailOAuth.calendarEventsScope])
+        #expect(try await client.missingScopes() == [
+            GmailOAuth.gmailModifyScope, GmailOAuth.gmailSendScope, GmailOAuth.calendarEventsScope,
+        ])
         #expect(try await client.hasScope(GmailOAuth.gmailReadOnlyScope))
         #expect(try await !client.hasScope(GmailOAuth.calendarEventsScope))
 

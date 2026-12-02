@@ -21,10 +21,12 @@ public func defaultXHTTPTransport(_ request: URLRequest) async throws -> (Data, 
 public struct XOAuthConfiguration: Sendable, Hashable {
     public var clientID: String
     public var redirectURI: URL
+    public var scopes: [String]
 
-    public init(clientID: String, redirectURI: URL) {
+    public init(clientID: String, redirectURI: URL, scopes: [String] = XOAuth.defaultScopes) {
         self.clientID = clientID
         self.redirectURI = redirectURI
+        self.scopes = scopes
     }
 }
 
@@ -203,9 +205,9 @@ public enum XOAuthError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
-/// X OAuth 2.0 with PKCE, strictly limited to read-only scopes.
+/// X OAuth 2.0 with PKCE, supporting read and write scopes.
 public struct XOAuth: Sendable {
-    /// Read-only scopes requested by Zwei. Write scopes are never requested.
+    /// Read-only scopes for X.
     public static let readOnlyScopes: [String] = [
         "tweet.read",
         "users.read",
@@ -213,6 +215,15 @@ public struct XOAuth: Sendable {
         "list.read",
         "offline.access",
     ]
+
+    /// Write scopes for X (posting and bookmarking).
+    public static let writeScopes: [String] = [
+        "tweet.write",
+        "bookmark.write",
+    ]
+
+    /// Default scopes requested when connecting X: read-only plus write scopes.
+    public static let defaultScopes: [String] = readOnlyScopes + writeScopes
 
     public static let authorizeEndpoint = URL(string: "https://x.com/i/oauth2/authorize")!
     public static let tokenEndpoint = URL(string: "https://api.x.com/2/oauth2/token")!
@@ -238,7 +249,8 @@ public struct XOAuth: Sendable {
     }
 
     /// Creates a fresh PKCE authorisation request with random state and S256 code challenge.
-    public func beginAuthorization() -> XOAuthAuthorizationRequest {
+    public func beginAuthorization(scopes: [String]? = nil) -> XOAuthAuthorizationRequest {
+        let requestedScopes = scopes ?? configuration.scopes
         let state = Self.randomURLSafeString(byteCount: 24)
         let codeVerifier = Self.randomURLSafeString(byteCount: 32)
         let codeChallenge = Self.base64URL(Data(SHA256.hash(data: Data(codeVerifier.utf8))))
@@ -248,7 +260,7 @@ public struct XOAuth: Sendable {
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "client_id", value: configuration.clientID),
             URLQueryItem(name: "redirect_uri", value: configuration.redirectURI.absoluteString),
-            URLQueryItem(name: "scope", value: Self.readOnlyScopes.joined(separator: " ")),
+            URLQueryItem(name: "scope", value: requestedScopes.joined(separator: " ")),
             URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "code_challenge", value: codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),

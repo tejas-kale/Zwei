@@ -4,8 +4,8 @@ import Foundation
 /// and `URLSession`. Never uses EventKit.
 public struct HTTPCalendarClient: CalendarClient, Sendable {
     public let baseURL: URL
-    private let oauth: GmailOAuthClient
-    private let session: URLSession
+    let oauth: GmailOAuthClient
+    let session: URLSession
 
     public init(
         oauth: GmailOAuthClient,

@@ -11,7 +11,7 @@ import ZweiDomain
         redirectURI: URL(string: "zwei://oauth/x")!
     )
 
-    @Test func authorizationRequestUsesPKCEAndReadOnlyScopesOnly() throws {
+    @Test func authorizationRequestUsesPKCEAndIncludesWriteScopesByDefault() throws {
         let oauth = XOAuth(configuration: Self.config)
         let first = oauth.beginAuthorization()
         let second = oauth.beginAuthorization()
@@ -42,9 +42,18 @@ import ZweiDomain
         #expect(params["code_challenge"] == expectedChallenge)
 
         let scopes = Set((params["scope"] ?? "").split(separator: " ").map(String.init))
-        #expect(scopes == ["tweet.read", "users.read", "bookmark.read", "list.read", "offline.access"])
-        // Never request any write scope.
-        #expect(scopes.allSatisfy { !$0.lowercased().contains("write") })
+        #expect(scopes == Set(XOAuth.defaultScopes))
+        #expect(scopes.contains("tweet.write"))
+        #expect(scopes.contains("bookmark.write"))
+
+        // Explicit read-only scope override still works.
+        let readOnlyAuth = oauth.beginAuthorization(scopes: XOAuth.readOnlyScopes)
+        let readOnlyComponents = try #require(
+            URLComponents(url: readOnlyAuth.authorizationURL, resolvingAgainstBaseURL: false))
+        let readOnlyParams = Dictionary(
+            uniqueKeysWithValues: (readOnlyComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let readOnlyScopes = Set((readOnlyParams["scope"] ?? "").split(separator: " ").map(String.init))
+        #expect(readOnlyScopes == Set(XOAuth.readOnlyScopes))
     }
 
     @Test func completeAuthorizationExchangesCodeAndStoresTokens() async throws {

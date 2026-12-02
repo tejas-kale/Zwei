@@ -17,17 +17,21 @@ public struct ChatToolOutput: Hashable, Sendable {
     public var items: [ItemDraft]
     public var footer: String?
     public var citations: [EmailCitation]
+    /// For Write tools that ran directly: the structured execution outcome (with link and optional Undo).
+    public var writeExecution: WriteExecutionResult?
 
     public init(
         text: String,
         items: [ItemDraft] = [],
         footer: String? = nil,
-        citations: [EmailCitation] = []
+        citations: [EmailCitation] = [],
+        writeExecution: WriteExecutionResult? = nil
     ) {
         self.text = text
         self.items = items
         self.footer = footer
         self.citations = citations
+        self.writeExecution = writeExecution
     }
 }
 
@@ -40,44 +44,57 @@ public struct ChatTool: Sendable {
     /// Runs the tool with its arguments and Turn context. Its result goes to the model as text; throwing gives the
     /// model an error result.
     public var execute: @Sendable (_ arguments: [String: String], _ context: ToolContext) async throws -> ChatToolOutput
+    /// Non-nil for Write tools; tells the engine's `beforeTool` hook how to check permission by message and build
+    /// a Proposal when permission is not clear.
+    public var writeSpec: WriteToolSpec?
+
+    public var isWrite: Bool { writeSpec != nil }
 
     public init(
         name: String, description: String, parameters: [String: String] = [:],
+        writeSpec: WriteToolSpec? = nil,
         run: @escaping @Sendable (_ arguments: [String: String]) async throws -> String
     ) {
         self.name = name
         self.description = description
         self.parameters = parameters
+        self.writeSpec = writeSpec
         self.execute = { arguments, _ in ChatToolOutput(text: try await run(arguments)) }
     }
 
     public init(
         name: String, description: String, parameters: [String: String] = [:],
+        writeSpec: WriteToolSpec? = nil,
         execute: @escaping @Sendable (_ arguments: [String: String]) async throws -> ChatToolOutput
     ) {
         self.name = name
         self.description = description
         self.parameters = parameters
+        self.writeSpec = writeSpec
         self.execute = { arguments, _ in try await execute(arguments) }
     }
 
     public init(
         name: String, description: String, parameters: [String: String] = [:],
+        writeSpec: WriteToolSpec? = nil,
         execute: @escaping @Sendable (_ arguments: [String: String], _ context: ToolContext) async throws -> String
     ) {
         self.name = name
         self.description = description
         self.parameters = parameters
+        self.writeSpec = writeSpec
         self.execute = { arguments, context in ChatToolOutput(text: try await execute(arguments, context)) }
     }
 
     public init(
         name: String, description: String, parameters: [String: String] = [:],
+        writeSpec: WriteToolSpec? = nil,
         executeOutput: @escaping @Sendable (_ arguments: [String: String], _ context: ToolContext) async throws -> ChatToolOutput
     ) {
         self.name = name
         self.description = description
         self.parameters = parameters
+        self.writeSpec = writeSpec
         self.execute = executeOutput
     }
 }

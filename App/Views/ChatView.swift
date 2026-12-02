@@ -60,7 +60,14 @@ struct ChatView: View {
                                         }
                                     },
                                     onReact: { emoji in model.react(emoji, to: entry.id) },
-                                    onShowInLibrary: { openLibrary(entry.id) }
+                                    onShowInLibrary: { openLibrary(entry.id) },
+                                    proposalState: model.proposalState(entry.id, in: timeline),
+                                    isUndone: { writeID in timeline.isUndone(writeID: writeID, in: entry.id) },
+                                    onConfirmProposal: { model.confirmProposal(entry.id) },
+                                    onCancelProposal: { model.cancelProposal(entry.id) },
+                                    onRetryProposal: { proposalID in model.retryProposal(proposalID) },
+                                    onReviseProposal: { isComposerFocused = true },
+                                    onUndoWrite: { writeID in model.undoWrite(writeID: writeID, in: entry.id) }
                                 )
                                 .id(entry.id)
                             }
@@ -127,9 +134,10 @@ struct ChatView: View {
                     }
                 }
 
+                let openProposals = timeline.openProposals
                 let attentionPosts = needsAttentionPosts(in: timeline)
-                if !attentionPosts.isEmpty {
-                    NeedsYouTray(posts: attentionPosts) { targetID in
+                if !openProposals.isEmpty || !attentionPosts.isEmpty {
+                    NeedsYouTray(proposals: openProposals, posts: attentionPosts) { targetID in
                         withAnimation {
                             proxy.scrollTo(targetID, anchor: .center)
                         }
@@ -420,6 +428,13 @@ struct EntryRow: View {
     let onTapToggleActions: () -> Void
     let onReact: (String) -> Void
     let onShowInLibrary: () -> Void
+    let proposalState: ProposalState
+    let isUndone: (UUID) -> Bool
+    let onConfirmProposal: () -> Void
+    let onCancelProposal: () -> Void
+    let onRetryProposal: (EntryID) -> Void
+    let onReviseProposal: () -> Void
+    let onUndoWrite: (UUID) -> Void
 
     @State private var isHovered = false
     @State private var isPopoverOpen = false
@@ -435,7 +450,7 @@ struct EntryRow: View {
 
     var body: some View {
         switch entry.kind {
-        case .message, .reply, .post, .toolCall, .item:
+        case .message, .reply, .post, .toolCall, .item, .proposal, .writeResult:
             rowWithTimestamp {
                 entryContent
             }
@@ -554,6 +569,22 @@ struct EntryRow: View {
                     )
                 }
             }
+        case .proposal:
+            ProposalCardView(
+                entry: entry,
+                state: proposalState,
+                onConfirm: onConfirmProposal,
+                onCancel: onCancelProposal,
+                onRetry: { onRetryProposal(entry.id) },
+                onRevise: onReviseProposal
+            )
+        case .writeResult:
+            WriteResultCardView(
+                entry: entry,
+                isUndone: isUndone,
+                onUndo: onUndoWrite,
+                onRetryProposal: onRetryProposal
+            )
         default:
             EmptyView()
         }
@@ -625,17 +656,83 @@ private struct PostRow: View {
     }
 }
 
-/// Compact "Needs you" tray above the composer listing unacknowledged Posts; tapping jumps to the Post.
+/// Compact "Needs you" tray above the composer listing open Proposals and unacknowledged Posts; tapping jumps to the
+/// entry. On iPhone it shrinks to an "N need you" pill that expands on tap.
 private struct NeedsYouTray: View {
+    let proposals: [SourceEntry]
     let posts: [SourceEntry]
     let jumpTo: (EntryID) -> Void
+    #if os(iOS)
+        @State private var expanded = false
+    #endif
+
+    private var totalCount: Int { proposals.count + posts.count }
 
     var body: some View {
+        #if os(iOS)
+            VStack(alignment: .leading, spacing: 6) {
+                if expanded {
+                    chipsStrip
+                }
+                Button {
+                    if totalCount == 1, let only = proposals.first ?? posts.first {
+                        jumpTo(only.id)
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(ZweiTheme.accent)
+                            .frame(width: 7, height: 7)
+                        Text("\(totalCount) need you")
+                            .font(.caption.weight(.semibold))
+                        if totalCount > 1 {
+                            Image(systemName: expanded ? "chevron.down" : "chevron.up")
+                                .font(.caption2)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(ZweiTheme.surface, in: Capsule())
+                    .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+            }
+            .padding(.vertical, 4)
+            .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
+        #else
+            chipsStrip
+                .frame(maxWidth: ZweiTheme.readingMaxWidth)
+        #endif
+    }
+
+    private var chipsStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Text("Needs you")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(ZweiTheme.accent)
+                ForEach(proposals) { proposal in
+                    Button {
+                        jumpTo(proposal.id)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.shield")
+                                .font(.caption2)
+                                .foregroundStyle(ZweiTheme.accent)
+                            Text(proposalLabel(for: proposal))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(ZweiTheme.surface, in: Capsule())
+                        .overlay(Capsule().stroke(ZweiTheme.accent.opacity(0.5), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
                 ForEach(posts) { post in
                     Button {
                         jumpTo(post.id)
@@ -659,7 +756,14 @@ private struct NeedsYouTray: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
         }
-        .frame(maxWidth: ZweiTheme.readingMaxWidth)
+    }
+
+    private func proposalLabel(for proposal: SourceEntry) -> String {
+        let count = proposal.proposal?.writes.count ?? 0
+        if count == 1, let first = proposal.proposal?.writes.first {
+            return first.summary
+        }
+        return "Proposal (\(count) writes)"
     }
 
     private func label(for post: SourceEntry) -> String {
