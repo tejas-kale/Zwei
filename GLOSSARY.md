@@ -16,6 +16,10 @@ _Avoid_: Transcript, history, log
 One item in Source, such as a message or a tool result.
 _Avoid_: Record, event
 
+**Item**:
+One email, calendar event, PR or similar thing from a connected service that a tool result brought into Source. Zwei holds its text once, with every version it has seen; forgetting an Item removes all of them.
+_Avoid_: Document, record, object
+
 **Topic note**:
 A Markdown document on one subject, written by the Writer, whose claims cite Source entries. The unit of memory: what you view, edit and forget.
 _Avoid_: Memory, fact, page
