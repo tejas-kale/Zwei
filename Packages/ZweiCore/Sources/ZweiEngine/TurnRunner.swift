@@ -732,6 +732,8 @@ public actor TurnRunner {
         let trackedUsage = conversation.flatMap { usageTracker.take($0.id) }
         switch outcome {
         case .answered(let text, let author, let usage):
+            // Recovery is operational state even when Activity recording is disabled.
+            spendMonitor.recordGeminiSuccess()
             draft.text = text
             draft.author = author ?? draft.author
             draft.status = .complete
