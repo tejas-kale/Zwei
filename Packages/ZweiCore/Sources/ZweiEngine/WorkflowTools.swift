@@ -1,4 +1,5 @@
 import Foundation
+import ZweiConnectors
 import ZweiDomain
 import ZweiSource
 
@@ -10,7 +11,7 @@ public enum WorkflowTools {
     /// The entry kinds that decide whether a Post is acknowledged.
     public static let postKinds: [EntryKind] = [.post, .reaction, .postAcknowledge, .proposal, .proposalConfirm]
 
-    public static func make(source: SourceStore) -> [ChatTool] {
+    public static func make(source: SourceStore, watchPoller: WatchPoller? = nil) -> [ChatTool] {
         [
             ChatTool(
                 name: "draft_workflow",
@@ -47,6 +48,40 @@ public enum WorkflowTools {
                     NewEntry(
                         kind: .workflowDraft, target: context.turn, text: describe(workflow),
                         workflow: WorkflowDraftPayload(workflow: workflow)))
+                return "Drafted (draft \(draft.id)): \(describe(workflow)). It starts only once the user confirms the card."
+            },
+            ChatTool(
+                name: "draft_watch",
+                description: "Draft a Watch Workflow for confirmation, showing the service filter and recent matches.",
+                parameters: [
+                    "workflow_id": "new, or an existing Workflow id",
+                    "name": "Short name",
+                    "prompt": "What the Run should do",
+                    "service": "gmail, calendar or github",
+                    "sentence": "Plain sentence describing the Watch",
+                    "filter": "Gmail search, Calendar free text, or GitHub all:true/all:false",
+                    "connectors": "Comma-separated connectors the Run may read, or none",
+                    "brain": "auto, lite, hydrogen or neon"
+                ]
+            ) { arguments, context in
+                let requestedID = (arguments["workflow_id"] ?? "new").trimmingCharacters(in: .whitespaces)
+                let previous = requestedID.lowercased() == "new" ? nil : try catalog(source).workflow(id: requestedID)
+                if requestedID.lowercased() != "new", previous == nil { return "No Workflow has that id." }
+                guard let service = nonEmpty(arguments["service"]), let sentence = nonEmpty(arguments["sentence"]),
+                    let filter = arguments["filter"], let watchPoller else { return "Watch preview is unavailable." }
+                let spec = WatchSpec(service: service, sentence: sentence, filter: filter)
+                guard spec.isSupported else { return "Only Gmail, Calendar and GitHub can be watched." }
+                let previews: [WatchPreviewItem]
+                do { previews = try await watchPoller.preview(spec).map { WatchPreviewItem(title: $0.title, subtitle: $0.subtitle) } }
+                catch { return "Could not preview this Watch: \(error.localizedDescription)" }
+                let workflow = Workflow(id: previous?.id ?? UUID().uuidString,
+                    name: nonEmpty(arguments["name"]) ?? previous?.name ?? "Workflow",
+                    prompt: nonEmpty(arguments["prompt"]) ?? previous?.prompt ?? "",
+                    connectors: parseConnectors(arguments["connectors"] ?? ""),
+                    pinnedBrain: Brain(rawValue: (arguments["brain"] ?? "").lowercased()),
+                    isPaused: previous?.isPaused ?? false, watch: spec)
+                let draft = try source.append(NewEntry(kind: .workflowDraft, target: context.turn, text: describe(workflow),
+                    workflow: WorkflowDraftPayload(workflow: workflow, previewItems: previews)))
                 return "Drafted (draft \(draft.id)): \(describe(workflow)). It starts only once the user confirms the card."
             },
             ChatTool(
@@ -104,7 +139,7 @@ public enum WorkflowTools {
     }
 
     static func describe(_ workflow: Workflow) -> String {
-        var parts = ["\(workflow.name), \(workflow.schedule.summary)"]
+        var parts = ["\(workflow.name), \(workflow.triggerSummary)"]
         parts.append(workflow.connectors.isEmpty ? "no connectors" : "reads " + workflow.connectors.joined(separator: ", "))
         if let brain = workflow.pinnedBrain { parts.append("on \(brain.displayName)") }
         return parts.joined(separator: "; ")

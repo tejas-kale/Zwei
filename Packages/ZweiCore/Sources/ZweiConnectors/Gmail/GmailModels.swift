@@ -136,11 +136,25 @@ public protocol GmailClient: Sendable {
     func searchMessages(query: String, maxResults: Int) async throws -> [GmailMessageSummary]
     func readMessage(id: String) async throws -> GmailMessage
     func readThread(id: String) async throws -> GmailThread
+    func pollWatch(query: String, cursor: String?) async throws -> WatchPollBatch
 }
 
 public extension GmailClient {
+    func pollWatch(query: String, cursor: String?) async throws -> WatchPollBatch {
+        throw GmailError.apiError(0, "Watch polling is unavailable")
+    }
     /// Lists the user's most recent messages (used by the summary comparison screen).
     func listRecentMessages(maxResults: Int = 20) async throws -> [GmailMessageSummary] {
         try await searchMessages(query: "", maxResults: maxResults)
+    }
+}
+
+/// All message IDs changed since a Gmail history cursor and the resulting cursor.
+public struct GmailHistoryPage: Hashable, Sendable {
+    public var messageIDs: [String]
+    public var cursor: String
+    public init(messageIDs: [String], cursor: String) {
+        self.messageIDs = messageIDs
+        self.cursor = cursor
     }
 }
