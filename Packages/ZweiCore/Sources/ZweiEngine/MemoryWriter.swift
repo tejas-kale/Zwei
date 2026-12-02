@@ -304,7 +304,9 @@ public actor MemoryWriter {
         let toolCalls = ToolCalls()
         let writerTools = WriterTools.make(
             notes: configuration.notes,
-            redactedEntryIDs: configuration.redactedEntryIDs,
+            redactedEntryIDs: { [configuration] in
+                configuration.redactedEntryIDs().union(configuration.source.redactedEntryIDs())
+            },
             clock: configuration.clock
         ).map { $0.kitTool(calls: toolCalls, source: configuration.source) }
 
