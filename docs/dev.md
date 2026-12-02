@@ -60,6 +60,12 @@ its seam rather than reaching across.
   scratch fed from Source before each Turn and rebuilt when it cannot be trusted (`WorkingConversation.swift`; ADR
   0002). Routing, Force and Step-up (#51) replace `Configuration.brain` with a per-Turn choice in `startTurn`.
   `ScriptedProvider` fakes Gemini through the kit's provider hook for tests and previews.
+- **Writes (#61)**: Write clients and tools live in `ZweiConnectors/Writes/` (`WriteToolRegistry`, with
+  `Fake*WriteClient`s for tests); the domain types (`WriteOperation`, `ProposalPayload`, `WriteResultPayload`) in
+  `ZweiDomain/WriteProposal.swift`. In ZweiEngine, `WriteGovernance.swift` holds the `beforeTool` check
+  (`WritePermissionEvaluator`), the per-Turn staging (`TurnWriteCoordinator`), plain-yes detection and the CloudKit
+  claim (`ProposalClaimManager`); `TurnRunner+Proposals.swift` holds `confirmProposal`, `retryProposal`,
+  `cancelProposal` and `undoWrite`. `Configuration` gains `writeRegistry`, `proposalCloud` and `clock`.
 
 ## Core tests (about 10 s cold, under 2 s warm)
 

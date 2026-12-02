@@ -160,10 +160,29 @@ extension TurnRunner {
             case .memoryUpdated:
                 let note = UserMessage(content: [.text("[Memory updated]\n\(entry.text)")], timestamp: entry.writtenAt)
                 drafts.append(PiDurableKit.EntryDraft(kind: .user, model: [.user(note)]))
+            case .proposal, .proposalConfirm, .proposalCancel, .writeResult, .writeUndo:
+                let note = UserMessage(content: [.text(Self.writeNote(entry))], timestamp: entry.writtenAt)
+                drafts.append(PiDurableKit.EntryDraft(kind: .user, model: [.user(note)]))
             default:
                 continue
             }
         }
         return drafts
+    }
+
+    /// How a Proposal and its lifecycle read for the model, so a reply can revise or refer to it.
+    private static func writeNote(_ entry: SourceEntry) -> String {
+        switch entry.kind {
+        case .proposal:
+            let writes = (entry.proposal?.writes ?? []).map { write in
+                let arguments = write.arguments.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+                return "- \(write.summary) [\(write.toolName) \(arguments.joined(separator: ", "))]"
+            }
+            return "[Open Proposal, waiting for Confirm, Cancel or a revision]\n\(writes.joined(separator: "\n"))"
+        case .proposalConfirm: return "[Proposal confirmed]"
+        case .proposalCancel: return "[Proposal cancelled]"
+        case .writeUndo: return "[Write undone]\n\(entry.text)"
+        default: return "[Writes done]\n\(entry.text)"
+        }
     }
 }

@@ -270,8 +270,8 @@ public protocol GitHubClient: Sendable {
 public struct LiveGitHubClient: GitHubClient, Sendable {
     public static let baseURL = URL(string: "https://api.github.com")!
 
-    private let tokenStore: any GitHubTokenStore
-    private let transport: GitHubHTTPTransport
+    let tokenStore: any GitHubTokenStore
+    let transport: GitHubHTTPTransport
 
     public init(
         tokenStore: any GitHubTokenStore = KeychainGitHubTokenStore(),

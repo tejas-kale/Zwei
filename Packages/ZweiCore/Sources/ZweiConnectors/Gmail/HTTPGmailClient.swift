@@ -6,8 +6,8 @@ import ZweiDomain
 /// Only issues `GET` requests against `/gmail/v1/users/me/messages` and `/gmail/v1/users/me/threads`.
 public struct HTTPGmailClient: GmailClient, Sendable {
     public let baseURL: URL
-    private let oauth: GmailOAuthClient
-    private let session: URLSession
+    let oauth: GmailOAuthClient
+    let session: URLSession
 
     public init(
         oauth: GmailOAuthClient,

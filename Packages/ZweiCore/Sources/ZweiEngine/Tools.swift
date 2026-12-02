@@ -8,7 +8,9 @@ extension ChatTool {
     /// The kit tool: runs ``execute``, persists any returned ``ItemDraft``s into Source (one ``EntryKind/toolCall``
     /// entry pointing at the Turn plus one ``EntryKind/item`` entry per Item pointing at the tool call, with shared
     /// full text stored once per version), and returns details, preview and Item IDs to the Brain.
-    func kitTool(calls: ToolCalls, source: SourceStore, activity: ActivityRecorder? = nil) -> Tool {
+    func kitTool(
+        calls: ToolCalls, source: SourceStore, activity: ActivityRecorder? = nil, writes: TurnWriteCoordinator? = nil
+    ) -> Tool {
         let properties = JSONObject(
             uniqueKeysWithValues: parameters.map { ($0.key, JSONValue.object(JSONSchema.string($0.value).json)) })
         var schema: JSONObject = ["type": "object", "properties": .object(properties)]
@@ -103,8 +105,12 @@ extension ChatTool {
                         ))
                 }
                 modelText = ItemSummaryFormatter.format(items: stored, footer: output.footer)
+                writes?.recordReadItems(stored.map(\.payload), in: context.conversationId)
             } else {
                 modelText = output.text
+            }
+            if let writeExecution = output.writeExecution {
+                writes?.recordDirectWriteResult(writeExecution, in: context.conversationId)
             }
 
             calls.recordResult(
