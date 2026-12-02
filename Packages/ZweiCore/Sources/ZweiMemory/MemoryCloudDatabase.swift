@@ -33,6 +33,9 @@ public struct MemoryCloudRecord: Sendable, Hashable {
     public var plain: [String: CloudValue]
     /// End-to-end encrypted fields (`CKRecord.encryptedValues`). All note titles and bodies live here.
     public var encrypted: [String: CloudValue]
+    /// Explicit removals are needed when restoring a CKRecord from system fields for a CAS update.
+    public var removedPlainFields: Set<String>
+    public var removedEncryptedFields: Set<String>
 
     public init(
         recordType: String,
@@ -40,7 +43,8 @@ public struct MemoryCloudRecord: Sendable, Hashable {
         changeTag: String? = nil,
         systemFields: Data? = nil,
         plain: [String: CloudValue] = [:],
-        encrypted: [String: CloudValue] = [:]
+        encrypted: [String: CloudValue] = [:],
+        removedPlainFields: Set<String> = [], removedEncryptedFields: Set<String> = []
     ) {
         self.recordType = recordType
         self.id = id
@@ -48,6 +52,8 @@ public struct MemoryCloudRecord: Sendable, Hashable {
         self.systemFields = systemFields
         self.plain = plain
         self.encrypted = encrypted
+        self.removedPlainFields = removedPlainFields
+        self.removedEncryptedFields = removedEncryptedFields
     }
 }
 
@@ -206,7 +212,7 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
             let recordID = CKRecord.ID(recordName: id, zoneID: zoneID)
             do {
                 let ckRecord = try await database.record(for: recordID)
-                return Self.fromCKRecord(ckRecord)
+                return try Self.fromCKRecord(ckRecord)
             } catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound {
                 return nil
             } catch {
@@ -222,14 +228,14 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
                     matching: query, inZoneWith: zoneID)
                 for (_, result) in matchResults {
                     if case .success(let record) = result {
-                        results.append(Self.fromCKRecord(record))
+                        results.append(try Self.fromCKRecord(record))
                     }
                 }
                 while let activeCursor = cursor {
                     let next = try await database.records(continuingMatchFrom: activeCursor)
                     for (_, result) in next.matchResults {
                         if case .success(let record) = result {
-                            results.append(Self.fromCKRecord(record))
+                            results.append(try Self.fromCKRecord(record))
                         }
                     }
                     cursor = next.queryCursor
@@ -256,7 +262,9 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
         }
 
         private func performSaveIfUnchanged(_ record: MemoryCloudRecord) async throws -> MemoryCloudRecord {
-            let ckRecord = Self.toCKRecord(record, zoneID: zoneID)
+            let assets = CloudKitAssetFiles()
+            defer { assets.removeAll() }
+            let ckRecord = try Self.toCKRecord(record, zoneID: zoneID, assets: assets)
             let db = database
             return try await withCheckedThrowingContinuation { continuation in
                 let operation = CKModifyRecordsOperation(recordsToSave: [ckRecord], recordIDsToDelete: nil)
@@ -272,7 +280,8 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
                     if let perRecord {
                         switch perRecord {
                         case .success(let saved):
-                            continuation.resume(returning: Self.fromCKRecord(saved))
+                            do { continuation.resume(returning: try Self.fromCKRecord(saved)) }
+                            catch { continuation.resume(throwing: Self.mapError(error)) }
                         case .failure(let error):
                             continuation.resume(throwing: Self.mapError(error))
                         }
@@ -280,7 +289,8 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
                     }
                     switch opResult {
                     case .success:
-                        continuation.resume(returning: Self.fromCKRecord(ckRecord))
+                        do { continuation.resume(returning: try Self.fromCKRecord(ckRecord)) }
+                        catch { continuation.resume(throwing: Self.mapError(error)) }
                     case .failure(let error):
                         continuation.resume(throwing: Self.mapError(error))
                     }
@@ -302,7 +312,7 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
 
         // MARK: CKRecord conversion
 
-        private static func toCKRecord(_ record: MemoryCloudRecord, zoneID: CKRecordZone.ID) -> CKRecord {
+        private static func toCKRecord(_ record: MemoryCloudRecord, zoneID: CKRecordZone.ID, assets: CloudKitAssetFiles) throws -> CKRecord {
             let ckRecord: CKRecord
             if let data = record.systemFields,
                 let coder = try? NSKeyedUnarchiver(forReadingFrom: data)
@@ -316,59 +326,25 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
                     recordType: record.recordType, recordID: CKRecord.ID(recordName: record.id, zoneID: zoneID))
             }
 
-            for (key, value) in record.plain {
-                ckRecord[key] = ckValue(value)
-            }
-            for (key, value) in record.encrypted {
-                ckRecord.encryptedValues[key] = ckValue(value)
-            }
+            try CloudKitValueCodec.write(plain: record.plain, encrypted: record.encrypted, to: ckRecord, assets: assets,
+                                        removingPlain: record.removedPlainFields, removingEncrypted: record.removedEncryptedFields)
             return ckRecord
         }
 
-        private static func fromCKRecord(_ ckRecord: CKRecord) -> MemoryCloudRecord {
+        private static func fromCKRecord(_ ckRecord: CKRecord) throws -> MemoryCloudRecord {
             let archiver = NSKeyedArchiver(requiringSecureCoding: true)
             ckRecord.encodeSystemFields(with: archiver)
             archiver.finishEncoding()
 
-            var plain: [String: CloudValue] = [:]
-            for key in ckRecord.allKeys() {
-                if let value = cloudValue(ckRecord[key]) {
-                    plain[key] = value
-                }
-            }
-            var encrypted: [String: CloudValue] = [:]
-            for key in ckRecord.encryptedValues.allKeys() {
-                if let value = cloudValue(ckRecord.encryptedValues[key]) {
-                    encrypted[key] = value
-                }
-            }
+            let fields = try CloudKitValueCodec.read(ckRecord)
             return MemoryCloudRecord(
                 recordType: ckRecord.recordType,
                 id: ckRecord.recordID.recordName,
                 changeTag: ckRecord.recordChangeTag,
                 systemFields: archiver.encodedData,
-                plain: plain,
-                encrypted: encrypted
+                plain: fields.plain,
+                encrypted: fields.encrypted
             )
-        }
-
-        private static func ckValue(_ value: CloudValue) -> any CKRecordValueProtocol {
-            switch value {
-            case .string(let s): s as NSString
-            case .int(let i): NSNumber(value: i)
-            case .date(let d): d as NSDate
-            case .data(let d): d as NSData
-            }
-        }
-
-        private static func cloudValue(_ raw: Any?) -> CloudValue? {
-            switch raw {
-            case let s as String: .string(s)
-            case let n as NSNumber: .int(n.intValue)
-            case let d as Date: .date(d)
-            case let data as Data: .data(data)
-            default: nil
-            }
         }
 
         private static func mapError(_ error: Error) -> MemoryCloudError {
@@ -376,7 +352,8 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
                 return .other(error.localizedDescription)
             }
             if ckError.code == .serverRecordChanged, let serverRecord = ckError.serverRecord {
-                return .serverRecordChanged(serverRecord: fromCKRecord(serverRecord))
+                if let decoded = try? fromCKRecord(serverRecord) { return .serverRecordChanged(serverRecord: decoded) }
+                return .other("Could not read the server's asset during conflict recovery")
             }
             if ckError.code == .unknownItem {
                 return .notFound

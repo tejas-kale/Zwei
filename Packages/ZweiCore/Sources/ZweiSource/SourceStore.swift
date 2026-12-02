@@ -51,6 +51,7 @@ public final class SourceStore: Sendable {
         let db = try Connection(path: url?.path(percentEncoded: false) ?? ":memory:")
         try db.execute(Self.schema)
         try Self.migrateIfNeeded(db)
+        try Self.rebuildItemRedactions(in: db)
         // Forget must leave no trace: with secure-delete, FTS5 removes a redacted entry's terms from its index rather
         // than recording a tombstone beside them (SQLite 3.42+; older versions keep the default).
         try? db.execute(
@@ -94,12 +95,13 @@ public final class SourceStore: Sendable {
         let (entry, subscribers) = try state.withLock { state in
             let db = try state.open()
             let millis = max(now, state.newestMillis + 1)
-            let entry = SourceEntry(
+            var entry = SourceEntry(
                 id: draft.id ?? EntryID(), kind: draft.kind, writtenAt: Self.date(millis), device: device, target: draft.target,
                 text: draft.text, status: draft.status, author: draft.author, toolResults: draft.toolResults,
                 citations: draft.citations, turn: draft.turn, toolCall: draft.toolCall, item: draft.item,
                 post: draft.post, proposal: draft.proposal, writeResult: draft.writeResult, forget: draft.forget,
                 workflow: draft.workflow)
+            entry = try Self.redactedIfNecessary(entry, in: db)
             try Self.write(entry, millis: millis, to: db)
             state.newestMillis = millis
             try Self.applyForget(entry, to: db, state: &state)
@@ -126,11 +128,9 @@ public final class SourceStore: Sendable {
                 _ in true
             }
             guard exists.isEmpty else { return nil }
-            // An entry Forget already redacted (its marker synced in first) is stored redacted.
-            let forgottenMillis = try db.query(
-                "SELECT forgotten_ms FROM source_redactions WHERE id = ?", [.text(entry.id.description)]
-            ) { $0.int64(0) }.first
-            let toWrite = forgottenMillis.map { stored.redacted(at: Self.date($0)) } ?? stored
+            // Both the entry ID and the Item reference are durable tombstones: a previously unseen version
+            // from a slow device must arrive redacted too.
+            let toWrite = try Self.redactedIfNecessary(stored, in: db)
             try Self.write(toWrite, millis: millis, to: db)
             try Self.applyForget(toWrite, to: db, state: &state)
             if millis < state.newestMillis {
@@ -276,13 +276,50 @@ public final class SourceStore: Sendable {
                 "UPDATE source_entries SET text = '', body = ?, item_version_id = NULL WHERE id = ?",
                 [.blob(try JSONEncoder().encode(entry.redacted(at: marker.writtenAt))), .text(id.description)])
         }
-        for item in forget.items {
-            try db.run(
-                "DELETE FROM item_contents WHERE service = ? AND service_id = ?",
-                [.text(item.service.rawValue), .text(item.serviceID)])
-        }
+        for item in forget.items { try redactItem(item, at: marker.writtenAt, in: db) }
         state.reorderCount += 1
         try Self.setLocal(Data(String(state.reorderCount).utf8), for: "source.reorderCount", in: db)
+    }
+
+    private static func redactedIfNecessary(_ entry: SourceEntry, in db: Connection) throws -> SourceEntry {
+        if entry.isForgotten { return entry }
+        var date = try db.query("SELECT forgotten_ms FROM source_redactions WHERE id = ?", [.text(entry.id.description)]) { $0.int64(0) }.first
+        if date == nil, let item = entry.item {
+            date = try db.query("SELECT forgotten_ms FROM item_redactions WHERE service = ? AND service_id = ?",
+                                [.text(item.service.rawValue), .text(item.serviceID)]) { $0.int64(0) }.first
+        }
+        guard let date else { return entry }
+        try db.run("INSERT OR IGNORE INTO source_redactions (id, forgotten_ms) VALUES (?, ?)", [.text(entry.id.description), .int(date)])
+        return entry.redacted(at: Self.date(date))
+    }
+
+    private static func redactItem(_ item: ItemReference, at date: Date, in db: Connection) throws {
+        let millis = Self.millis(date)
+        try db.run(
+            "INSERT INTO item_redactions (service, service_id, forgotten_ms) VALUES (?, ?, ?) ON CONFLICT(service, service_id) DO NOTHING",
+            [.text(item.service.rawValue), .text(item.serviceID), .int(millis)])
+        try db.run(
+            "INSERT OR IGNORE INTO item_content_redactions (version_id) SELECT version_id FROM item_contents WHERE service = ? AND service_id = ?",
+            [.text(item.service.rawValue), .text(item.serviceID)])
+        let entries = try db.query("SELECT body FROM source_entries WHERE kind = ?", [.text(EntryKind.item.rawValue)]) { $0.blob(0) ?? Data() }
+        for body in entries {
+            guard let entry = try? JSONDecoder().decode(SourceEntry.self, from: body),
+                  let payload = entry.item, payload.service == item.service, payload.serviceID == item.serviceID else { continue }
+            try db.run("INSERT OR IGNORE INTO item_content_redactions (version_id) VALUES (?)", [.text(payload.versionID.rawValue)])
+            let redacted = try redactedIfNecessary(entry, in: db)
+            try db.run("UPDATE source_entries SET text = '', body = ?, item_version_id = NULL WHERE id = ?",
+                       [.blob(try JSONEncoder().encode(redacted)), .text(entry.id.description)])
+        }
+        try db.run("DELETE FROM item_contents WHERE service = ? AND service_id = ?", [.text(item.service.rawValue), .text(item.serviceID)])
+    }
+
+    /// Upgrade existing files using the canonical Forget markers, so an asset fetched after upgrading cannot return.
+    private static func rebuildItemRedactions(in db: Connection) throws {
+        let markers = try db.query("SELECT body FROM source_entries WHERE kind = ?", [.text(EntryKind.forgotten.rawValue)]) { $0.blob(0) ?? Data() }
+        for body in markers {
+            guard let marker = try? JSONDecoder().decode(SourceEntry.self, from: body), let forget = marker.forget else { continue }
+            for item in forget.items { try redactItem(item, at: marker.writtenAt, in: db) }
+        }
     }
 
     // MARK: Item contents
@@ -293,6 +330,13 @@ public final class SourceStore: Sendable {
     public func saveItemContent(_ content: ItemContent) throws -> Bool {
         try state.withLock { state in
             let db = try state.open()
+            let forgotten = try db.query(
+                "SELECT 1 FROM item_redactions WHERE service = ? AND service_id = ?",
+                [.text(content.service.rawValue), .text(content.serviceID)]) { _ in true }
+            guard forgotten.isEmpty else {
+                try db.run("INSERT OR IGNORE INTO item_content_redactions (version_id) VALUES (?)", [.text(content.versionID.rawValue)])
+                return false
+            }
             let exists = try db.query(
                 "SELECT 1 FROM item_contents WHERE version_id = ?", [.text(content.versionID.rawValue)]
             ) { _ in true }
@@ -355,6 +399,31 @@ public final class SourceStore: Sendable {
                     byteCount: Int(row.int64(5))
                 )
             }
+        }
+    }
+
+    /// Full Item versions this device can send to the cloud. A version is shared by all of its Source entries.
+    public func itemContents() throws -> [ItemContent] {
+        try state.withLock { state in
+            try state.open().query("SELECT version_id, service, service_id, text, is_truncated, byte_count FROM item_contents", []) {
+                ItemContent(versionID: ItemVersionID($0.text(0) ?? ""), service: ItemService(rawValue: $0.text(1) ?? ""),
+                            serviceID: $0.text(2) ?? "", text: $0.text(3) ?? "", isTruncated: $0.int64(4) != 0,
+                            byteCount: Int($0.int64(5)))
+            }
+        }
+    }
+
+    public func isForgottenItem(service: ItemService, serviceID: String) throws -> Bool {
+        try state.withLock { state in
+            try !state.open().query("SELECT 1 FROM item_redactions WHERE service = ? AND service_id = ?",
+                                   [.text(service.rawValue), .text(serviceID)]) { _ in true }.isEmpty
+        }
+    }
+
+    /// Includes versions received after their Item was forgotten, so their cloud assets are deleted too.
+    public func redactedItemVersionIDs() throws -> [ItemVersionID] {
+        try state.withLock { state in
+            try state.open().query("SELECT version_id FROM item_content_redactions", []) { ItemVersionID($0.text(0) ?? "") }
         }
     }
 
@@ -488,6 +557,11 @@ public final class SourceStore: Sendable {
         END;
         CREATE TABLE IF NOT EXISTS zwei_local (key TEXT PRIMARY KEY, value BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS source_redactions (id TEXT PRIMARY KEY, forgotten_ms INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS item_redactions (
+            service TEXT NOT NULL, service_id TEXT NOT NULL, forgotten_ms INTEGER NOT NULL,
+            PRIMARY KEY (service, service_id)
+        );
+        CREATE TABLE IF NOT EXISTS item_content_redactions (version_id TEXT PRIMARY KEY);
         """
 }
 
