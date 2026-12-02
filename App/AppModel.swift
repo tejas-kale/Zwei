@@ -41,6 +41,8 @@ final class AppModel {
     private(set) var xPostsReadCap: Int
 
     private var source: SourceStore?
+    private var sync: SourceSync?
+    private var sourceListener: Task<Void, Never>?
     private var engine: TurnRunner?
     private var makeConfiguration: ((SourceStore, String) -> TurnRunner.Configuration)?
     private var listener: Task<Void, Never>?
@@ -81,6 +83,17 @@ final class AppModel {
             window = try source.newest(Self.pageSize)
             hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
             isReady = true
+            let sourceChanges = source.changes()
+            sourceListener = Task { [weak self] in
+                for await entry in sourceChanges { self?.insert(entry) }
+            }
+            #if ZWEI_CLOUDKIT
+                if source.url != nil {
+                    let sync = SourceSync(source: source, engineFactory: CloudKitSyncEngine.factory())
+                    self.sync = sync
+                    try? await sync.start()
+                }
+            #endif
             await backfillSyncedClientIDs()
             isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
             isXConnected = (try? await KeychainXTokenStore().load()) != nil
@@ -382,7 +395,9 @@ extension AppModel {
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         ).appendingPathComponent("Zwei", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        return try SourceStore.open(at: support.appendingPathComponent("Zwei.sqlite"), device: deviceID)
+        let store = try SourceStore.open(at: support.appendingPathComponent("Zwei.sqlite"), device: deviceID)
+        _ = try? SourceSync.deleteLegacyLocalFilesOnce(in: support, store: store)
+        return store
     }
 
     /// The runner on Gemini, with the connector tools.

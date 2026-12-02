@@ -1,0 +1,131 @@
+import Foundation
+import ZweiDomain
+
+/// One field value, in the types CloudKit stores natively.
+public enum CloudValue: Sendable, Hashable, Codable {
+    case string(String)
+    case int(Int)
+    case date(Date)
+    case data(Data)
+
+    public var string: String? { if case .string(let value) = self { value } else { nil } }
+    public var int: Int? { if case .int(let value) = self { value } else { nil } }
+    public var date: Date? { if case .date(let value) = self { value } else { nil } }
+    public var data: Data? { if case .data(let value) = self { value } else { nil } }
+}
+
+/// A record's identity in the user's CloudKit private database: its zone, record type and record name.
+public struct CloudRecordID: Sendable, Hashable, Codable, CustomStringConvertible {
+    public var zoneName: String
+    public var type: String
+    public var name: String
+
+    public init(zoneName: String, type: String, name: String) {
+        self.zoneName = zoneName
+        self.type = type
+        self.name = name
+    }
+
+    public var description: String { "\(zoneName)/\(type)/\(name)" }
+}
+
+/// The fields CloudKit may store in plain text: envelope metadata only, never anything the user or a model wrote.
+///
+/// Plain fields can be indexed, queried and sorted, which is why timestamps and ids live here. Adding a case is a
+/// privacy decision: anything that could hold content belongs in ``EncryptedField`` instead.
+public enum PlainField: String, Sendable, Hashable, CaseIterable, Codable {
+    /// The entry's kind (for example `message` or `reply`).
+    case kind
+    /// When the writing device wrote the entry.
+    case writtenAt
+    /// The device that wrote the entry.
+    case device
+    /// The target entry's UUID string, when this entry points back at another.
+    case target
+}
+
+/// The fields CloudKit stores end-to-end encrypted (`CKRecord.encryptedValues`), whether or not Advanced Data
+/// Protection is on. Encrypted fields cannot be queried or sorted.
+public enum EncryptedField: String, Sendable, Hashable, CaseIterable, Codable {
+    /// The entry's text.
+    case text
+    /// The JSON-encoded entry body (status, failure detail, author, tool results, citations and any future fields).
+    case payload
+}
+
+/// A record as Zwei writes it: plain metadata and encrypted content, kept apart by type so content cannot be written
+/// to a plain field by mistake.
+public struct CloudRecord: Sendable, Hashable, Codable {
+    public var id: CloudRecordID
+    public private(set) var plain: [PlainField: CloudValue] = [:]
+    public private(set) var encrypted: [EncryptedField: CloudValue] = [:]
+
+    public init(id: CloudRecordID) {
+        self.id = id
+    }
+
+    public subscript(plain field: PlainField) -> CloudValue? {
+        get { plain[field] }
+        set { plain[field] = newValue }
+    }
+
+    public subscript(encrypted field: EncryptedField) -> CloudValue? {
+        get { encrypted[field] }
+        set { encrypted[field] = newValue }
+    }
+}
+
+/// CloudKit container, zone and record layout for Source sync, plus mapping between ``SourceEntry`` and ``CloudRecord``.
+public enum SourceSyncSchema {
+    /// The iCloud container shared by iPhone and Mac.
+    public static let containerIdentifier = "iCloud.com.tejaskale.zwei"
+    /// The private-database zone holding Source entries.
+    public static let zoneName = "Source"
+    /// v1's private-database zone, deleted once on first launch; its record types stay unused.
+    public static let legacyZoneName = "Chats"
+    /// CloudKit record type for one Source entry.
+    public static let entryRecordType = "SourceEntry"
+
+    /// The CloudKit record identity for a Source entry: record name equals the entry's UUID string.
+    public static func recordID(for id: EntryID) -> CloudRecordID {
+        CloudRecordID(zoneName: zoneName, type: entryRecordType, name: id.description)
+    }
+
+    /// Encodes a ``SourceEntry`` as a ``CloudRecord``, keeping envelope metadata in plain fields and all content in
+    /// end-to-end encrypted fields.
+    public static func record(for entry: SourceEntry) throws -> CloudRecord {
+        var record = CloudRecord(id: recordID(for: entry.id))
+        record[plain: .kind] = .string(entry.kind.rawValue)
+        record[plain: .writtenAt] = .date(entry.writtenAt)
+        record[plain: .device] = .string(entry.device.rawValue)
+        if let target = entry.target {
+            record[plain: .target] = .string(target.description)
+        }
+        record[encrypted: .text] = .string(entry.text)
+        record[encrypted: .payload] = .data(try JSONEncoder().encode(entry))
+        return record
+    }
+
+    /// Decodes a ``CloudRecord`` into a ``SourceEntry``, or returns `nil` when the record is not a Source entry
+    /// (for example an unused v1 record type).
+    public static func entry(from record: CloudRecord) throws -> SourceEntry? {
+        guard record.id.zoneName == zoneName, record.id.type == entryRecordType else { return nil }
+        if let payload = record[encrypted: .payload]?.data {
+            return try JSONDecoder().decode(SourceEntry.self, from: payload)
+        }
+        guard let uuid = UUID(uuidString: record.id.name),
+            let kindRaw = record[plain: .kind]?.string,
+            let writtenAt = record[plain: .writtenAt]?.date,
+            let deviceRaw = record[plain: .device]?.string
+        else { return nil }
+        let target = record[plain: .target]?.string.flatMap(UUID.init(uuidString:)).map(EntryID.init)
+        return SourceEntry(
+            id: EntryID(uuid),
+            kind: EntryKind(rawValue: kindRaw),
+            writtenAt: writtenAt,
+            device: DeviceID(deviceRaw),
+            target: target,
+            text: record[encrypted: .text]?.string ?? ""
+        )
+    }
+}
