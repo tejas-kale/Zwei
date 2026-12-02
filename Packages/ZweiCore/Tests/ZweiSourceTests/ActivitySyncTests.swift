@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import ZweiDomain
 import ZweiSource
@@ -34,7 +35,7 @@ import ZweiSource
         #expect(decoded == call)
     }
 
-    @Test func expiredCloudCallIsCountedOnceAndRemovedFromCloud() async throws {
+    @Test func legacyCloudCallIsCountedOnceAndRetainedWithoutSequence() async throws {
         let server = FakeSyncServer()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let call = ActivityCall(startedAt: now.addingTimeInterval(-100 * 86_400),
@@ -48,7 +49,7 @@ import ZweiSource
         try await sync.sendChanges()
         #expect(try store.call(call.id) == nil)
         #expect(try store.monthlyTotals().first?.estimatedCostUSD == 1)
-        #expect(await server.records(inZone: ActivitySyncSchema.zoneName).allSatisfy { $0.id.type != ActivitySyncSchema.callRecordType })
+        #expect(await server.records(inZone: ActivitySyncSchema.zoneName).contains { $0.id.type == ActivitySyncSchema.callRecordType })
         let lateStore = try ActivityStore.open(at: nil, device: DeviceID("late"), clock: { now })
         let lateSync = ActivitySync(activity: lateStore, engineFactory: server.engineFactory())
         try await lateSync.start()
@@ -59,6 +60,83 @@ import ZweiSource
         #expect(try lateStore.monthlyTotals().first?.callCount == 1)
         await lateSync.stop()
         await sync.stop()
+    }
+
+    @Test func expiredCallsKeepOneMonthlyCloudTotalRatherThanPerCallDetails() async throws {
+        let server = FakeSyncServer()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = now.addingTimeInterval(-100 * 86_400)
+        let store = try ActivityStore.open(at: nil, device: DeviceID("mac"), clock: { now })
+        let sync = ActivitySync(activity: store, engineFactory: server.engineFactory())
+        for cost in [1.0, 2.0] {
+            try store.record(ActivityCall(startedAt: old, device: DeviceID("mac"), kind: .gemini(brain: .neon),
+                                          source: .chat, estimatedCostUSD: cost, latencyMs: 1, outcome: .succeeded))
+        }
+        try await sync.start()
+        try await sync.syncNow()
+        let cloud = await server.records(inZone: ActivitySyncSchema.zoneName)
+        #expect(cloud.filter { $0.id.type == ActivitySyncSchema.contributionRecordType }.count == 1)
+        let late = try ActivityStore.open(at: nil, device: DeviceID("late"), clock: { now })
+        let lateSync = ActivitySync(activity: late, engineFactory: server.engineFactory())
+        try await lateSync.start()
+        try await lateSync.fetchChanges()
+        #expect(try late.monthlyTotals().first?.estimatedCostUSD == 3)
+        await lateSync.stop()
+        await sync.stop()
+    }
+
+    @Test func uploadedCallExpiresOnlyAfterItsMonthlySnapshotIsSaved() async throws {
+        let server = FakeSyncServer()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = Mutex(now)
+        let store = try ActivityStore.open(at: nil, device: DeviceID("mac"), clock: { clock.withLock { $0 } })
+        let sync = ActivitySync(activity: store, engineFactory: server.engineFactory())
+        try await sync.start()
+        let call = ActivityCall(startedAt: now, device: DeviceID("mac"), kind: .gemini(brain: .neon),
+                                source: .chat, estimatedCostUSD: 1, outcome: .succeeded)
+        try store.record(call)
+        try await sync.sendChanges()
+        #expect(await server.records(inZone: ActivitySyncSchema.zoneName).contains { $0.id == ActivitySyncSchema.recordID(for: call.id) })
+        clock.withLock { $0 = now.addingTimeInterval(100 * 86_400) }
+        try await sync.sendChanges()
+        #expect(await server.records(inZone: ActivitySyncSchema.zoneName).allSatisfy { $0.id != ActivitySyncSchema.recordID(for: call.id) })
+        let phone = try ActivityStore.open(at: nil, device: DeviceID("phone"), clock: { clock.withLock { $0 } })
+        let phoneSync = ActivitySync(activity: phone, engineFactory: server.engineFactory())
+        try await phoneSync.start()
+        try await phoneSync.fetchChanges()
+        #expect(try phone.monthlyTotals().first?.estimatedCostUSD == 1)
+        #expect(try phone.call(call.id) == nil)
+        await phoneSync.stop()
+        await sync.stop()
+    }
+
+    @Test func lateDeviceIgnoresOutOfOrderMonthlySnapshots() async throws {
+        let server = FakeSyncServer()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let writer = try ActivityStore.open(at: nil, device: DeviceID("mac"), clock: { now })
+        let writerSync = ActivitySync(activity: writer, engineFactory: server.engineFactory())
+        try await writerSync.start()
+        try writer.record(ActivityCall(startedAt: now, device: DeviceID("mac"), kind: .gemini(brain: .neon),
+                                       source: .chat, estimatedCostUSD: 1, outcome: .succeeded))
+        try await writerSync.sendChanges()
+        let first = try #require(await server.records(inZone: ActivitySyncSchema.zoneName).first { $0.id.type == ActivitySyncSchema.contributionRecordType })
+        try writer.record(ActivityCall(startedAt: now, device: DeviceID("mac"), kind: .gemini(brain: .neon),
+                                       source: .chat, estimatedCostUSD: 2, outcome: .succeeded))
+        try await writerSync.sendChanges()
+        let newest = try #require(await server.records(inZone: ActivitySyncSchema.zoneName).first { $0.id.type == ActivitySyncSchema.contributionRecordType })
+        #expect(first.id != newest.id)
+        let replay = FakeSyncServer()
+        await replay.seed(zone: ActivitySyncSchema.zoneName, records: [newest, first])
+        let reader = try ActivityStore.open(at: nil, device: DeviceID("phone"), clock: { now })
+        let readerSync = ActivitySync(activity: reader, engineFactory: replay.engineFactory())
+        try await readerSync.start()
+        try await readerSync.fetchChanges()
+        #expect(try reader.monthlyTotals().first?.estimatedCostUSD == 3)
+        await replay.seed(zone: ActivitySyncSchema.zoneName, records: [first])
+        try await readerSync.fetchChanges()
+        #expect(try reader.monthlyTotals().first?.estimatedCostUSD == 3)
+        await readerSync.stop()
+        await writerSync.stop()
     }
 
     @Test func callsSyncBetweenTwoDevicesInBothDirectionsThroughCKSyncEngine() async throws {
@@ -99,7 +177,7 @@ import ZweiSource
 
         // All records on the server are in the Activity zone with encrypted payload.
         let cloudRecords = await server.records(inZone: ActivitySyncSchema.zoneName)
-        #expect(cloudRecords.count == 2)
+        #expect(cloudRecords.filter { $0.id.type == ActivitySyncSchema.callRecordType }.count == 2)
         #expect(cloudRecords.allSatisfy { $0[encrypted: .payload]?.data != nil })
 
         // Sync engine state was persisted in ActivityStore's local values.
