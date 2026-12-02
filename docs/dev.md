@@ -107,7 +107,17 @@ its seam rather than reaching across.
   Alert registration and extension diagnostics use the `com.tejaskale.zwei` subsystem. CloudKit schema must index
   `SourceEntry.kind` and `SourceEntry.phonePushEnabled` for query subscription predicates; subscription delivery,
   filtering, activity timing and extension decryption require the real-device checks in #67.
-- **Watch Workflows (#64)**: `WatchSpec`, `WatchState` and `WatchPending` in ZweiDomain represent a service filter, completed progress and a pending batch. `WatchPoller` in ZweiConnectors previews filters and reads Gmail history, Calendar sync tokens and GitHub notifications. Gmail and Calendar search separately with the service filter; GitHub accepts `all:true` or `all:false`. `WorkflowRunner.pollWatches()` holds and renews the per-Workflow claim, stages the batch before its Run, and settles the cursor and handled versions after it finishes. The Mac polls every five minutes while awake; the iPhone checks on open when the Mac's last poll is stale. Filter edits reset progress. Watch draft cards show the filter and preview; poll Calls go to Activity.
+- **Watch Workflows (#64)**: `WatchSpec`, `WatchState` and `WatchPending` in ZweiDomain represent a service
+  filter, completed progress and a pending batch. `WatchPoller` in ZweiConnectors previews filters and reads Gmail
+  history, Calendar sync tokens and GitHub notifications. Gmail and Calendar search separately with the service
+  filter. GitHub accepts whitespace-separated `all:true|false` and `participating:true|false` (both default false);
+  unknown, duplicate or non-boolean filters fail before a request. Preview and polling share the parser.
+  `WorkflowRunner.pollWatches()` holds and renews the per-Workflow claim, stages the batch before its Run, and
+  settles the cursor and handled versions after it finishes. Large pending batches and handled state use assets,
+  preserving the claim's save-if-unchanged semantics. Final failures use the batch-derived Post ID and settle
+  progress after the failure notice is appended. The Mac polls every five minutes while awake; the iPhone checks
+  on initial open and foreground reopen if the Mac's last poll is stale. Filter edits reset progress. Watch draft
+  cards show the filter and preview; poll Calls and each Workflow Routing Call go to Activity.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;
@@ -127,6 +137,32 @@ its seam rather than reaching across.
   without advancing polling progress. Previews appear in Activity. A changed filter must have a successful
   preview matching its current service, sentence and raw filter before `WorkflowManagement.save` accepts it;
   an empty result is a valid preview, and a late response to an older filter cannot enable Save.
+
+## Review fixes and persistence
+
+- **Item bodies:** Source sync includes one `ItemContent` record per version, shared by every referring Item entry.
+  Small bodies use encrypted `payload`; large bodies use `payloadAsset`. `CloudKitValueCodec` is shared by Source
+  sync and the Memory database. It writes scalars through `encryptedValues` and private assets as regular CKAsset
+  fields, which CloudKit encrypts with iCloud Keychain material. Separate field names preserve existing schema types.
+  Temporary asset files stay alive through the save and are then removed. Forget persists Item-reference tombstones,
+  removes every version and prevents late body or Item-entry replay from restoring forgotten content.
+- **Activity retention:** Calls carry an encrypted per-origin sequence. Immutable `ActivityContribution` records now
+  hold cumulative origin/month/Brain snapshots with sequence coverage, rather than permanent per-Call spend detail.
+  Coverage avoids double-counting when Calls and snapshots arrive out of order. An expired cloud Call is deleted
+  after its covering snapshot is saved; superseded snapshots are then removed. Local identity/sequence tombstones
+  prevent replay while covered per-Call spend detail is compacted. Pre-sequence legacy cloud Calls are retained to
+  preserve spend: this unreleased pivot does not automatically migrate their origin sequence. Historical area
+  breakdowns use retained Calls; permanent history is monthly per-Brain totals.
+- **AI Studio stops:** hidden, empty-content `aiStudioStopped` / `aiStudioResumed` Source entries preserve stop
+  intervals across reopen and sync. Runs due within them settle as missed and are excluded from later catch-up.
+  HTTP 402 stops immediately; a first 429 backs off and consecutive persistent 429s stop. `WorkflowClaim` carries
+  `missed` and `lastFailureKind`. Successful Chat responses record recovery even without Activity enabled.
+- **Compaction:** kit-initiated threshold/overflow compactions run the Writer before choosing what to drop, as cold
+  manual compactions already did. Only processed Source entries can leave context.
+- **Writes and Alerts:** direct Writes require an affirmative, unconditional instruction, not a quoted example,
+  negation or conditional mention. Completed remote Proposal claims project Done before Source sync, and badge
+  count uses that same projection. `PostAlertDelivery` injects the notification boundary for app-model tests;
+  delivered previews of forgotten Posts are cleared using their preserved Source envelopes.
 
 ## Core tests (about 10 s cold, under 2 s warm)
 
@@ -159,7 +195,8 @@ open build/dd/Build/Products/Debug/Zwei.app   # run the Mac build
 The macOS app-model tests compile `AppModel` and its platform adapters directly into a non-hosted test bundle,
 without launching the app. They drive the same `start`, `confirmProposal`, `proposalState` and `openProposals`
 interfaces as the Chat; the Proposal regression uses two in-memory Sources and a shared fake CloudKit database
-while withholding Source sync.
+while withholding Source sync. Tests inject silent notification delivery so the non-hosted bundle never calls
+`UNUserNotificationCenter`, which requires a real app bundle.
 
 ```sh
 xcodebuild test -project Zwei.xcodeproj -scheme ZweiAppTests -destination 'platform=macOS' \
@@ -185,3 +222,17 @@ Signed builds carry the iCloud entitlement (container `iCloud.com.tejaskale.zwei
 only when code signing is allowed. Signed builds sync Source and Activity through `CKSyncEngine` (#50/#52) and
 save notes, leases and Workflow claims through the private CloudKit database. Unsigned builds use local/in-memory
 substitutes, so passing an unsigned build does not verify cross-device CloudKit behaviour.
+
+The checked-in `docs/cloudkit-schema.ckdb` is a partial historical export, not a schema to import wholesale.
+Before a signed Production test, export the actual container and promote the pivot's record types and fields:
+
+- Source zone: `SourceEntry` with queryable `kind` and `phonePushEnabled`, the permitted alert fields,
+  `ItemContent` (`payload` encrypted bytes, `payloadAsset` asset), and `MacActivity.lastUsed`.
+- Memory zone: Topic notes, the Writer lease, Proposal and Workflow claims. `WorkflowClaim` includes `missed`,
+  `lastFailureKind`, encrypted `watchState`/`watchPending`, and their `watchStateAsset`/`watchPendingAsset` alternatives.
+- Activity zone: Calls and `ActivityContribution` monthly snapshots, both with encrypted payloads.
+
+Assets cannot be placed in `encryptedValues`: CloudKit encrypts private assets with iCloud Keychain material
+itself ([Apple: Encrypting User Data](https://developer.apple.com/documentation/cloudkit/encrypting-user-data)).
+Signed schema promotion, actual cross-device delivery and notification-extension decryption remain real-device
+validation work; compilation with `ZWEI_CLOUDKIT` alone does not establish them.
