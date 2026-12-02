@@ -36,6 +36,8 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let memoryUpdated = EntryKind(rawValue: "memoryUpdated")
     /// An emoji Reaction attached to a message, reply or Post. Its target is that entry; its text is the emoji.
     public static let reaction = EntryKind(rawValue: "reaction")
+    /// A hand edit saved from the Library ("Your edit"), replacing the edited line's previous citations.
+    public static let handEdit = EntryKind(rawValue: "handEdit")
 }
 
 /// Why a reply has no (complete) answer.
@@ -201,5 +203,9 @@ public struct NewEntry: Hashable, Sendable {
 
     public static func reaction(_ emoji: String, targeting target: EntryID) -> NewEntry {
         NewEntry(kind: .reaction, target: target, text: emoji)
+    }
+
+    public static func handEdit(_ text: String, targeting target: EntryID? = nil) -> NewEntry {
+        NewEntry(kind: .handEdit, target: target, text: text)
     }
 }

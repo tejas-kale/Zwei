@@ -32,7 +32,10 @@ struct RootView: View {
                 }
             }
             Tab("Library", systemImage: "books.vertical", value: Place.library) {
-                NavigationStack { LibraryView() }
+                LibraryView(openChat: { entryID in
+                    model.jump(to: entryID)
+                    place = .chat
+                })
             }
             Tab("Settings", systemImage: "gearshape", value: Place.settings) {
                 NavigationStack { SettingsView() }

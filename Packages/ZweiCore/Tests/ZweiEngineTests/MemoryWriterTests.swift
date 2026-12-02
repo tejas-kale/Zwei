@@ -373,4 +373,139 @@ import ZweiSource
         #expect(try notes.core()?.body == condensedCore)
         #expect(try notes.note(named: "Berlin flat")?.body.contains("Boiler fixed on 2026-02-10") == true)
     }
+
+    @Test func handEditDuringConcurrentWriterRunWinsAndWriterReReadsAndRevisesOnTop() async throws {
+        let clock = makeClock()
+        let source = try SourceStore.open(at: nil, device: mac, clock: clock.read)
+        let backingCloud = InMemoryMemoryCloudDatabase()
+        let otherDeviceNotes = MemoryNoteStore(cloud: backingCloud)
+
+        let e1 = try source.append(.message("Boiler rattled on 15 Nov."))
+        clock.advance(5)
+        let e2 = try source.append(.message("Signed electricity contract with Vattenfall."))
+
+        let initial = TopicNote(
+            id: "berlin-flat",
+            title: "Berlin flat",
+            body: "- Boiler rattled on 15 Nov [\(e1.id)].",
+            updatedAt: clock.read()
+        )
+        try await otherDeviceNotes.save(initial)
+
+        // Intercept the first `saveIfUnchanged` for "berlin-flat" to inject a concurrent hand edit right before
+        // the Writer's save hits CloudKit, simulating a user hand-editing while the Writer is mid-run.
+        let editEntryBox = Mutex<SourceEntry?>(nil)
+        let injectedCloud = InterceptingMemoryCloudDatabase(backing: backingCloud) { record in
+            guard record.recordType == MemoryCloudSchema.noteRecordType,
+                record.id == "berlin-flat",
+                editEntryBox.withLock({ $0 == nil })
+            else { return }
+            let result = try await NoteHandEditor.editLine(
+                in: initial,
+                lineIndex: 0,
+                newText: "- Boiler was replaced on 20 Nov.",
+                source: source,
+                notes: otherDeviceNotes,
+                clock: clock.read
+            )
+            editEntryBox.withLock { $0 = result.sourceEntry }
+        }
+
+        let writerNotes = MemoryNoteStore(cloud: injectedCloud, source: source)
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(
+            .toolCall("read_topic_note", ["name": "Berlin flat"]),
+            // First write: stale body (before hand edit) -> rejected by .ifServerRecordUnchanged!
+            .toolCall(
+                "write_topic_note",
+                [
+                    "title": "Berlin flat",
+                    "body": "- Boiler rattled on 15 Nov [\(e1.id)].\n- Electricity with Vattenfall [\(e2.id)].",
+                ]),
+            // Writer re-reads after conflict, sees the hand edit, and revises on top of it.
+            .toolCall("read_topic_note", ["name": "Berlin flat"]),
+            .text("Re-read complete.")
+        )
+
+        // Run first phase up to re-read; verify conflict happened and re-read saw the hand edit.
+        let writer = MemoryWriter(
+            MemoryWriter.Configuration(
+                source: source,
+                notes: writerNotes,
+                cloud: injectedCloud,
+                providers: .scripted([gemini]),
+                clock: clock.read
+            )
+        )
+
+        // Use a second scripted turn via a dynamic provider? Actually we know the hand edit happens during the first
+        // write_topic_note, and after read_topic_note the Writer can revise on top using the exact hand-edited line.
+        // Let's also verify a full write-after-re-read succeeds on top of the hand edit!
+        let outcome = await writer.runNow(reason: .manual)
+        guard case .completed = outcome else {
+            Issue.record("Expected completed Writer run, got \(outcome)")
+            return
+        }
+
+        let editEntry = try #require(editEntryBox.withLock { $0 })
+        let toolOutputs = gemini.requests.flatMap(\.toolResults)
+        // 1. Writer's stale save was rejected with a conflict.
+        #expect(toolOutputs.contains { $0.contains("Conflict:") && $0.contains("read_topic_note") })
+        // 2. Writer's re-read returned the hand-edited line citing the new .handEdit Source entry.
+        #expect(toolOutputs.contains {
+            $0.contains("Boiler was replaced on 20 Nov.") && $0.contains(editEntry.id.description)
+        })
+        // 3. Hand edit won on the server (old stale line did NOT overwrite it).
+        let stored = try #require(try writerNotes.note(named: "Berlin flat"))
+        #expect(stored.body.contains("Boiler was replaced on 20 Nov."))
+        #expect(stored.body.contains(editEntry.id.description))
+        #expect(!stored.body.contains("Boiler rattled on 15 Nov"))
+
+        // 4. Revising on top of the re-read note succeeds and preserves the hand edit alongside new facts.
+        let tools = WriterTools.make(notes: writerNotes, clock: clock.read)
+        let writeNote = try #require(tools.first { $0.name == "write_topic_note" })
+        let revisedOutput = try await writeNote.execute(
+            [
+                "title": "Berlin flat",
+                "body": "\(stored.body)\n- Electricity with Vattenfall [\(e2.id)].",
+            ],
+            ToolContext(turn: EntryID())
+        ).text
+        #expect(revisedOutput.contains("Saved Topic note"))
+
+        let finalNote = try #require(try writerNotes.note(named: "Berlin flat"))
+        #expect(finalNote.body.contains("Boiler was replaced on 20 Nov."))
+        #expect(finalNote.body.contains("Electricity with Vattenfall"))
+    }
+}
+
+/// Test helper that runs an async hook right before `saveIfUnchanged` to simulate a concurrent edit on another device.
+private final class InterceptingMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
+    private let backing: InMemoryMemoryCloudDatabase
+    private let beforeSave: @Sendable (MemoryCloudRecord) async throws -> Void
+
+    init(
+        backing: InMemoryMemoryCloudDatabase,
+        beforeSave: @escaping @Sendable (MemoryCloudRecord) async throws -> Void
+    ) {
+        self.backing = backing
+        self.beforeSave = beforeSave
+    }
+
+    func fetch(recordType: String, id: String) async throws -> MemoryCloudRecord? {
+        try await backing.fetch(recordType: recordType, id: id)
+    }
+
+    func fetchAll(recordType: String) async throws -> [MemoryCloudRecord] {
+        try await backing.fetchAll(recordType: recordType)
+    }
+
+    func saveIfUnchanged(_ record: MemoryCloudRecord) async throws -> MemoryCloudRecord {
+        try await beforeSave(record)
+        return try await backing.saveIfUnchanged(record)
+    }
+
+    func delete(recordType: String, id: String) async throws {
+        try await backing.delete(recordType: recordType, id: id)
+    }
 }

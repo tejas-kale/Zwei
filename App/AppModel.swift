@@ -57,6 +57,8 @@ final class AppModel {
     private(set) var monthlyBudgetText: String
     /// Incremented whenever Activity or Budget changes so Spend views refresh.
     private(set) var activityRevision: Int = 0
+    /// Incremented whenever Topic notes, Core or Writer status change so Library views refresh.
+    private(set) var notesRevision: Int = 0
 
     private var source: SourceStore?
     private var activity: ActivityStore?
@@ -123,7 +125,13 @@ final class AppModel {
             isReady = true
             let sourceChanges = source.changes()
             sourceListener = Task { [weak self] in
-                for await entry in sourceChanges { self?.insert(entry) }
+                for await entry in sourceChanges {
+                    self?.insert(entry)
+                    if entry.kind == .memoryUpdated {
+                        self?.writerStatus = WriterStatus.load(from: source)
+                        self?.notesRevision += 1
+                    }
+                }
             }
             let activityChanges = activity.changes()
             activityListener = Task { [weak self] in
@@ -609,6 +617,84 @@ final class AppModel {
             lastError = String(describing: error)
             return nil
         }
+    }
+
+    // MARK: Library
+
+    /// Core, if it exists yet.
+    func coreNote() -> TopicNote? {
+        _ = notesRevision
+        return try? memoryNotes?.core()
+    }
+
+    /// All Topic notes other than Core, most recently updated first.
+    func topicNotes() -> [TopicNote] {
+        _ = notesRevision
+        return ((try? memoryNotes?.topicNotes()) ?? []).sorted { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+    }
+
+    /// Looks up a note (including Core) by id or title.
+    func note(named name: String) -> TopicNote? {
+        _ = notesRevision
+        return try? memoryNotes?.note(named: name)
+    }
+
+    /// Rebuilds Links (the only derived view shown in the Library: `[[Note]]` links and backlinks).
+    func noteLinks() -> LinksView {
+        _ = notesRevision
+        guard let memoryNotes else { return LinksView() }
+        return (try? LinksView.rebuild(from: memoryNotes)) ?? LinksView()
+    }
+
+    /// Parses `note` into a ``NoteDocument`` with numbered citations, `✎` hand edits, `[[Note]]` links and backlinks.
+    func noteDocument(for note: TopicNote, links: LinksView? = nil) -> NoteDocument {
+        _ = notesRevision
+        let resolvedLinks = links ?? noteLinks()
+        let store = source
+        return NoteDocument.parse(note: note, links: resolvedLinks) { entryID in
+            try? store?.entry(entryID)
+        }
+    }
+
+    /// Returns the id of a note citing `entryID`, if any (used by "Show in Library" from the Chat).
+    func noteID(citing entryID: EntryID) -> String? {
+        let links = noteLinks()
+        guard let candidates = links.notesByCitation[entryID], !candidates.isEmpty else { return nil }
+        return candidates.first(where: { $0 != TopicNote.coreID }) ?? candidates.first
+    }
+
+    /// Refreshes Topic notes, Core and Writer status from CloudKit.
+    func refreshLibrary() async {
+        if let memoryNotes {
+            _ = try? await memoryNotes.refresh()
+        }
+        if let memoryWriter {
+            writerStatus = await memoryWriter.status
+        } else if let source {
+            writerStatus = WriterStatus.load(from: source)
+        }
+        notesRevision += 1
+    }
+
+    /// Hand-edits one line of a Topic note or Core: appends a `.handEdit` Source entry ("Your edit") and replaces
+    /// that line's citations with it.
+    @discardableResult
+    func editNoteLine(note: TopicNote, lineIndex: Int, newText: String) async throws -> HandEditResult {
+        guard let source, let memoryNotes else {
+            throw MemoryStoreError.invalidRecord(noteID: note.id)
+        }
+        let result = try await NoteHandEditor.editLine(
+            in: note,
+            lineIndex: lineIndex,
+            newText: newText,
+            source: source,
+            notes: memoryNotes
+        )
+        notesRevision += 1
+        return result
     }
 }
 
