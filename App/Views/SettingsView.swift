@@ -35,6 +35,7 @@ struct SettingsView: View {
         #if os(macOS)
             Form {
                 spendSection
+                WorkflowsSettingsSection()
                 geminiSection
                 workingContextSection
                 gmailSection
@@ -48,6 +49,7 @@ struct SettingsView: View {
         #else
             Form {
                 spendSection
+                WorkflowsSettingsSection()
                 geminiSection
                 workingContextSection
                 Section {

@@ -78,6 +78,20 @@ its seam rather than reaching across.
   (`WritePermissionEvaluator`), the per-Turn staging (`TurnWriteCoordinator`), plain-yes detection and the CloudKit
   claim (`ProposalClaimManager`); `TurnRunner+Proposals.swift` holds `confirmProposal`, `retryProposal`,
   `cancelProposal` and `undoWrite`. `Configuration` gains `writeRegistry`, `proposalCloud` and `clock`.
+- **Workflows (#62)**: domain types in `ZweiDomain/Workflow.swift`: `Workflow` (prompt, `WorkflowSchedule`,
+  connectors, optional pinned Brain, paused, `activeSince`), `WorkflowDraftPayload`, `WorkflowCatalog` (folds
+  confirmed `.workflowDraft` entries, each confirmed by a `.workflowConfirm` entry, so Workflows live and sync in
+  Source) and `PostState`. `ChatTimeline` folds Post acknowledgement: `postState(for:)`, `needsYouPosts` (the tray)
+  and `unacknowledgedPosts(ofWorkflow:)`; a Reaction, a `.postAcknowledge` entry or confirming a Proposal whose
+  target is the Post acknowledges it, and `PostPayload.supersedes` marks earlier Posts Superseded. `PostPayload`
+  gains `runID`, `dueAt`, `supersedes`, `wasLate`; `NewEntry` gains `id` (a Run's Post id derives from Workflow and
+  due time, `WorkflowRunner.postID`). In ZweiEngine: `WorkflowRunner` (`runDue()`; one throwaway in-memory harness
+  per Run, compaction off, `contextCap` ~64K, Lite/Hydrogen routing unless pinned, Writes staged into a Proposal
+  under the Post), `WorkflowClaimManager` (CloudKit record `WorkflowClaim`), `WorkflowTools` (`draft_workflow`,
+  `draft_workflow_deletion`, `list_workflows`, `acknowledge_post`; `confirmDraft(_:in:)`) and `LoginItemReconciler`.
+  `SourceStore.entries(ofKinds:)` reads entries by kind. The Mac app (`AppModel.startWorkflowRunner`) calls
+  `runDue()` every minute, keeps a `MenuBarExtra`, and registers `SMAppService.mainApp` (`MainAppLoginItem`) while
+  any Workflow exists; Settings → Workflows shows its status.
 
 ## Core tests (about 10 s cold, under 2 s warm)
 

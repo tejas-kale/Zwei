@@ -69,7 +69,10 @@ struct ChatView: View {
                                     onRetryProposal: { proposalID in model.retryProposal(proposalID) },
                                     onReviseProposal: { isComposerFocused = true },
                                     onUndoWrite: { writeID in model.undoWrite(writeID: writeID, in: entry.id) },
-                                    onForget: { forgetting = ForgetRequest(target: .entry(entry.id)) }
+                                    onForget: { forgetting = ForgetRequest(target: .entry(entry.id)) },
+                                    workflowDraftConfirmed: entry.kind == .workflowDraft
+                                        && model.isWorkflowDraftConfirmed(entry.id),
+                                    onConfirmWorkflow: { model.confirmWorkflowDraft(entry.id) }
                                 )
                                 .id(entry.id)
                             }
@@ -236,7 +239,7 @@ struct ChatView: View {
     }
 
     private func needsAttentionPosts(in timeline: ChatTimeline) -> [SourceEntry] {
-        timeline.entries.filter { $0.kind == .post && ($0.post?.needsAttention ?? true) }
+        timeline.needsYouPosts
     }
 
     /// Retry is offered only on the newest reply, when it was stopped or failed.
@@ -441,6 +444,8 @@ struct EntryRow: View {
     let onReviseProposal: () -> Void
     let onUndoWrite: (UUID) -> Void
     var onForget: () -> Void = {}
+    var workflowDraftConfirmed: Bool = false
+    var onConfirmWorkflow: () -> Void = {}
 
     @State private var isHovered = false
     @State private var isPopoverOpen = false
@@ -589,6 +594,8 @@ struct EntryRow: View {
                 onRetry: { onRetryProposal(entry.id) },
                 onRevise: onReviseProposal
             )
+        case .workflowDraft:
+            WorkflowDraftCard(entry: entry, isConfirmed: workflowDraftConfirmed, onConfirm: onConfirmWorkflow)
         case .writeResult:
             WriteResultCardView(
                 entry: entry,

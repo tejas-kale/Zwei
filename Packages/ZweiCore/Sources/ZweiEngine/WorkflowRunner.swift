@@ -47,7 +47,7 @@ public actor WorkflowRunner {
         /// Chooses between Lite and Hydrogen for unpinned Runs. Defaults to Decision-1 over those two for `.gemini`
         /// and Hydrogen for `.scripted`.
         public var router: (any BrainRouter)?
-        /// Connector read tools; a Run gets those of the connectors its Workflow may use.
+        /// Connector read tools; a Run gets those of the connectors its Workflow may use, and nothing else.
         public var tools: [ChatTool]
         /// Write tools, offered so a Run can propose; they never run inside a Run.
         public var writeRegistry: WriteToolRegistry?
@@ -251,7 +251,8 @@ public actor WorkflowRunner {
         // Tools: the Reader's, the Workflow's connectors' reads, and their Writes (staged, never run).
         let allowed = Set(workflow.connectors.map { $0.lowercased() })
         func permitted(_ tool: ChatTool) -> Bool {
-            guard let service = ActivityRecorder.connectorService(for: tool.name) else { return true }
+            // Only connector tools of the Workflow's connectors: never the Chat's own tools (drafting Workflows).
+            guard let service = ActivityRecorder.connectorService(for: tool.name) else { return false }
             return allowed.contains(service)
         }
         var chatTools = ReaderTools.make(source: source, notes: configuration.notes)
