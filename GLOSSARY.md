@@ -9,7 +9,7 @@ The single, never-ending conversation between you and Zwei. There is exactly one
 _Avoid_: Conversation, thread, session
 
 **Source**:
-The append-only record of everything that has appeared in the Chat: your messages, Zwei's replies, messages Zwei starts itself, workflow posts, the tool results attached to a turn, and your hand edits to Topic notes. The Chat is a view of Source.
+The append-only record of everything that has appeared in the Chat: your messages and Reactions, Zwei's replies, Posts, the tool results attached to a turn, and your hand edits to Topic notes. The Chat is a view of Source.
 _Avoid_: Transcript, history, log
 
 **Source entry**:
@@ -38,6 +38,35 @@ Your act of removing something from memory, started from a Topic note, a line in
 **Redaction**:
 A Source entry whose content has been removed by Forget, leaving a dated marker in its place, visible in the Chat.
 _Avoid_: Deletion, tombstone
+
+## Workflows
+
+**Workflow**:
+A stored prompt, a Schedule and the connectors it may use, which Zwei runs on its own. Every message Zwei starts itself comes from a Workflow.
+_Avoid_: Job, task, automation, routine
+
+**Schedule**:
+When a Workflow runs: a recurring time, such as every day at 08:00.
+_Avoid_: Trigger, cron
+
+**Run**:
+One execution of a Workflow. It works out of sight, starting from Core, the Workflow's prompt and its unacknowledged earlier Posts, and recalls more as the Reader does. It ends in at most one Post, and never writes through a connector: it may only propose a write in its Post.
+_Avoid_: Execution, job
+
+**Post**:
+A message in the Chat that Zwei starts itself: the result of a Run, or a notice that a Run failed.
+_Avoid_: Notification, proactive message, workflow message
+
+**Acknowledge**:
+Your act of marking a Post as dealt with: reacting to it with any emoji, or sending a message that relates to it straight after. A Post you have not acknowledged is folded into the next Run of its Workflow.
+_Avoid_: Read, dismiss, seen
+
+**Superseded**:
+A Post whose content a later Post of the same Workflow has folded in. Acknowledging the later Post acknowledges every Post it superseded.
+
+**Reaction**:
+An emoji you attach to a message in the Chat.
+_Avoid_: Like, tapback
 
 ## Derived views
 
