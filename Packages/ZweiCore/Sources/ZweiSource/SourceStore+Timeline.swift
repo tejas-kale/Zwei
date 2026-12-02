@@ -65,6 +65,16 @@ extension SourceStore {
             """, bindings)
     }
 
+    /// Every entry of the given kinds, in Source order (for example Workflow drafts and confirms, which
+    /// ``WorkflowCatalog`` folds, or Posts with what acknowledges them).
+    public func entries(ofKinds kinds: [EntryKind]) throws -> [SourceEntry] {
+        guard !kinds.isEmpty else { return [] }
+        let placeholders = Array(repeating: "?", count: kinds.count).joined(separator: ", ")
+        return try read(
+            "SELECT body FROM source_entries WHERE kind IN (\(placeholders)) ORDER BY written_ms, device, id",
+            kinds.map { .text($0.rawValue) })
+    }
+
     /// Distinct Workflow names that appear on stored Posts, sorted alphabetically, for palette `from:"..."` suggestions.
     public func knownWorkflowNames() throws -> [String] {
         let posts = try read(

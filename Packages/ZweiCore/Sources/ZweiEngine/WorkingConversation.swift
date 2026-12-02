@@ -252,6 +252,16 @@ extension TurnRunner {
                 let note = UserMessage(content: [.text("[Memory updated]\n\(entry.text)")], timestamp: entry.writtenAt)
                 drafts.append(
                     PiDurableKit.EntryDraft(kind: .user, data: .object(provenance), model: [.user(note)]))
+            case .post, .workflowDraft:
+                // A Post (or a Workflow draft) reads as a note, so a message straight after can refer to it and
+                // acknowledge it (`acknowledge_post`).
+                let label =
+                    entry.kind == .post
+                    ? "[Post \(entry.id) from \(entry.workflowName ?? "Zwei")]"
+                    : "[Workflow draft, waiting for the user's Confirm]"
+                let note = UserMessage(content: [.text("\(label)\n\(entry.text)")], timestamp: entry.writtenAt)
+                drafts.append(
+                    PiDurableKit.EntryDraft(kind: .user, data: .object(provenance), model: [.user(note)]))
             case .proposal, .proposalConfirm, .proposalCancel, .writeResult, .writeUndo:
                 let note = UserMessage(content: [.text(Self.writeNote(entry))], timestamp: entry.writtenAt)
                 drafts.append(

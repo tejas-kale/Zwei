@@ -76,6 +76,13 @@ final class AppModel {
     private var sourceListener: Task<Void, Never>?
     private var activityListener: Task<Void, Never>?
     private var engine: TurnRunner?
+    /// Workflows in force (§5), folded from Source.
+    private(set) var workflows: [Workflow] = []
+    private var workflowCatalog = WorkflowCatalog([])
+    /// The Mac's login item, which keeps Zwei in the menu bar to run Workflows (§5.7).
+    private(set) var loginItemStatus: LoginItemStatus = .unavailable
+    private var workflowRunner: WorkflowRunner?
+    private var workflowLoop: Task<Void, Never>?
     private var makeConfiguration: ((SourceStore, String) -> TurnRunner.Configuration)?
     private var listener: Task<Void, Never>?
     private let geminiKeyStore: any GeminiKeyStore
@@ -131,10 +138,14 @@ final class AppModel {
             window = try source.newest(Self.pageSize)
             hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
             isReady = true
+            refreshWorkflows()
             let sourceChanges = source.changes()
             sourceListener = Task { [weak self] in
                 for await entry in sourceChanges {
                     self?.insert(entry)
+                    if WorkflowTools.catalogKinds.contains(entry.kind) {
+                        self?.refreshWorkflows()
+                    }
                     if entry.kind == .forgotten {
                         // Forget here or on another device: show the redacted entries' new (empty) state.
                         self?.reloadForgotten(entry)
@@ -224,6 +235,7 @@ final class AppModel {
                 await writer.startMonitoring()
                 writerStatus = await writer.status
             }
+            startWorkflowRunner(configuration: configuration)
             let events = await engine.events()
             listener = Task { [weak self] in
                 for await event in events { self?.apply(event) }
@@ -231,6 +243,59 @@ final class AppModel {
         } catch {
             lastError = "Zwei could not start the Chat: \(error)"
         }
+    }
+
+    // MARK: Workflows
+
+    /// Re-folds the Workflows from Source and keeps the Mac's login item in step: registered with the first
+    /// Workflow, unregistered when none are left.
+    private func refreshWorkflows() {
+        guard let source, let catalog = try? WorkflowTools.catalog(source) else { return }
+        workflowCatalog = catalog
+        workflows = catalog.workflows
+        #if os(macOS)
+            loginItemStatus =
+                (try? LoginItemReconciler.reconcile(MainAppLoginItem(), workflowCount: workflows.count))
+                ?? MainAppLoginItem().status
+        #endif
+    }
+
+    func isWorkflowDraftConfirmed(_ draftID: EntryID) -> Bool {
+        workflowCatalog.isConfirmed(draftID)
+    }
+
+    /// Confirms a Workflow draft card from the Chat.
+    func confirmWorkflowDraft(_ draftID: EntryID) {
+        guard let source else { return }
+        do {
+            try WorkflowTools.confirmDraft(draftID, in: source)
+        } catch {
+            lastError = "Zwei could not confirm the Workflow: \(error.localizedDescription)"
+        }
+    }
+
+    /// On the Mac, runs due Workflows every minute while the app is open (in the menu bar, window closed or not),
+    /// in this process beside the Chat's runner (§5.7). The iPhone leaves Runs to the Mac.
+    private func startWorkflowRunner(configuration: TurnRunner.Configuration) {
+        #if os(macOS)
+            guard workflowRunner == nil, let source, let memoryCloud else { return }
+            let runner = WorkflowRunner(
+                WorkflowRunner.Configuration(
+                    source: source,
+                    notes: configuration.notes,
+                    cloud: memoryCloud,
+                    providers: configuration.providers,
+                    tools: configuration.tools,
+                    writeRegistry: configuration.writeRegistry,
+                    activity: activity))
+            workflowRunner = runner
+            workflowLoop = Task {
+                while !Task.isCancelled {
+                    await runner.runDue()
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
+        #endif
     }
 
     func apply(_ event: TurnEvent) {
@@ -840,7 +905,8 @@ extension AppModel {
                     client: xClient,
                     postsReadCap: { AppModel.xPostsReadCap }
                 )
-                + GitHubTools.make(client: githubClient),
+                + GitHubTools.make(client: githubClient)
+                + WorkflowTools.make(source: source),
             writeRegistry: writeRegistry,
             proposalCloud: memoryCloud)
     }

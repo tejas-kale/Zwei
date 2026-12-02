@@ -1,9 +1,22 @@
 import SwiftUI
 
+#if os(macOS)
+    import AppKit
+
+    /// Keeps Zwei running in the menu bar when its window closes, so Workflows run on schedule (§5.7).
+    final class ZweiAppDelegate: NSObject, NSApplicationDelegate {
+        func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    }
+#endif
+
 @main
 struct ZweiApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var model = AppModel()
+    #if os(macOS)
+        @NSApplicationDelegateAdaptor(ZweiAppDelegate.self) private var appDelegate
+        @Environment(\.openWindow) private var openWindow
+    #endif
 
     init() {
         MemoryBackgroundTask.register {
@@ -12,7 +25,7 @@ struct ZweiApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: Self.mainWindowID) {
             RootView()
                 .tint(ZweiTheme.accent)
                 .environment(model)
@@ -27,5 +40,26 @@ struct ZweiApp: App {
                     }
                 }
         }
+        #if os(macOS)
+            MenuBarExtra {
+                Button("Open Zwei") {
+                    NSApp.activate()
+                    openWindow(id: Self.mainWindowID)
+                }
+                Divider()
+                Text(model.loginItemStatus.summary)
+                Button("Quit Zwei") { NSApp.terminate(nil) }
+            } label: {
+                // The label is drawn at launch, window or not (a login launch may open none): start here too.
+                Image(systemName: "bubble.left.and.text.bubble.right")
+                    .task {
+                        await model.start(
+                            source: { try AppModel.liveSource() },
+                            configuration: { source, key in model.liveConfiguration(source: source, geminiKey: key) })
+                    }
+            }
+        #endif
     }
+
+    static let mainWindowID = "main"
 }
