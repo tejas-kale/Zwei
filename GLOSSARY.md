@@ -65,6 +65,10 @@ _Avoid_: Notification, proactive message, workflow message
 Your act of marking a Post as dealt with: reacting to it with any emoji, or sending a message that relates to it straight after. A Post you have not acknowledged is folded into the next Run of its Workflow, if it has one.
 _Avoid_: Read, dismiss, seen
 
+**Alert**:
+The system notification that tells you about a Post while you are away from the Chat. It only points at the Post: you Acknowledge or Confirm in the Chat, never from the Alert. A Post can have no Alert, and the Alert is never itself part of the Chat.
+_Avoid_: Notification (as a domain term), ping, push
+
 **Superseded**:
 A Post whose content a later Post of the same Workflow has folded in. Acknowledging the later Post acknowledges every Post it superseded.
 
