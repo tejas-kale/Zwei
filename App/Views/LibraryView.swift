@@ -13,6 +13,8 @@ import ZweiMemory
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
     var openChat: (EntryID) -> Void = { _ in }
+    var backTitle = "Settings"
+    var onBack: (() -> Void)?
 
     @State private var searchQuery = ""
     @State private var selectedNoteID: String?
@@ -80,6 +82,9 @@ struct LibraryView: View {
             NavigationSplitView {
                 macSidebar
                     .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
+                    .toolbar {
+                        ToolbarItem(placement: .navigation) { backButton }
+                    }
             } content: {
                 macDocumentColumn
                     .navigationSplitViewColumnWidth(min: 380, ideal: 520)
@@ -340,6 +345,11 @@ struct LibraryView: View {
                 .background(ZweiTheme.canvas)
                 .navigationTitle("Memory")
                 .searchable(text: $searchQuery, prompt: "Search notes")
+                .toolbar {
+                    if navigationPath.isEmpty {
+                        ToolbarItem(placement: .topBarLeading) { backButton }
+                    }
+                }
                 .navigationDestination(for: String.self) { noteID in
                     iOSNoteDetailView(
                         noteID: noteID,
@@ -375,6 +385,15 @@ struct LibraryView: View {
             #endif
         }
         model.libraryFocusEntryID = nil
+    }
+
+    @ViewBuilder private var backButton: some View {
+        if let onBack {
+            Button(action: onBack) {
+                Label(backTitle, systemImage: "chevron.left")
+            }
+            .accessibilityLabel("Back to \(backTitle)")
+        }
     }
 }
 

@@ -38,17 +38,13 @@ struct RootView: View {
                     }
                 }
             case .memory:
-                LibraryView(openChat: { entryID in
-                    model.jump(to: entryID)
-                    place = .chat
-                })
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button { place = memoryReturn } label: {
-                            Label(memoryReturn == .chat ? "Chat" : "Settings", systemImage: "chevron.left")
-                        }
-                    }
-                }
+                LibraryView(
+                    openChat: { entryID in
+                        model.jump(to: entryID)
+                        place = .chat
+                    },
+                    backTitle: memoryReturn == .chat ? "Chat" : "Settings",
+                    onBack: { place = memoryReturn })
             }
         }
         .onChange(of: model.jumpRequest) { _, request in
