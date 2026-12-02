@@ -29,4 +29,21 @@ import ZweiSource
         #expect(try WorkflowTools.catalog(mac).workflows.isEmpty)
         #expect(try WorkflowTools.catalog(mac).openDrafts.isEmpty)
     }
+
+    @Test func recentRunsIncludePostsAndCallsFromQuietOrUnfinishedRuns() throws {
+        let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
+        let activity = try ActivityStore.open(at: nil, device: DeviceID("mac"))
+        let first = Date(timeIntervalSince1970: 1_000)
+        let posted = try source.append(NewEntry(kind: .post, text: "Anna wrote",
+            post: PostPayload(workflowID: "brief", workflowName: "Brief", runID: "posted")))
+        try activity.record(ActivityCall(startedAt: first, device: DeviceID("mac"), kind: .gemini(brain: .lite),
+            source: .workflow(id: "brief", name: "Brief"), reference: .run("quiet")))
+        try activity.record(ActivityCall(startedAt: first.addingTimeInterval(10), device: DeviceID("mac"),
+            kind: .gemini(brain: .hydrogen), source: .workflow(id: "other", name: "Other"), reference: .run("other")))
+        let runs = try WorkflowManagement.recentRuns(id: "brief", in: source, activity: activity)
+        #expect(runs.map(\.id) == ["posted", "quiet"])
+        #expect(runs.first?.post?.id == posted.id)
+        #expect(runs.last?.status == "No Post")
+        #expect(try WorkflowManagement.recentRuns(id: "brief", in: source, activity: activity, limit: 1).count == 1)
+    }
 }

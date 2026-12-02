@@ -5,6 +5,42 @@ import ZweiSource
 /// Settings' Workflow actions. Each explicit save is a confirmed Source revision, so changes use the same fold
 /// and sync path as Workflows made in the Chat.
 public enum WorkflowManagement {
+    public struct RecentRun: Identifiable, Hashable, Sendable {
+        public let id: String
+        public let date: Date
+        public let post: SourceEntry?
+        public let calls: [ActivityCall]
+
+        public var status: String {
+            if let post { return post.post?.isFailure == true ? "Run failed" : "Posted" }
+            return calls.contains { $0.outcome.isFailure } ? "Call failed · no Post" : "No Post"
+        }
+    }
+
+    /// Includes Runs that made no Post, using Activity while its Calls are retained (90 days). A successful Call
+    /// alone does not establish that the Run finished, so an absent Post is described without guessing its outcome.
+    public static func recentRuns(
+        id: String, in source: SourceStore, activity: ActivityStore?, limit: Int = 10
+    ) throws -> [RecentRun] {
+        guard limit > 0 else { return [] }
+        let posts = try source.entries(ofKinds: [.post]).filter { $0.post?.workflowID == id }
+        let calls = try activity?.calls(matching: ActivityFilter(workflowID: id), limit: 5_000) ?? []
+        let grouped = Dictionary(grouping: calls.filter { $0.reference?.runID != nil }) { $0.reference!.runID! }
+        var runs: [String: RecentRun] = [:]
+        for (runID, calls) in grouped {
+            guard let date = calls.map(\.startedAt).min() else { continue }
+            runs[runID] = RecentRun(id: runID, date: date, post: nil, calls: calls)
+        }
+        for post in posts {
+            let runID = post.post?.runID ?? post.id.description
+            runs[runID] = RecentRun(id: runID, date: post.post?.dueAt ?? post.writtenAt,
+                                    post: post, calls: grouped[runID] ?? [])
+        }
+        return Array(runs.values.sorted {
+            $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date
+        }.prefix(limit))
+    }
+
     public enum Failure: Error, LocalizedError {
         case missingWorkflow
         case emptyNameOrPrompt
