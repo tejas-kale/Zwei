@@ -17,13 +17,29 @@ import ZweiDomain
         }
     }
 
+    @Test func calendarPollUsesSyncTokenAndMatchesTheServiceQuery() async throws {
+        let calendar = FakeCalendarClient(events: [
+            CalendarEvent(id: "1", summary: "Budget meeting", start: "2026-01-01", end: "2026-01-01", updated: "v1"),
+            CalendarEvent(id: "2", summary: "Dentist", start: "2026-01-02", end: "2026-01-02", updated: "v1")
+        ])
+        let poller = WatchPoller(calendar: calendar)
+        let watch = WatchSpec(service: "calendar", sentence: "Budget", filter: "budget")
+        let first = try await poller.poll(watch, cursor: nil)
+        #expect(first.items.map(\.serviceID) == ["1"])
+        calendar.upsert(CalendarEvent(id: "1", summary: "Budget meeting", start: "2026-01-01", end: "2026-01-01", updated: "v2"))
+        let next = try await poller.poll(watch, cursor: first.cursor)
+        #expect(next.items.map(\.serviceID) == ["1"])
+        #expect(next.items.first?.fullText != first.items.first?.fullText)
+    }
+
     @Test func calendarPreviewUsesCalendarFreeTextQuery() async throws {
         let calendar = FakeCalendarClient(events: [
-            CalendarEvent(id: "1", summary: "Budget meeting", start: "2026-01-01", end: "2026-01-01"),
-            CalendarEvent(id: "2", summary: "Dentist", start: "2026-01-02", end: "2026-01-02")
+            CalendarEvent(id: "1", summary: "Budget meeting", start: "2026-01-01", end: "2026-01-01", updated: "2026-01-01T00:00:00Z"),
+            CalendarEvent(id: "2", summary: "Dentist", start: "2026-01-02", end: "2026-01-02"),
+            CalendarEvent(id: "3", summary: "Budget review", start: "2026-01-03", end: "2026-01-03", updated: "2026-01-02T00:00:00Z")
         ])
         let preview = try await WatchPoller(calendar: calendar).preview(WatchSpec(service: "calendar", sentence: "Budget events", filter: "budget"))
-        #expect(preview.map(\.title) == ["Budget meeting"])
+        #expect(preview.map(\.title) == ["Budget review", "Budget meeting"])
     }
 
     @Test func gmailPreviewUsesServiceFilterAndShowsMatchingItems() async throws {

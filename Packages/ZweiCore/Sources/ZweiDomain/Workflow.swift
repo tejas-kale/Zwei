@@ -200,13 +200,21 @@ extension Workflow: Codable {
 
 /// What a ``EntryKind/workflowDraft`` entry holds: the Workflow as Zwei drafted it (new or edited), or a deletion.
 /// It takes effect only once a ``EntryKind/workflowConfirm`` entry points at it.
+public struct WatchPreviewItem: Hashable, Codable, Sendable {
+    public var title: String
+    public var subtitle: String?
+    public init(title: String, subtitle: String? = nil) { self.title = title; self.subtitle = subtitle }
+}
+
 public struct WorkflowDraftPayload: Hashable, Codable, Sendable {
     public var workflow: Workflow
     public var isDeletion: Bool
+    public var previewItems: [WatchPreviewItem]?
 
-    public init(workflow: Workflow, isDeletion: Bool = false) {
+    public init(workflow: Workflow, isDeletion: Bool = false, previewItems: [WatchPreviewItem]? = nil) {
         self.workflow = workflow
         self.isDeletion = isDeletion
+        self.previewItems = previewItems
     }
 }
 

@@ -38,6 +38,8 @@ public actor WorkflowRunner {
     /// What the model answers when a Run has nothing worth posting.
     public static let nothingToPost = "NOTHING_TO_POST"
 
+    public enum WatchDevice: Sendable { case mac, iPhone }
+
     public struct Configuration: Sendable {
         public var source: SourceStore
         public var notes: any NoteStore
@@ -49,6 +51,8 @@ public actor WorkflowRunner {
         public var router: (any BrainRouter)?
         /// Connector read tools; a Run gets those of the connectors its Workflow may use, and nothing else.
         public var tools: [ChatTool]
+        public var watchPoller: WatchPoller?
+        public var watchDevice: WatchDevice
         /// Write tools, offered so a Run can propose; they never run inside a Run.
         public var writeRegistry: WriteToolRegistry?
         public var activity: ActivityStore?
@@ -74,7 +78,8 @@ public actor WorkflowRunner {
             retryPolicy: WorkflowRetryPolicy = WorkflowRetryPolicy(),
             claimDuration: TimeInterval = WorkflowClaim.defaultDuration,
             renewalInterval: Duration = WorkflowClaim.defaultRenewalInterval, lateAfter: TimeInterval = 15 * 60,
-            overdueAfter: TimeInterval = 0, calendar: Calendar = .current, clock: @escaping @Sendable () -> Date = Date.init
+            overdueAfter: TimeInterval = 0, calendar: Calendar = .current, clock: @escaping @Sendable () -> Date = Date.init,
+            watchPoller: WatchPoller? = nil, watchDevice: WatchDevice = .mac
         ) {
             self.source = source
             self.notes = notes
@@ -82,6 +87,8 @@ public actor WorkflowRunner {
             self.providers = providers
             self.router = router
             self.tools = tools
+            self.watchPoller = watchPoller
+            self.watchDevice = watchDevice
             self.writeRegistry = writeRegistry
             self.activity = activity
             self.callTimeout = callTimeout
@@ -170,6 +177,130 @@ public actor WorkflowRunner {
                 now.timeIntervalSince(due) >= configuration.overdueAfter
             else { continue }
             if let outcome = await runIfClaimed(workflow, due: due) { outcomes.append(outcome) }
+        }
+        return outcomes
+    }
+
+    /// Polls active Watches once; callers control the device's polling cadence.
+    @discardableResult
+    public func pollWatches() async -> [WorkflowRunOutcome] {
+        guard !isRunning, let poller = configuration.watchPoller else { return [] }
+        isRunning = true
+        defer { isRunning = false }
+        var outcomes: [WorkflowRunOutcome] = []
+        for workflow in workflows() where !workflow.isPaused {
+            guard let watch = workflow.watch, watch.isSupported else { continue }
+            let now = configuration.clock()
+            if configuration.watchDevice == .iPhone,
+               let existing = try? await claims.fetch(workflowID: workflow.id),
+               let state = existing.watchState, state.service == watch.service, state.filter == watch.filter,
+               let last = state.lastMacPollAt, now.timeIntervalSince(last) < 300 { continue }
+            let claim: WorkflowClaim
+            do {
+                guard case .claimed(let held) = try await claims.tryClaim(workflowID: workflow.id, due: now,
+                    by: configuration.source.device, now: now, duration: configuration.claimDuration, preserveUnfinished: true) else { continue }
+                claim = held
+            } catch { continue }
+            let active = Mutex(claim)
+            let claims = claims
+            let configuration = configuration
+            let renewer = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: configuration.renewalInterval)
+                    if Task.isCancelled { break }
+                    let current = active.withLock { $0 }
+                    if let renewed = try? await claims.renew(current, now: configuration.clock(), duration: configuration.claimDuration) {
+                        active.withLock { $0 = renewed }
+                    }
+                }
+            }
+            let prior = claim.watchState.flatMap { state in
+                state.service == watch.service && state.filter == watch.filter ? state : nil
+            }
+            let pending = claim.watchPending.flatMap { saved in
+                saved.spec.service == watch.service && saved.spec.filter == watch.filter ? saved : nil
+            }
+            let batch: WatchPollBatch
+            do {
+                if let pending {
+                    batch = WatchPollBatch(items: pending.items, cursor: pending.cursor)
+                } else {
+                    batch = try await poller.poll(watch, cursor: prior?.cursor)
+
+                _ = try? configuration.activity?.record(ActivityCall(startedAt: now, device: configuration.source.device,
+                    kind: .connector(service: watch.service, operation: "poll"),
+                    source: .watch(workflowID: workflow.id, workflowName: workflow.name), reference: .watch(workflow.id),
+                    latencyMs: Int(configuration.clock().timeIntervalSince(now) * 1000)))
+                }
+            } catch {
+                renewer.cancel()
+                await renewer.value
+                _ = try? configuration.activity?.record(ActivityCall(startedAt: now, device: configuration.source.device,
+                    kind: .connector(service: watch.service, operation: "poll"),
+                    source: .watch(workflowID: workflow.id, workflowName: workflow.name), reference: .watch(workflow.id),
+                    latencyMs: Int(configuration.clock().timeIntervalSince(now) * 1000), outcome: .failed(reason: "poll failed")))
+                _ = try? await claims.fail(active.withLock { $0 }, now: configuration.clock(), policy: configuration.retryPolicy)
+                continue
+            }
+            var state = prior ?? WatchState(service: watch.service, filter: watch.filter)
+            let fresh: [(ItemDraft, WatchHandled)] = batch.items.map { item in
+                let version = ItemContent.make(service: item.service, serviceID: item.serviceID, fullText: item.fullText, url: item.url).versionID.rawValue
+                return (item, WatchHandled(key: "\(item.service.rawValue):\(item.serviceID)", version: version))
+            }.filter { !state.handled.contains($0.1) }
+            state.cursor = batch.cursor
+            if configuration.watchDevice == .mac && pending == nil { state.lastMacPollAt = now }
+            guard !fresh.isEmpty else {
+                renewer.cancel()
+                await renewer.value
+                try? await claims.finish(active.withLock { $0 }, now: configuration.clock(), watchState: state)
+                continue
+            }
+            renewer.cancel()
+            await renewer.value
+            if pending == nil {
+                do {
+                    let staged = try await claims.stageWatch(active.withLock { $0 }, pending: WatchPending(spec: watch, cursor: batch.cursor, items: batch.items))
+                    active.withLock { $0 = staged }
+                } catch { continue }
+            }
+            let runRenewer = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: configuration.renewalInterval)
+                    if Task.isCancelled { break }
+                    let current = active.withLock { $0 }
+                    if let renewed = try? await claims.renew(current, now: configuration.clock(), duration: configuration.claimDuration) {
+                        active.withLock { $0 = renewed }
+                    }
+                }
+            }
+            let postID = Self.postID(workflowID: workflow.id, batch: fresh.map(\.1))
+            if (try? configuration.source.entry(postID)) != nil {
+                runRenewer.cancel()
+                await runRenewer.value
+                for (_, handled) in fresh { state.handled.removeAll { $0.key == handled.key }; state.handled.append(handled) }
+                try? await claims.finish(active.withLock { $0 }, now: configuration.clock(), watchState: state)
+                continue
+            }
+            let result = await execute(workflow, claim: claim, postID: postID, matched: fresh.map(\.0))
+            runRenewer.cancel()
+            await runRenewer.value
+            let held = active.withLock { $0 }
+            switch result {
+            case .post(let draft, let proposal):
+                do {
+                    let post = try configuration.source.append(draft)
+                    if var proposal { proposal.target = post.id; try configuration.source.append(proposal) }
+                    for (_, handled) in fresh { state.handled.removeAll { $0.key == handled.key }; state.handled.append(handled) }
+                    try await claims.finish(held, now: configuration.clock(), watchState: state)
+                    outcomes.append(.posted(post.id))
+                } catch { outcomes.append(.failed(reason: "Watch could not settle", retryAt: nil)) }
+            case .quiet:
+                for (_, handled) in fresh { state.handled.removeAll { $0.key == handled.key }; state.handled.append(handled) }
+                do { try await claims.finish(held, now: configuration.clock(), watchState: state); outcomes.append(.quiet) }
+                catch { outcomes.append(.failed(reason: "Watch could not settle", retryAt: nil)) }
+            case .failed(let reason):
+                outcomes.append(await fail(workflow, due: claim.dueAt, claim: held, reason: reason))
+            }
         }
         return outcomes
     }
@@ -264,7 +395,7 @@ public actor WorkflowRunner {
         case failed(String)
     }
 
-    private func execute(_ workflow: Workflow, claim: WorkflowClaim, postID: SourceEntryID) async -> RunResult {
+    private func execute(_ workflow: Workflow, claim: WorkflowClaim, postID: SourceEntryID, matched: [ItemDraft] = []) async -> RunResult {
         let source = configuration.source
         let now = configuration.clock()
         let due = claim.dueAt
@@ -279,9 +410,12 @@ public actor WorkflowRunner {
             (try? source.entries(ofKinds: [.post, .reaction, .postAcknowledge, .proposal, .proposalConfirm])) ?? []
         ).unacknowledgedPosts(ofWorkflow: workflow.id)
         let wasLate = now.timeIntervalSince(due) >= configuration.lateAfter
-        let prompt = Self.prompt(
+        var prompt = Self.prompt(
             workflow: workflow, core: try? configuration.notes.core(), earlier: earlier, due: due, wasLate: wasLate,
             covered: covered)
+        if !matched.isEmpty {
+            prompt += "\n\n## Items matched by this Watch\n" + matched.map { "### \($0.title)\n\($0.fullText)" }.joined(separator: "\n\n")
+        }
 
         // Tools: the Reader's, the Workflow's connectors' reads, and their Writes (staged, never run).
         let allowed = Set(workflow.connectors.map { $0.lowercased() })

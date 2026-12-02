@@ -104,6 +104,7 @@ its seam rather than reaching across.
   Alert registration and extension diagnostics use the `com.tejaskale.zwei` subsystem. CloudKit schema must index
   `SourceEntry.kind` and `SourceEntry.phonePushEnabled` for query subscription predicates; subscription delivery,
   filtering, activity timing and extension decryption require the real-device checks in #67.
+- **Watch Workflows (#64)**: `WatchSpec`, `WatchState` and `WatchPending` in ZweiDomain represent a service filter, completed progress and a pending batch. `WatchPoller` in ZweiConnectors previews filters and reads Gmail history, Calendar sync tokens and GitHub notifications. Gmail and Calendar search separately with the service filter; GitHub accepts `all:true` or `all:false`. `WorkflowRunner.pollWatches()` holds and renews the per-Workflow claim, stages the batch before its Run, and settles the cursor and handled versions after it finishes. The Mac polls every five minutes while awake; the iPhone checks on open when the Mac's last poll is stale. Filter edits reset progress. Watch draft cards show the filter and preview; poll Calls go to Activity.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;

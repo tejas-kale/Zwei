@@ -400,27 +400,33 @@ final class AppModel {
         let runner = WorkflowRunner(
             Self.workflowRunnerConfiguration(
                 source: source, notes: configuration.notes, cloud: memoryCloud, activity: activity,
-                chat: configuration))
+                chat: configuration, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: LiveGitHubClient())))
         workflowRunner = runner
         #if os(macOS)
             workflowLoop = Task {
+                var lastPoll = Date.distantPast
                 while !Task.isCancelled {
                     await runner.runDue()
+                    if Date().timeIntervalSince(lastPoll) >= 300 {
+                        await runner.pollWatches()
+                        lastPoll = Date()
+                    }
                     try? await Task.sleep(for: .seconds(60))
                 }
             }
         #else
-            catchUpWorkflows()
+            catchUpWorkflows(checkWatches: true)
         #endif
     }
 
     /// The iPhone: runs overdue Workflow Runs now (on opening the app) and books the background task for the next
     /// due time.
-    func catchUpWorkflows() {
+    func catchUpWorkflows(checkWatches: Bool = false) {
         #if os(iOS)
             guard let runner = workflowRunner, workflowLoop == nil else { return }
             workflowLoop = Task { [weak self] in
                 await runner.runDue()
+                if checkWatches { await runner.pollWatches() }
                 BackgroundProcessingTask.workflows.schedule(notBefore: runner.nextDueTime(after: Date()))
                 self?.workflowLoop = nil
             }
@@ -440,16 +446,19 @@ final class AppModel {
 
     nonisolated static func workflowRunnerConfiguration(
         source: SourceStore, notes: any NoteStore, cloud: any MemoryCloudDatabase, activity: ActivityStore?,
-        chat: TurnRunner.Configuration
+        chat: TurnRunner.Configuration, watchPoller: WatchPoller? = nil
     ) -> WorkflowRunner.Configuration {
         #if os(macOS)
             let overdueAfter: TimeInterval = 0
+            let watchDevice = WorkflowRunner.WatchDevice.mac
         #else
             let overdueAfter = iPhoneOverdueAfter
+            let watchDevice = WorkflowRunner.WatchDevice.iPhone
         #endif
         return WorkflowRunner.Configuration(
             source: source, notes: notes, cloud: cloud, providers: chat.providers, tools: chat.tools,
-            writeRegistry: chat.writeRegistry, activity: activity, overdueAfter: overdueAfter)
+            writeRegistry: chat.writeRegistry, activity: activity, overdueAfter: overdueAfter, watchPoller: watchPoller,
+            watchDevice: watchDevice)
     }
 
     /// The Mac's "Wake Mac for Workflows" guide (§5.8) for the Workflows in force.
@@ -1074,7 +1083,7 @@ extension AppModel {
                     postsReadCap: { AppModel.xPostsReadCap }
                 )
                 + GitHubTools.make(client: githubClient)
-                + WorkflowTools.make(source: source),
+                + WorkflowTools.make(source: source, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: githubClient)),
             writeRegistry: writeRegistry,
             proposalCloud: memoryCloud)
     }

@@ -18,6 +18,26 @@ import ZweiDomain
             tokenStore: store)
     }
 
+    @Test func watchBootstrapAndExpiredHistoryResyncWithServiceQuery() async throws {
+        let server = MockGmailServer()
+        server.route("/gmail/v1/users/me/profile") { _ in (200, ["historyId": "200"]) }
+        server.route("/gmail/v1/users/me/history") { _ in (404, ["error": ["message": "History expired"]]) }
+        server.route("/gmail/v1/users/me/messages") { request in
+            #expect(request.query?.contains("from%3Aanna") == true || request.query?.contains("from:anna") == true)
+            return (200, ["messages": [["id": "m1", "threadId": "t1"]]])
+        }
+        server.route("/gmail/v1/users/me/messages/m1") { _ in
+            (200, ["id": "m1", "threadId": "t1", "historyId": "199", "snippet": "Hello", "payload": ["headers": [["name": "Subject", "value": "Hi"]]]])
+        }
+        let client = HTTPGmailClient(oauth: try await Self.makeOAuthClient(), session: server.session)
+        let first = try await client.pollWatch(query: "from:anna", cursor: nil)
+        #expect(first.cursor == "200")
+        #expect(first.items.map(\.title) == ["Hi"])
+        let recovered = try await client.pollWatch(query: "from:anna", cursor: "expired")
+        #expect(recovered.cursor == "200")
+        #expect(recovered.items.map(\.serviceID) == ["m1"])
+    }
+
     @Test func historyPollFollowsAllPagesAndReturnsTheLatestCursor() async throws {
         let server = MockGmailServer()
         server.route("/gmail/v1/users/me/history") { request in

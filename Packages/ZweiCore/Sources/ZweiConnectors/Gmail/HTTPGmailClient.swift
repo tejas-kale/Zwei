@@ -42,6 +42,45 @@ public struct HTTPGmailClient: GmailClient, Sendable {
         return GmailHistoryPage(messageIDs: ids, cursor: latest)
     }
 
+    /// Performs an initial or incremental Watch sync. A 404 history cursor triggers a full resync.
+    public func pollWatch(query: String, cursor: String?) async throws -> WatchPollBatch {
+        let changes: GmailHistoryPage?
+        if let cursor {
+            do { changes = try await history(since: cursor) }
+            catch GmailError.apiError(404, _) { changes = nil }
+        } else { changes = nil }
+        let nextCursor: String
+        if let changes { nextCursor = changes.cursor }
+        else {
+            let profile = try JSONDecoder().decode(ProfileResponse.self, from: await get(path: "/gmail/v1/users/me/profile"))
+            guard !profile.historyId.isEmpty else { throw GmailError.apiError(0, "Missing history ID") }
+            nextCursor = profile.historyId
+        }
+        let changedIDs = changes.map { Set($0.messageIDs) }
+        var token: String?
+        var items: [ItemDraft] = []
+        var visited = Set<String>()
+        repeat {
+            var params = [URLQueryItem(name: "maxResults", value: "500")]
+            if !query.isEmpty { params.append(URLQueryItem(name: "q", value: query)) }
+            if let token {
+                guard visited.insert(token).inserted else { throw GmailError.apiError(0, "Repeated page token") }
+                params.append(URLQueryItem(name: "pageToken", value: token))
+            }
+            let list = try JSONDecoder().decode(MessageListResponse.self, from: await get(path: "/gmail/v1/users/me/messages", queryItems: params))
+            for ref in list.messages ?? [] where changedIDs == nil || changedIDs!.contains(ref.id) {
+                let data = try await get(path: "/gmail/v1/users/me/messages/\(Self.encodePathSegment(ref.id))", queryItems: [URLQueryItem(name: "format", value: "full")])
+                let raw = try JSONDecoder().decode(RawMessage.self, from: data)
+                guard let version = raw.historyId, !version.isEmpty else { throw GmailError.apiError(0, "Missing message history ID") }
+                let message = Self.message(from: raw)
+                let text = "From: \(message.sender)\nTo: \(message.recipients.joined(separator: ", "))\nSubject: \(message.subject)\nVersion: \(version)\n\n\(message.body)"
+                items.append(ItemDraft(service: .gmail, kind: .email, serviceID: message.id, title: message.subject, subtitle: message.sender, fullText: text))
+            }
+            token = list.nextPageToken
+        } while token != nil
+        return WatchPollBatch(items: items, cursor: nextCursor)
+    }
+
     public func searchMessages(query: String, maxResults: Int = 10) async throws -> [GmailMessageSummary] {
         var queryItems = [URLQueryItem(name: "maxResults", value: String(max(1, min(maxResults, 50))))]
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -135,12 +174,15 @@ public struct HTTPGmailClient: GmailClient, Sendable {
         let nextPageToken: String?
     }
 
+    private struct ProfileResponse: Decodable { let historyId: String }
+
     private struct MessageListResponse: Decodable {
         struct Ref: Decodable {
             let id: String
             let threadId: String
         }
         let messages: [Ref]?
+        let nextPageToken: String?
     }
 
     private struct RawThread: Decodable {
@@ -151,6 +193,7 @@ public struct HTTPGmailClient: GmailClient, Sendable {
     private struct RawMessage: Decodable {
         let id: String
         let threadId: String
+        let historyId: String?
         let labelIds: [String]?
         let snippet: String?
         let payload: Payload?
