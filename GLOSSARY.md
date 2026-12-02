@@ -83,12 +83,20 @@ _Avoid_: Like, tapback
 ## Spending
 
 **Spend**:
-Zwei's own estimate of what it has cost on Gemini this month, worked out from the tokens each call used. It is an estimate, not the bill.
+Zwei's own estimate of what it has cost on Gemini this month, worked out from the tokens each Call used. It is an estimate, not the bill.
 _Avoid_: Cost, usage, bill
 
 **Budget**:
 The monthly figure you give Zwei to measure Spend against, set to match the spending cap you set at Google. Zwei warns against it but never stops at it.
 _Avoid_: Cap, limit, quota
+
+**Call**:
+One request Zwei makes to Gemini or to a connected service, recorded without its content: what was called, for which Turn, Run or Watch, how much it used, how long it took, and whether it failed.
+_Avoid_: Request, audit record, event
+
+**Activity**:
+The record of every Call, the same on iPhone and Mac. It is untouched by Forget, because it holds no content.
+_Avoid_: Audit log, call log, history
 
 ## Turns and brains
 
