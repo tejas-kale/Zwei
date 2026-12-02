@@ -1,4 +1,5 @@
 import Foundation
+import ZweiDomain
 
 /// A lightweight summary of one Gmail message, returned by search and recent-message listings.
 public struct GmailMessageSummary: Hashable, Codable, Sendable, Identifiable {

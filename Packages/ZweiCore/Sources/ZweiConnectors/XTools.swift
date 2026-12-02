@@ -33,7 +33,7 @@ public enum XTools {
             ) { arguments, context in
                 let query = (arguments["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !query.isEmpty else { return "Please provide a non-empty search query." }
-                return try await readWithBudget(budget: budget, requestID: context.requestID) { limit in
+                return try await readWithBudget(budget: budget, requestID: context.turn) { limit in
                     try await client.searchRecentPosts(query: query, maxResults: limit)
                 }
             },
@@ -47,7 +47,7 @@ public enum XTools {
             ) { arguments, context in
                 let username = (arguments["username"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !username.isEmpty else { return "Please provide an X username." }
-                return try await readWithBudget(budget: budget, requestID: context.requestID) { limit in
+                return try await readWithBudget(budget: budget, requestID: context.turn) { limit in
                     try await client.userPosts(username: username, maxResults: limit)
                 }
             },
@@ -57,7 +57,7 @@ public enum XTools {
                     "Read posts from the owner's personal X bookmarks. Read-only. \(citationInstruction)",
                 parameters: [:]
             ) { _, context in
-                try await readWithBudget(budget: budget, requestID: context.requestID) { limit in
+                try await readWithBudget(budget: budget, requestID: context.turn) { limit in
                     try await client.bookmarks(maxResults: limit)
                 }
             },
@@ -78,7 +78,7 @@ public enum XTools {
                     guard let matched = matchList(requested, in: lists) else {
                         return "No X list matched '\(requested)'.\n\(formatLists(lists))"
                     }
-                    return try await readWithBudget(budget: budget, requestID: context.requestID) { limit in
+                    return try await readWithBudget(budget: budget, requestID: context.turn) { limit in
                         try await client.listPosts(listID: matched.id, maxResults: limit)
                     }
                 } catch XClientError.notConnected, XOAuthError.notConnected {
@@ -97,7 +97,7 @@ public enum XTools {
 
     private static func readWithBudget(
         budget: XReadBudget,
-        requestID: MessageID,
+        requestID: EntryID,
         fetch: (_ maxResults: Int) async throws -> [XPost]
     ) async throws -> String {
         let (reserved, cap) = budget.reserve(for: requestID)
@@ -156,14 +156,14 @@ public enum XTools {
 /// Thread-safe per-request posts-read budget shared across all X tools.
 private final class XReadBudget: Sendable {
     private let capProvider: @Sendable () -> Int
-    private let usedByRequest = Mutex<[MessageID: Int]>([:])
+    private let usedByRequest = Mutex<[EntryID: Int]>([:])
 
     init(cap: @escaping @Sendable () -> Int) {
         self.capProvider = cap
     }
 
     /// Reserves all remaining slots for `requestID` and returns `(reserved, cap)`.
-    func reserve(for requestID: MessageID) -> (reserved: Int, cap: Int) {
+    func reserve(for requestID: EntryID) -> (reserved: Int, cap: Int) {
         let cap = max(0, capProvider())
         let reserved = usedByRequest.withLock { table -> Int in
             let used = table[requestID, default: 0]
@@ -175,14 +175,14 @@ private final class XReadBudget: Sendable {
     }
 
     /// Refunds unused slots back to `requestID`'s budget.
-    func refund(_ count: Int, for requestID: MessageID) {
+    func refund(_ count: Int, for requestID: EntryID) {
         guard count > 0 else { return }
         usedByRequest.withLock { table in
             table[requestID] = max(0, table[requestID, default: 0] - count)
         }
     }
 
-    func remaining(for requestID: MessageID) -> Int {
+    func remaining(for requestID: EntryID) -> Int {
         let cap = max(0, capProvider())
         return usedByRequest.withLock { table in
             max(0, cap - table[requestID, default: 0])

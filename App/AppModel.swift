@@ -1,22 +1,33 @@
 import AuthenticationServices
 import Foundation
 import Observation
+import ZweiConnectors
 import ZweiDomain
 import ZweiEngine
+import ZweiSource
 
-/// The views' state: a fold of the engine's events. Views read it and call its intents; it never decides anything
-/// itself.
+/// The views' state: a window of Source plus the Turn runner's events folded onto it. Views read it and call its
+/// intents; it never decides anything itself.
 ///
-/// A stub after the delete-first sweep: one Chat, kept in memory for the life of the app, answered by one Apple
-/// model. Connections (Gmail, X, GitHub) keep their OAuth and Keychain stores.
+/// The Chat is a view of Source: it opens on the newest ``pageSize`` entries and loads older pages as you scroll up.
+/// The runner opens once a Gemini key is in the Keychain; until then the Chat shows Source but cannot send.
 @MainActor @Observable
 final class AppModel {
-    /// The one Chat, once the engine has opened.
-    private(set) var chat: ChatID?
-    private(set) var messages: [ChatID: [ChatMessage]] = [:]
+    /// Entries loaded per page.
+    static let pageSize = 100
+
+    /// The loaded window of Source, in Source order (oldest first).
+    private(set) var window: [SourceEntry] = []
+    /// Whether Source has entries before ``window``.
+    private(set) var hasOlder = false
+    /// The reply of the Turn running on this device, if any.
+    private(set) var inFlight: InFlightReply?
     /// The last intent that failed, for an alert.
     var lastError: String?
+    /// Whether Source is open (the Chat can show).
     private(set) var isReady = false
+    /// Whether a Gemini key is saved. Without one the Chat cannot send.
+    private(set) var hasGeminiKey = false
     /// Which connections are not set up.
     private(set) var missingSetup: [SetupGap] = []
     /// Whether X OAuth tokens are currently stored in the Keychain.
@@ -29,26 +40,26 @@ final class AppModel {
     private(set) var xClientIDText: String
     private(set) var xPostsReadCap: Int
 
-    private var engine: ChatEngine?
+    private var source: SourceStore?
+    private var engine: TurnRunner?
+    private var makeConfiguration: ((SourceStore, String) -> TurnRunner.Configuration)?
     private var listener: Task<Void, Never>?
+    private let geminiKeyStore: any GeminiKeyStore
     private let webAuthSession = WebAuthSession()
     /// Gmail OAuth client (tokens kept only in the Keychain, synced through iCloud Keychain).
     private let gmailOAuth: GmailOAuthClient
-    /// Read-only Gmail client used by the engine's Gmail tools.
+    /// Read-only Gmail client used by the Gmail tools.
     private let gmailClient: any GmailClient
     private(set) var isGmailConnected = false
     private(set) var isConnectingGmail = false
-    /// Temporary user message IDs shown optimistically before `ChatEngine.send` finishes.
-    private var pendingUserMessageIDs: [ChatID: MessageID] = [:]
-    /// Chats where `send` has been triggered and we are waiting for the assistant's streaming message to begin.
-    private var preparingReplyChats: Set<ChatID> = []
 
-    init() {
+    init(geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore()) {
         let defaults = UserDefaults.standard
         self.gmailClientIDText = defaults.string(forKey: Self.gmailClientIDKey) ?? ""
         self.xClientIDText = defaults.string(forKey: Self.xClientIDKey) ?? ""
         let savedCap = defaults.integer(forKey: Self.xPostsReadCapKey)
         self.xPostsReadCap = savedCap > 0 ? savedCap : XTools.defaultPostsReadCap
+        self.geminiKeyStore = geminiKeyStore
 
         let oauth = GmailOAuthClient(
             configuration: GmailOAuthConfiguration(clientID: Self.gmailClientID),
@@ -57,97 +68,135 @@ final class AppModel {
         self.gmailClient = HTTPGmailClient(oauth: oauth)
     }
 
-    /// Opens the engine, starts the one Chat and follows the engine's events.
-    func start(_ configuration: () throws -> ChatEngine.Configuration) async {
-        guard engine == nil else { return }
+    /// Opens Source, shows its newest page, and opens the runner if a Gemini key is saved.
+    func start(
+        source openSource: () throws -> SourceStore,
+        configuration: @escaping (SourceStore, String) -> TurnRunner.Configuration
+    ) async {
+        guard source == nil else { return }
         do {
-            let configuration = try configuration()
-            let engine = try await ChatEngine.open(configuration)
-            self.engine = engine
+            let source = try openSource()
+            self.source = source
+            makeConfiguration = configuration
+            window = try source.newest(Self.pageSize)
+            hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
+            isReady = true
             await backfillSyncedClientIDs()
             isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
             isXConnected = (try? await KeychainXTokenStore().load()) != nil
             isGitHubConnected = (try? await KeychainGitHubTokenStore().load()) != nil
-            await engine.updateConnections(
-                ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
-            missingSetup = engine.missingSetup
-            let events = await engine.events()
-            listener = Task { [weak self] in
-                for await event in events { self?.apply(event) }
-            }
-            chat = try await engine.newChat(title: "Zwei").id
-            isReady = true
+            await openEngine()
         } catch {
             lastError = "Zwei could not start: \(error)"
         }
     }
 
-    func apply(_ event: ChatEvent) {
-        switch event {
-        case .chatListChanged, .toolCalled:
-            break
-        case .chatDeleted(let chat):
-            messages[chat] = nil
-            pendingUserMessageIDs[chat] = nil
-            preparingReplyChats.remove(chat)
-        case .messageAdded(let message):
-            if message.role == .user, let pendingID = pendingUserMessageIDs.removeValue(forKey: message.chatID),
-                let index = messages[message.chatID]?.lastIndex(where: { $0.id == pendingID })
-            {
-                messages[message.chatID]?[index] = message
-            } else {
-                messages[message.chatID, default: []].append(message)
+    /// Opens the runner on the saved Gemini key, if there is one and it is not open yet.
+    private func openEngine() async {
+        guard engine == nil, let source, let makeConfiguration else { return }
+        guard let key = try? await geminiKeyStore.load() else {
+            hasGeminiKey = false
+            return
+        }
+        hasGeminiKey = true
+        do {
+            var configuration = makeConfiguration(source, key)
+            configuration.connections = TurnRunner.ConnectionStatus(
+                gmailConnected: isGmailConnected, xConnected: isXConnected)
+            let engine = try await TurnRunner.open(configuration)
+            self.engine = engine
+            missingSetup = engine.missingSetup
+            let events = await engine.events()
+            listener = Task { [weak self] in
+                for await event in events { self?.apply(event) }
             }
-            if message.role == .assistant {
-                preparingReplyChats.remove(message.chatID)
-            }
-        case .replyDelta(let chat, let id, let delta):
-            guard let index = messages[chat]?.lastIndex(where: { $0.id == id }) else { return }
-            messages[chat]?[index].text += delta
-        case .messageUpdated(let message):
-            guard let index = messages[message.chatID]?.lastIndex(where: { $0.id == message.id }) else { return }
-            messages[message.chatID]?[index] = message
-        case .setupStatusChanged(let gaps):
-            missingSetup = gaps
+        } catch {
+            lastError = "Zwei could not start the Chat: \(error)"
         }
     }
 
-    func messages(in chat: ChatID) -> [ChatMessage] { messages[chat] ?? [] }
-
-    /// Whether the chat's last reply is still being written or about to start.
-    func isReplying(in chat: ChatID) -> Bool {
-        preparingReplyChats.contains(chat) || messages(in: chat).last?.status == .streaming
+    func apply(_ event: TurnEvent) {
+        switch event {
+        case .entryAdded(let entry):
+            insert(entry)
+        case .replyStarted(let reply):
+            inFlight = reply
+        case .replyDelta(let message, let delta):
+            if inFlight?.message == message { inFlight?.text += delta }
+        case .replyRewritten(let message, let text):
+            if inFlight?.message == message { inFlight?.text = text }
+        case .replyEnded(let message):
+            if inFlight?.message == message { inFlight = nil }
+        case .setupStatusChanged(let gaps):
+            missingSetup = gaps
+        case .toolCalled:
+            break
+        }
     }
 
-    /// Whether a prompt was just sent and the assistant's streaming placeholder has not arrived yet.
-    func isPreparingReply(in chat: ChatID) -> Bool {
-        preparingReplyChats.contains(chat)
+    /// Puts a new entry in its place in the window. One that sorts before the window is left for paging to load.
+    private func insert(_ entry: SourceEntry) {
+        guard !window.contains(where: { $0.id == entry.id }) else { return }
+        if let first = window.first, hasOlder, SourceEntry.ordered(entry, before: first) { return }
+        let index = window.lastIndex { SourceEntry.ordered($0, before: entry) }.map { $0 + 1 } ?? 0
+        window.insert(entry, at: index)
     }
+
+    /// Loads the page of Source before the window. Called as the Chat scrolls to its top.
+    func loadOlder() {
+        guard hasOlder, let source, let first = window.first else { return }
+        do {
+            let page = try source.page(before: first.id, limit: Self.pageSize)
+            window.insert(contentsOf: page, at: 0)
+            let more = try page.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
+            hasOlder = page.count == Self.pageSize && more
+        } catch {
+            lastError = "Could not load older messages: \(error)"
+        }
+    }
+
+    /// The Chat as shown: the window folded and grouped by day.
+    var timeline: ChatTimeline { ChatTimeline(window) }
+
+    /// Whether this device's Turn is running.
+    var isReplying: Bool { inFlight != nil }
+
+    /// Whether the Chat can send: the runner is open.
+    var canSend: Bool { engine != nil }
 
     // MARK: Intents
 
-    func send(_ text: String, in chat: ChatID) {
-        let optimistic = ChatMessage(chatID: chat, role: .user, text: text, status: .complete, createdAt: Date())
-        pendingUserMessageIDs[chat] = optimistic.id
-        preparingReplyChats.insert(chat)
-        messages[chat, default: []].append(optimistic)
-        Task {
-            let sent = await perform { try await $0.send(text, in: chat) }
-            if sent == nil {
-                if pendingUserMessageIDs.removeValue(forKey: chat) == optimistic.id {
-                    messages[chat]?.removeAll { $0.id == optimistic.id }
-                }
-                preparingReplyChats.remove(chat)
+    func send(_ text: String) {
+        Task { await perform { try await $0.send(text) } }
+    }
+
+    func stop() {
+        Task { await perform { try await $0.stop() } }
+    }
+
+    func retry() {
+        Task { await perform { try await $0.retry() } }
+    }
+
+    // MARK: Gemini key
+
+    /// Saves the Gemini key to the Keychain (an empty one removes it) and opens the runner if it can now.
+    func setGeminiKey(_ key: String) async {
+        do {
+            try await geminiKeyStore.save(key)
+            hasGeminiKey = (try await geminiKeyStore.load()) != nil
+            if hasGeminiKey {
+                await openEngine()
+            } else if let engine {
+                // The runner keeps the key it opened with; closing it means no Turn runs without a key.
+                try? await engine.close()
+                self.engine = nil
+                listener?.cancel()
+                inFlight = nil
             }
+        } catch {
+            lastError = "Could not save the Gemini key: \(error.localizedDescription)"
         }
-    }
-
-    func stop(in chat: ChatID) {
-        Task { await perform { try await $0.stop(in: chat) } }
-    }
-
-    func retry(in chat: ChatID) {
-        Task { await perform { try await $0.retry(in: chat) } }
     }
 
     // MARK: Connections
@@ -180,7 +229,7 @@ final class AppModel {
     private func syncConnectionStatusToEngine() async {
         guard let engine else { return }
         await engine.updateConnections(
-            ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
+            TurnRunner.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
         missingSetup = engine.missingSetup
     }
 
@@ -310,8 +359,12 @@ final class AppModel {
         }
     }
 
-    private func perform<T>(_ intent: (ChatEngine) async throws -> T) async -> T? {
-        guard let engine else { return nil }
+
+    private func perform<T>(_ intent: (TurnRunner) async throws -> T) async -> T? {
+        guard let engine else {
+            lastError = "Add your Gemini key in Settings to chat."
+            return nil
+        }
         do {
             return try await intent(engine)
         } catch {
@@ -322,37 +375,41 @@ final class AppModel {
 }
 
 extension AppModel {
-    /// The app's engine: one Apple model and the kit's working state in Application Support.
-    func liveConfiguration() throws -> ChatEngine.Configuration {
+    /// This device's Zwei file in Application Support: Source, its FTS5 index and the kit's working state. Never
+    /// synced as a file (Source syncs entry by entry through CloudKit, #50).
+    static func liveSource() throws -> SourceStore {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         ).appendingPathComponent("Zwei", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        return ChatEngine.Configuration(
-            workingState: .sqlite(support.appendingPathComponent("working-state.sqlite")),
-            providers: .apple,
-            model: Self.model,
+        return try SourceStore.open(at: support.appendingPathComponent("Zwei.sqlite"), device: deviceID)
+    }
+
+    /// The runner on Gemini, with the connector tools.
+    func liveConfiguration(source: SourceStore, geminiKey: String) -> TurnRunner.Configuration {
+        TurnRunner.Configuration(
+            source: source,
+            providers: .gemini(apiKey: geminiKey),
             tools: GmailTools.tools(client: gmailClient)
                 + XTools.make(
                     client: LiveXClient(oauthProvider: { AppModel.xOAuth }),
                     postsReadCap: { AppModel.xPostsReadCap }
                 )
-                + GitHubTools.make(client: LiveGitHubClient()),
-            connections: ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
+                + GitHubTools.make(client: LiveGitHubClient()))
     }
 
-    /// The one model every call goes to. Private Cloud Compute needs Apple's entitlement, which builds declare with
-    /// the `ZWEI_PCC` compilation condition (see docs/dev.md); without it, Apple's on-device model.
-    static var model: ModelID {
-        #if ZWEI_PCC
-            .applePrivateCloudCompute
-        #else
-            .appleOnDevice
-        #endif
+    /// This device's id on the Source entries it writes: made once and kept in UserDefaults, which is per device.
+    static var deviceID: DeviceID {
+        let key = "sourceDeviceID"
+        if let saved = UserDefaults.standard.string(forKey: key) { return DeviceID(saved) }
+        let made = UUID().uuidString
+        UserDefaults.standard.set(made, forKey: key)
+        return DeviceID(made)
     }
 
     static let docsURL = URL(string: "https://tejas-kale.github.io/Zwei/")!
     static let connectionsDocsURL = URL(string: "https://tejas-kale.github.io/Zwei/connections/")!
+    static let geminiKeyURL = URL(string: "https://aistudio.google.com/apikey")!
 
     nonisolated static let xClientIDKey = "xClientID"
     nonisolated static let xPostsReadCapKey = "xPostsReadCap"
@@ -384,16 +441,16 @@ extension AppModel {
         (UserDefaults.standard.string(forKey: gmailClientIDKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// A model on a scripted fake, for previews.
+    /// A model on in-memory Source and a scripted fake Gemini, for previews.
     static func preview() -> AppModel {
-        let model = AppModel()
-        let apple = ScriptedProvider(id: "apple", models: ["on-device", "private-cloud-compute"], tokensPerSecond: 30)
-        apple.script(.text("Here is a streamed answer from the fake on-device model."))
+        let model = AppModel(geminiKeyStore: InMemoryGeminiKeyStore(initial: "preview"))
+        let gemini = ScriptedProvider(id: Brain.provider, models: Brain.allCases.map(\.modelID), tokensPerSecond: 30)
+        gemini.script(.text("Here is a streamed answer from the fake Hydrogen."))
         Task {
-            await model.start {
-                ChatEngine.Configuration(workingState: .inMemory, providers: .scripted([apple]), model: .appleOnDevice)
-            }
-            if let chat = model.chat { model.send("Hello, Zwei", in: chat) }
+            await model.start(
+                source: { try SourceStore.open(at: nil, device: DeviceID("preview")) },
+                configuration: { source, _ in TurnRunner.Configuration(source: source, providers: .scripted([gemini])) })
+            model.send("Hello, Zwei")
         }
         return model
     }

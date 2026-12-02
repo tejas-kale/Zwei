@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import ZweiConnectors
 import ZweiDomain
 
 @Suite struct GitHubClientTests {

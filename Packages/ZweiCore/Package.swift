@@ -1,16 +1,19 @@
 // swift-tools-version: 6.4
 import PackageDescription
 
-// ZweiCore holds all of Zwei's behaviour, with no UI.
+// ZweiCore holds all of Zwei's behaviour, with no UI. Module seams (see docs/dev.md):
 //
-// - ZweiDomain: pure Zwei types (chats, messages, connector clients and their OAuth). No PiDurableKit.
-// - ZweiEngine: the chat engine. The ONLY module that imports PiDurableKit; its public API uses Zwei types only.
-// - ZweiCloud: CloudKit record mapping and database adapters, kept until sync is rebuilt on CKSyncEngine.
+// - ZweiDomain: pure Zwei types: Source entries, the Chat's timeline fold, Brains, tool shapes. No I/O.
+// - ZweiSource: Source on disk: the per-device Zwei SQLite file (entries, FTS5, per-device local state).
+// - ZweiMemory: Topic notes, Core and the Writer (empty until those tickets land).
+// - ZweiConnectors: Gmail, GitHub and X clients, their OAuth and Keychain stores, their tools, and the Gemini key store.
+// - ZweiEngine: the Turn runner. The ONLY module that imports PiDurableKit; its public API uses Zwei types only.
 let package = Package(
     name: "ZweiCore",
     platforms: [.iOS(.v27), .macOS(.v27)],
     products: [
-        .library(name: "ZweiCore", targets: ["ZweiDomain", "ZweiEngine", "ZweiCloud"]),
+        .library(
+            name: "ZweiCore", targets: ["ZweiDomain", "ZweiSource", "ZweiMemory", "ZweiConnectors", "ZweiEngine"]),
     ],
     dependencies: [
         // The PiDurableKit fork, pinned to a commit. Bump deliberately, never by branch.
@@ -18,14 +21,22 @@ let package = Package(
     ],
     targets: [
         .target(name: "ZweiDomain"),
+        .target(name: "ZweiSource", dependencies: ["ZweiDomain"]),
+        .target(name: "ZweiMemory", dependencies: ["ZweiDomain", "ZweiSource"]),
+        .target(name: "ZweiConnectors", dependencies: ["ZweiDomain"]),
         .target(
             name: "ZweiEngine",
-            dependencies: ["ZweiDomain", .product(name: "PiDurableKit", package: "PiDurableKit")]
+            dependencies: [
+                "ZweiDomain", "ZweiSource", "ZweiMemory", "ZweiConnectors",
+                .product(name: "PiDurableKit", package: "PiDurableKit"),
+            ]
         ),
-        .target(name: "ZweiCloud", dependencies: ["ZweiDomain"]),
         .testTarget(name: "ZweiDomainTests", dependencies: ["ZweiDomain"]),
-        // Engine tests drive ChatEngine's public API only. They do not import PiDurableKit: fakes come from
+        .testTarget(name: "ZweiSourceTests", dependencies: ["ZweiSource", "ZweiDomain"]),
+        .testTarget(name: "ZweiConnectorsTests", dependencies: ["ZweiConnectors", "ZweiDomain"]),
+        // Engine tests drive TurnRunner's public API only. They do not import PiDurableKit: fakes come from
         // ZweiEngine's ScriptedProvider, which plugs into the kit's provider hook so the real agent loop runs.
-        .testTarget(name: "ZweiEngineTests", dependencies: ["ZweiEngine", "ZweiDomain"]),
+        .testTarget(
+            name: "ZweiEngineTests", dependencies: ["ZweiEngine", "ZweiSource", "ZweiConnectors", "ZweiDomain"]),
     ]
 )

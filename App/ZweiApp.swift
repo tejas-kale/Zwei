@@ -9,14 +9,11 @@ struct ZweiApp: App {
             RootView()
                 .tint(ZweiTheme.accent)
                 .environment(model)
-                .task { await model.start { try model.liveConfiguration() } }
+                .task {
+                    await model.start(
+                        source: { try AppModel.liveSource() },
+                        configuration: { source, key in model.liveConfiguration(source: source, geminiKey: key) })
+                }
         }
-        #if os(macOS)
-            Settings {
-                SettingsView()
-                    .tint(ZweiTheme.accent)
-                    .environment(model)
-            }
-        #endif
     }
 }

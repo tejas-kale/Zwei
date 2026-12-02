@@ -1,0 +1,515 @@
+import Foundation
+import PiDurableKit
+import Synchronization
+import ZweiConnectors
+import ZweiDomain
+import ZweiSource
+
+/// Runs Turns: your message in, Zwei's reply out, both as Source entries. Views send it intents and fold its
+/// ``TurnEvent`` stream onto a window of Source; nothing else in Zwei talks to PiDurableKit.
+///
+/// Intents: ``send(_:)``, ``stop()`` and ``retry()``. Reads: ``source``, ``inFlight`` and ``missingSetup``. Changes
+/// arrive on ``events()``.
+///
+/// **Source and the kit** (ADR 0002). Source is canonical. The kit's conversation is this device's scratch: before
+/// each Turn the runner feeds it the Source entries it has not seen, and rebuilds it from Source whenever it cannot
+/// be trusted (none yet, lost, or an entry synced in before ones it already holds). Its id and how far it has been
+/// fed are kept in Source's per-device values, never synced.
+///
+/// **Turns.** One at a time on this device. A Turn runs on the kit's durable agent loop under a per-call watchdog
+/// (``CallTimeout``). The reply streams as ``TurnEvent/replyDelta(message:_:)`` and is written to Source only when
+/// the Turn ends: completed, stopped or failed. Retry writes a new reply to the same message; the Chat shows the
+/// newest (``ChatTimeline``).
+public actor TurnRunner {
+    public struct Configuration: Sendable {
+        /// The model providers the runner registers with the kit.
+        public enum Providers: Sendable {
+            /// Gemini on a paid AI Studio key, through the kit's built-in Google adapter (`baseURL` for tests).
+            case gemini(apiKey: String, baseURL: URL = GeminiProvider.defaultBaseURL)
+            /// Fakes for tests and previews.
+            case scripted([ScriptedProvider])
+        }
+
+        /// Source on this device. The kit's working state goes in the same file, under ``SourceStore/kitTablePrefix``.
+        public var source: SourceStore
+        public var providers: Providers
+        /// The Brain every Turn runs on until Routing lands (#51).
+        public var brain: Brain
+        public var callTimeout: CallTimeout
+        /// The tools the model may call.
+        public var tools: [ChatTool]
+        /// Initial connection state of external read-only tools (Gmail, X), reflected in ``TurnRunner/missingSetup``.
+        public var connections: ConnectionStatus
+
+        public init(
+            source: SourceStore, providers: Providers, brain: Brain = .hydrogen, callTimeout: CallTimeout = .standard,
+            tools: [ChatTool] = [], connections: ConnectionStatus = ConnectionStatus()
+        ) {
+            self.source = source
+            self.providers = providers
+            self.brain = brain
+            self.callTimeout = callTimeout
+            self.tools = tools
+            self.connections = connections
+        }
+    }
+
+    /// Whether optional read-only tool accounts (Gmail, X) are connected.
+    public struct ConnectionStatus: Sendable, Hashable {
+        public var gmailConnected: Bool
+        public var xConnected: Bool
+
+        public init(gmailConnected: Bool = false, xConnected: Bool = false) {
+            self.gmailConnected = gmailConnected
+            self.xConnected = xConnected
+        }
+    }
+
+    /// Licence notices of the agent runtime's bundled code, which the app must show (an acknowledgements screen).
+    public static var thirdPartyNotices: String { PiDurable.thirdPartyNotices }
+
+    /// Source on this device.
+    public nonisolated let source: SourceStore
+    let configuration: Configuration
+    let harness: Harness
+    private let toolCalls: ToolCalls
+    private let lockedPath: String?
+    private let connectionStatus: Mutex<ConnectionStatus>
+    private var subscribers: [UUID: AsyncStream<TurnEvent>.Continuation] = [:]
+    private var forwarder: Task<Void, Never>?
+    /// Entries this runner appended and already announced, so the Source forwarder skips them.
+    private var announced: Set<SourceEntryID> = []
+    private var turn: Turn?
+    /// The reply of the Turn in flight, if any.
+    public private(set) var inFlight: InFlightReply?
+
+    private final class Turn: Sendable {
+        let message: SourceEntry
+        let stopRequested = Mutex(false)
+        let conversation = Mutex<Conversation?>(nil)
+        init(message: SourceEntry) { self.message = message }
+    }
+
+    // MARK: Opening and closing
+
+    /// Opens the runner: opens the kit's working state beside Source, registers the providers, and ends as
+    /// interrupted any Turn of this device that the app quit in the middle of.
+    public static func open(_ configuration: Configuration) async throws -> TurnRunner {
+        let lockedPath = try WorkingStateLock.acquire(configuration.source.url)
+        do {
+            let models = Models(
+                credentials: InMemoryCredentialStore(), builtinProviders: false, catalog: nil, runtime: .shared)
+            switch configuration.providers {
+            case .gemini(let apiKey, let baseURL):
+                try await models.register(GeminiProvider.provider(apiKey: apiKey, baseURL: baseURL))
+            case .scripted(let providers):
+                for provider in providers { try await provider.install(into: models) }
+            }
+            let storage: PiDurableKit.Storage =
+                if let url = configuration.source.url {
+                    .sqlite(at: url, tablePrefix: SourceStore.kitTablePrefix)
+                } else {
+                    .memory
+                }
+            let toolCalls = ToolCalls()
+            var extensions: [Extension] = []
+            if !configuration.tools.isEmpty {
+                let kitTools = configuration.tools.map { $0.kitTool(calls: toolCalls) }
+                var sections: [PromptSection] = []
+                if configuration.tools.contains(where: { $0.name.hasPrefix("gmail_") }) {
+                    sections.append(PromptSection("gmail-citations", tag: false, text: GmailTools.citationGuidance))
+                }
+                if configuration.tools.contains(where: { $0.name.contains("_x_") }) {
+                    sections.append(PromptSection("x-citations", tag: false, text: XTools.citationGuidance))
+                }
+                if configuration.tools.contains(where: { $0.name.hasPrefix("github_") }) {
+                    sections.append(PromptSection("github-citations", tag: false, text: GitHubTools.citationGuidance))
+                }
+                extensions.append(Extension("zwei-tools", tools: kitTools, sections: sections))
+            }
+            // Unfinished kit runs are not resumed: a Turn cut off by an app exit ends as interrupted, and Retry
+            // starts it afresh.
+            let harness = try await Harness.open(
+                storage, models: models, extensions: extensions, settings: Self.kitSettings, resume: false)
+            let runner = TurnRunner(
+                configuration: configuration, harness: harness, toolCalls: toolCalls, lockedPath: lockedPath)
+            try await runner.start()
+            return runner
+        } catch {
+            WorkingStateLock.release(lockedPath)
+            throw error
+        }
+    }
+
+    private init(configuration: Configuration, harness: Harness, toolCalls: ToolCalls, lockedPath: String?) {
+        self.configuration = configuration
+        source = configuration.source
+        self.harness = harness
+        self.toolCalls = toolCalls
+        self.lockedPath = lockedPath
+        connectionStatus = Mutex(configuration.connections)
+        toolCalls.setOnToolCalled { [weak self] turn, name in await self?.emit(.toolCalled(turn: turn, name: name)) }
+    }
+
+    private func start() throws {
+        let changes = source.changes()
+        forwarder = Task { [weak self] in
+            for await entry in changes { await self?.forward(entry) }
+        }
+        // Only one Turn runs per device at a time, so only this device's newest message can be left unanswered.
+        if let message = try source.newest(.message, by: source.device),
+            try source.entries(targeting: message.id).allSatisfy({ $0.kind != .reply })
+        {
+            try append(
+                NewEntry(
+                    kind: .reply, target: message.id, text: "", status: .failed(.interrupted),
+                    author: configuration.brain.model))
+        }
+    }
+
+    /// Updates the connection status of optional read-only tools (Gmail, X) and emits a setup status change if needed.
+    public func updateConnections(_ status: ConnectionStatus) {
+        let previous = missingSetup
+        connectionStatus.withLock { $0 = status }
+        if missingSetup != previous { emit(.setupStatusChanged(missingSetup)) }
+    }
+
+    // The runner owns retrying, so the kit must surface a failed call at once. Partial replies commit (and so stream
+    // to views) every 50 ms.
+    private static let kitSettings = Settings(
+        stream: Settings.Stream(maxRetries: 0), retry: Settings.Retry(enabled: false),
+        progress: Settings.Progress(partialInterval: .milliseconds(50)))
+
+    /// Stops the Turn in flight, closes the kit's working state and ends every event stream. Source stays open: it
+    /// belongs to whoever opened it.
+    public func close() async throws {
+        try await stop()
+        forwarder?.cancel()
+        try await harness.close()
+        WorkingStateLock.release(lockedPath)
+        for continuation in subscribers.values { continuation.finish() }
+        subscribers = [:]
+    }
+
+    // MARK: Events
+
+    /// A stream of every change from now on. It starts with the setup status and, if a Turn is running, its reply.
+    public func events() -> AsyncStream<TurnEvent> {
+        let (stream, continuation) = AsyncStream<TurnEvent>.makeStream(bufferingPolicy: .unbounded)
+        let id = UUID()
+        subscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.unsubscribe(id) }
+        }
+        continuation.yield(.setupStatusChanged(missingSetup))
+        if let inFlight { continuation.yield(.replyStarted(inFlight)) }
+        return stream
+    }
+
+    private func unsubscribe(_ id: UUID) { subscribers[id] = nil }
+
+    func emit(_ event: TurnEvent) {
+        for continuation in subscribers.values { continuation.yield(event) }
+    }
+
+    private func forward(_ entry: SourceEntry) {
+        if announced.remove(entry.id) != nil { return }
+        emit(.entryAdded(entry))
+    }
+
+    /// Appends to Source and announces the entry at once, so it reaches views in order with the reply's events.
+    @discardableResult
+    private func append(_ draft: NewEntry) throws -> SourceEntry {
+        let entry = try source.append(draft)
+        announced.insert(entry.id)
+        emit(.entryAdded(entry))
+        return entry
+    }
+
+    /// What is not connected. Empty when everything is.
+    public nonisolated var missingSetup: [SetupGap] {
+        let connections = connectionStatus.withLock { $0 }
+        var gaps: [SetupGap] = []
+        if !connections.gmailConnected { gaps.append(.gmailNotConnected) }
+        if !connections.xConnected { gaps.append(.xNotConnected) }
+        return gaps
+    }
+
+    // MARK: Intents
+
+    /// Writes your message to Source and starts its Turn. Returns the message once the Turn has started; the reply
+    /// streams on ``events()``.
+    ///
+    /// - Throws: ``TurnError/replyInProgress`` while this device's previous Turn is still running.
+    @discardableResult
+    public func send(_ text: String) async throws -> SourceEntry {
+        guard turn == nil else { throw TurnError.replyInProgress }
+        let message = try append(.message(text))
+        await startTurn(for: message, retrying: false)
+        return message
+    }
+
+    /// Stops the Turn in flight. The text so far is kept, and the reply ends as ``ReplyStatus/stopped``. Does nothing
+    /// when no Turn is running.
+    public func stop() async throws {
+        guard let turn else { return }
+        turn.stopRequested.withLock { $0 = true }
+        if let conversation = turn.conversation.withLock({ $0 }) {
+            // The kit's abort returns once the provider call ends, which a hung provider may never do; the watchdog
+            // bounds the wait below instead.
+            Task { try? await conversation.abort() }
+        }
+        // Wait for the Turn to end, so a send straight after a stop is accepted.
+        while self.turn === turn { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// Answers this device's last message again, after its reply was stopped or failed.
+    ///
+    /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
+    public func retry() async throws {
+        guard turn == nil else { throw TurnError.replyInProgress }
+        guard let message = try source.newest(.message, by: source.device),
+            let reply = try source.entries(targeting: message.id).last(where: { $0.kind == .reply }),
+            reply.status?.isRetryable == true
+        else { throw TurnError.nothingToRetry }
+        await startTurn(for: message, retrying: true)
+    }
+
+    // MARK: Turns
+
+    private func startTurn(for message: SourceEntry, retrying: Bool) async {
+        let turn = Turn(message: message)
+        self.turn = turn
+        let author = configuration.brain.model
+        let reply = InFlightReply(message: message.id, author: author, text: "")
+        inFlight = reply
+        emit(.replyStarted(reply))
+        // The call is submitted before this returns; the reply then streams, and the Turn ends, in the background.
+        let call = await call(author, for: turn, retrying: retrying)
+        Task { await self.finish(turn, call: call) }
+    }
+
+    /// One model call for a Turn: submitted, or failed before anything was sent.
+    private enum Call {
+        case submitted(Submission, AgentEventStream, fedThrough: SourceEntryID?)
+        case settled(Outcome)
+    }
+
+    private func call(_ model: ModelID, for turn: Turn, retrying: Bool) async -> Call {
+        do {
+            let (conversation, fed) = try await workingConversation(for: turn.message, model: model, retrying: retrying)
+            turn.conversation.withLock { $0 = conversation }
+            toolCalls.expect(conversation.id, turn: turn.message.id)
+            let events = try await harness.watchEvents(conversation.id)
+            let submission = try await conversation.submit(turn.message.text, whenBusy: .reject)
+            return .submitted(submission, events, fedThrough: fed)
+        } catch {
+            return .settled(.failed(String(describing: error)))
+        }
+    }
+
+    /// Streams the Turn's call until it settles, then ends the Turn.
+    private func finish(_ turn: Turn, call: Call) async {
+        let outcome: Outcome
+        var fed: SourceEntryID?
+        switch call {
+        case .settled(let settled):
+            outcome = settled
+        case .submitted(let submission, let events, let fedThrough):
+            fed = fedThrough
+            let message = turn.message.id
+            outcome = await Self.drive(
+                submission, events: events, harness: harness, timeout: configuration.callTimeout
+            ) { text in await self.showProgress(text, of: message) }
+        }
+        await end(turn, outcome: outcome, fedBefore: fed)
+    }
+
+    /// Shows the reply's text so far: a delta when it only grew, else the whole text.
+    private func showProgress(_ text: String, of message: SourceEntryID) {
+        guard var reply = inFlight, reply.message == message, reply.text != text else { return }
+        let previous = reply.text
+        reply.text = text
+        inFlight = reply
+        if text.hasPrefix(previous) {
+            emit(.replyDelta(message: message, String(text.dropFirst(previous.count))))
+        } else {
+            emit(.replyRewritten(message: message, text))
+        }
+    }
+
+    /// Ends the Turn: writes its reply to Source and records how far the kit conversation now holds Source.
+    private func end(_ turn: Turn, outcome: Outcome, fedBefore: SourceEntryID?) async {
+        let stopped = turn.stopRequested.withLock { $0 }
+        let conversation = turn.conversation.withLock { $0 }
+        if case .timedOut = outcome, let conversation {
+            // End now; the abandoned call is aborted in the background, and the next Turn forks a fresh working
+            // conversation if this one is still busy.
+            Task { try? await conversation.abort() }
+        }
+        var draft = NewEntry(
+            kind: .reply, target: turn.message.id, text: inFlight?.text ?? "", author: configuration.brain.model)
+        switch outcome {
+        case .answered(let text, let author):
+            draft.text = text
+            draft.author = author ?? draft.author
+            draft.status = .complete
+            if let conversation {
+                let captured = toolCalls.takeResults(conversation.id)
+                draft.toolResults = captured.results
+                draft.citations = captured.citations
+            }
+        case _ where stopped:
+            draft.status = .stopped
+        case .timedOut:
+            draft.status = .failed(.timedOut)
+        case .failed(let detail):
+            draft.text = ""
+            draft.status = .failed(.providerError(detail))
+        }
+        do {
+            let reply = try append(draft)
+            if let conversation { recordFed(conversation, before: fedBefore, turn: turn.message, reply: reply) }
+        } catch {
+            // Source could not be written (closed under us); the Turn is lost on this device.
+        }
+        inFlight = nil
+        if self.turn === turn { self.turn = nil }
+        emit(.replyEnded(message: turn.message.id))
+    }
+
+    // MARK: Driving one provider call
+
+    enum Outcome: Sendable {
+        case answered(text: String, author: ModelID?)
+        case failed(String)
+        case timedOut
+    }
+
+    /// Streams one submission's reply until it settles, or until the watchdog gives up on it.
+    static func drive(
+        _ submission: Submission, events: AgentEventStream, harness: Harness, timeout: CallTimeout,
+        onProgress: @escaping @Sendable (_ textSoFar: String) async -> Void
+    ) async -> Outcome {
+        let lastProgress = Mutex(ContinuousClock.now)
+        let started = ContinuousClock.now
+        return await withTaskGroup(of: Outcome?.self) { group in
+            // Progress and the settled submission, in commit order, so all progress lands before the Turn ends.
+            group.addTask {
+                var draft = DraftText()
+                do {
+                    for try await batch in events {
+                        for event in batch {
+                            switch event {
+                            case .messageStart(.assistant(let message)):
+                                lastProgress.withLock { $0 = .now }
+                                draft = DraftText(message)
+                                await onProgress(draft.text)
+                            case .messageUpdate(let changes, _):
+                                lastProgress.withLock { $0 = .now }
+                                for change in changes { draft.apply(change) }
+                                await onProgress(draft.text)
+                            case .messageStart, .turnStart, .runStart:
+                                lastProgress.withLock { $0 = .now }
+                            case .submission(let record) where record.id == submission.id && record.isSettled:
+                                return await outcome(of: record, harness: harness)
+                            default: break
+                            }
+                        }
+                    }
+                } catch {}
+                return nil
+            }
+            // Fallback in case the event stream ends or misses the settled record.
+            group.addTask {
+                guard let record = try? await submission.wait() else { return nil }
+                try? await Task.sleep(for: .milliseconds(500))
+                if Task.isCancelled { return nil }
+                return await outcome(of: record, harness: harness)
+            }
+            // The watchdog (kit issue 4).
+            group.addTask {
+                let tick = min(timeout.idle / 4, .milliseconds(250))
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: tick)
+                    let now = ContinuousClock.now
+                    if now - lastProgress.withLock({ $0 }) > timeout.idle || now - started > timeout.total {
+                        return .timedOut
+                    }
+                }
+                return nil
+            }
+            var result: Outcome = .failed("The reply ended without an answer")
+            for await outcome in group {
+                if let outcome {
+                    result = outcome
+                    break
+                }
+            }
+            group.cancelAll()
+            return result
+        }
+    }
+
+    /// The in-flight assistant message's text, rebuilt from the kit's message changes.
+    struct DraftText {
+        private var blocks: [Int: String] = [:]
+
+        init() {}
+
+        init(_ message: AssistantMessage) {
+            for (index, block) in message.content.enumerated() { blocks[index] = block.text }
+        }
+
+        var text: String { blocks.keys.sorted().compactMap { blocks[$0] }.joined() }
+
+        mutating func apply(_ change: MessageChange) {
+            switch change {
+            case .blockStart(let index, let block), .block(let index, let block): blocks[index] = block.text
+            case .textDelta(let index, let delta): blocks[index, default: ""] += delta
+            case .message(let message): self = DraftText(message)
+            case .thinkingDelta, .toolCallDelta, .other: break
+            }
+        }
+    }
+
+    private static func outcome(of record: SubmissionRecord, harness: Harness) async -> Outcome {
+        switch record.status {
+        case .done(_, let answer?):
+            guard let message = try? await harness.commit({ tx in try await tx.entry(answer)?.assistantMessage }) else {
+                return .failed("The answer could not be read")
+            }
+            if message.stopReason == .error {
+                return .failed(message.errorMessage ?? "The model call failed")
+            }
+            return .answered(
+                text: message.text, author: ModelID(provider: message.provider.rawValue, model: message.model))
+        case .done(_, nil):
+            return .failed("The model gave no answer")
+        case .unanswered(_, let reason, let detail):
+            return .failed(detail?.stringValue ?? reason)
+        case .queued, .placed:
+            return .failed("The reply did not settle")
+        }
+    }
+}
+
+/// Exactly one runner per Zwei file in this process (kit issue 5: two harnesses on one store both resume unfinished
+/// runs, so tool calls run twice).
+enum WorkingStateLock {
+    private static let open = Mutex<Set<String>>([])
+
+    static func acquire(_ url: URL?) throws -> String? {
+        guard let url else { return nil }
+        let path = url.standardizedFileURL.path
+        try open.withLock { paths in
+            guard paths.insert(path).inserted else { throw TurnError.workingStateInUse(url) }
+        }
+        return path
+    }
+
+    static func release(_ path: String?) {
+        guard let path else { return }
+        _ = open.withLock { $0.remove(path) }
+    }
+}

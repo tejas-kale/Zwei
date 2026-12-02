@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import ZweiConnectors
 import ZweiDomain
 import ZweiEngine
 
@@ -124,25 +125,24 @@ import ZweiEngine
                 ]
             ]
         )
-        let apple = ScriptedProvider.apple()
-        apple.script(
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(
             .toolCall("search_x_posts", ["query": "Swift 6"]),
             .toolCall("read_x_user_posts", ["username": "@tejas"]),
             .text("See https://x.com/swiftlang/status/1001 and https://x.com/tejas/status/1002.")
         )
 
         let harness = try await EngineHarness.make(
-            providers: [apple], tools: XTools.make(client: fake)
+            providers: [gemini], tools: XTools.make(client: fake)
         )
-        let chat = try await harness.engine.newChat()
-        try await harness.engine.send("What is new on X?", in: chat.id)
-        let reply = try await harness.settledReply(in: chat.id)
+        try await harness.engine.send("What is new on X?")
+        let reply = try await harness.settledReply()
 
         #expect(reply.status == .complete)
         #expect(fake.searchCallCount == 1)
         #expect(fake.userPostCallCount == 1)
 
-        let allToolOutputs = apple.requests.flatMap(\.toolResults).joined(separator: "\n")
+        let allToolOutputs = gemini.requests.flatMap(\.toolResults).joined(separator: "\n")
         #expect(allToolOutputs.contains("https://x.com/swiftlang/status/1001"))
         #expect(allToolOutputs.contains("https://x.com/tejas/status/1002"))
         #expect(allToolOutputs.localizedCaseInsensitiveContains("link"))
@@ -162,25 +162,24 @@ import ZweiEngine
                 ]
             ]
         )
-        let apple = ScriptedProvider.apple()
-        apple.script(
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(
             .toolCall("read_x_bookmarks", [:]),
             .toolCall("read_x_list_posts", ["list": "AI News"]),
             .text("Summarised your bookmarks and AI News list.")
         )
 
         let harness = try await EngineHarness.make(
-            providers: [apple], tools: XTools.make(client: fake)
+            providers: [gemini], tools: XTools.make(client: fake)
         )
-        let chat = try await harness.engine.newChat()
-        try await harness.engine.send("Check my bookmarks and AI News list", in: chat.id)
-        let reply = try await harness.settledReply(in: chat.id)
+        try await harness.engine.send("Check my bookmarks and AI News list")
+        let reply = try await harness.settledReply()
 
         #expect(reply.status == .complete)
         #expect(fake.bookmarkCallCount == 1)
         #expect(fake.listPostCallCount == 1)
 
-        let allToolOutputs = apple.requests.flatMap(\.toolResults).joined(separator: "\n")
+        let allToolOutputs = gemini.requests.flatMap(\.toolResults).joined(separator: "\n")
         #expect(allToolOutputs.contains("https://x.com/researcher/status/2001"))
         #expect(allToolOutputs.contains("https://x.com/mlnews/status/2002"))
     }
@@ -193,8 +192,8 @@ import ZweiEngine
         let cap = Mutex(5)
         let tools = XTools.make(client: fake, postsReadCap: { cap.withLock { $0 } })
 
-        let apple = ScriptedProvider.apple()
-        apple.script(
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(
             // Turn 1: cap is 5.
             // Call 1 reads 3 posts (3/5 used, 2 left).
             .toolCall("search_x_posts", ["query": "swift"]),
@@ -208,43 +207,41 @@ import ZweiEngine
             .text("Done with turn 2.")
         )
 
-        let harness = try await EngineHarness.make(providers: [apple], tools: tools)
-        let chat = try await harness.engine.newChat()
+        let harness = try await EngineHarness.make(providers: [gemini], tools: tools)
 
-        try await harness.engine.send("Search and check Bob", in: chat.id)
-        let first = try await harness.settledReply(number: 1, in: chat.id)
+        try await harness.engine.send("Search and check Bob")
+        let first = try await harness.settledReply(number: 1)
         #expect(first.status == .complete)
         #expect(fake.totalPostsRead == 5)
         #expect(fake.searchCallCount == 1) // 3rd tool call was blocked before hitting fake client
         #expect(fake.userPostCallCount == 1)
-        let turn1Outputs = apple.requests.flatMap(\.toolResults).joined(separator: "\n")
+        let turn1Outputs = gemini.requests.flatMap(\.toolResults).joined(separator: "\n")
         #expect(turn1Outputs.localizedCaseInsensitiveContains("cap"))
 
         // Adjust cap in settings to 2 and send a second turn.
         cap.withLock { $0 = 2 }
-        try await harness.engine.send("Check Bob again", in: chat.id)
-        let second = try await harness.settledReply(number: 2, in: chat.id)
+        try await harness.engine.send("Check Bob again")
+        let second = try await harness.settledReply(number: 2)
         #expect(second.status == .complete)
         #expect(fake.totalPostsRead == 7) // 5 from turn 1 + 2 from turn 2
     }
 
     @Test func notConnectedReturnsClearMessageWithoutLeakingTokens() async throws {
         let fake = CountingFakeXClient(errorToThrow: XClientError.notConnected)
-        let apple = ScriptedProvider.apple()
-        apple.script(
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(
             .toolCall("read_x_bookmarks", [:]),
             .text("Please connect X in Settings.")
         )
 
         let harness = try await EngineHarness.make(
-            providers: [apple], tools: XTools.make(client: fake)
+            providers: [gemini], tools: XTools.make(client: fake)
         )
-        let chat = try await harness.engine.newChat()
-        try await harness.engine.send("Show my bookmarks", in: chat.id)
-        let reply = try await harness.settledReply(in: chat.id)
+        try await harness.engine.send("Show my bookmarks")
+        let reply = try await harness.settledReply()
 
         #expect(reply.status == .complete)
-        let toolOutput = apple.requests.flatMap(\.toolResults).joined(separator: "\n")
+        let toolOutput = gemini.requests.flatMap(\.toolResults).joined(separator: "\n")
         #expect(toolOutput.localizedCaseInsensitiveContains("connect"))
         #expect(toolOutput.localizedCaseInsensitiveContains("settings"))
     }

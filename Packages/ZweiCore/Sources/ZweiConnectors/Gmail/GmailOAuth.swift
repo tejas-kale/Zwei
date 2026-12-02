@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ZweiDomain
 import Security
 
 /// Configuration for Google OAuth 2.0 with PKCE against a Personal-mode Google Cloud project.

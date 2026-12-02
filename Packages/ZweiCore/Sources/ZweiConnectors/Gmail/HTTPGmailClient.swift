@@ -1,4 +1,5 @@
 import Foundation
+import ZweiDomain
 
 /// Read-only Gmail REST API v1 client backed by ``GmailOAuthClient`` and `URLSession`.
 ///

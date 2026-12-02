@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import ZweiConnectors
 import ZweiDomain
 
 /// Wire-level tests for `HTTPGmailClient` against a mocked Gmail REST API v1.

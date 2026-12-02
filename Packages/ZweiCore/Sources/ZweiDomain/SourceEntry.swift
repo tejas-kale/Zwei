@@ -1,0 +1,165 @@
+import Foundation
+
+/// A Source entry's identity: a UUID, also its CloudKit record name once Source syncs.
+public struct EntryID: Hashable, Codable, Sendable, CustomStringConvertible {
+    public let rawValue: UUID
+    public init(_ rawValue: UUID = UUID()) { self.rawValue = rawValue }
+    public var description: String { rawValue.uuidString }
+}
+
+/// The device that wrote a Source entry. Breaks ties between entries written at the same time.
+public struct DeviceID: Hashable, Codable, Sendable, Comparable, CustomStringConvertible {
+    public let rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+    public var description: String { rawValue }
+    public static func < (lhs: DeviceID, rhs: DeviceID) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// What a Source entry is. Open-ended: later work adds kinds (Reactions, Items, Posts, Proposals, hand edits) as
+/// new constants, so code reading Source must tolerate kinds it does not know.
+public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public var description: String { rawValue }
+
+    /// A message you sent. It starts a Turn.
+    public static let message = EntryKind(rawValue: "message")
+    /// Zwei's reply ending a Turn (completed, stopped or failed). Its target is the Turn's message.
+    public static let reply = EntryKind(rawValue: "reply")
+}
+
+/// Why a reply has no (complete) answer.
+public enum ReplyFailure: Hashable, Codable, Sendable {
+    /// The provider call ran past the engine's watchdog.
+    case timedOut
+    /// The provider reported an error; the text is its message.
+    case providerError(String)
+    /// The app stopped while the reply was being written.
+    case interrupted
+
+    /// What the reply shows in place of an answer.
+    public var message: String {
+        switch self {
+        case .timedOut: "The model took too long to answer"
+        case .providerError(let detail): "Failed: \(detail)"
+        case .interrupted: "Interrupted when Zwei closed"
+        }
+    }
+}
+
+/// How a Turn ended. A reply is written to Source only once its Turn ends, so it is never "streaming" there.
+public enum ReplyStatus: Hashable, Codable, Sendable {
+    case complete
+    /// You stopped the reply; any text so far is kept.
+    case stopped
+    case failed(ReplyFailure)
+
+    /// Whether Retry can answer the Turn's message again.
+    public var isRetryable: Bool {
+        switch self {
+        case .stopped, .failed: true
+        case .complete: false
+        }
+    }
+}
+
+/// One email cited by a reply that read Gmail.
+public struct EmailCitation: Hashable, Codable, Sendable {
+    public var messageID: String
+    public var sender: String
+    public var subject: String
+    public var date: String
+
+    public init(messageID: String, sender: String, subject: String, date: String) {
+        self.messageID = messageID
+        self.sender = sender
+        self.subject = subject
+        self.date = date
+    }
+}
+
+/// One tool result captured while a Turn ran. (Items, #53, replace these with Source entries of their own.)
+public struct ToolResultRecord: Hashable, Codable, Sendable {
+    public var toolName: String
+    public var text: String
+
+    public init(toolName: String, text: String) {
+        self.toolName = toolName
+        self.text = text
+    }
+}
+
+/// One entry in Source, the Chat's append-only record. Entries are never changed once written: a later entry that
+/// points at an earlier one (its `target`) is folded onto it in the Chat instead.
+///
+/// The envelope (`id`, `kind`, `writtenAt`, `device`, `target`) is fixed. The content fields are optional or have
+/// defaults so later kinds can add their own without breaking entries already stored.
+public struct SourceEntry: Hashable, Codable, Sendable, Identifiable {
+    public let id: EntryID
+    public let kind: EntryKind
+    /// When the writing device wrote it, by its clock, clamped to land after the newest entry it had seen. Whole
+    /// milliseconds.
+    public let writtenAt: Date
+    public let device: DeviceID
+    /// The entry this one points back at, such as a reply's message.
+    public let target: EntryID?
+
+    /// The text: your message, or the reply's answer (so far, if stopped).
+    public var text: String
+    /// Replies only: how the Turn ended.
+    public var status: ReplyStatus?
+    /// Replies only: the model that answered.
+    public var author: ModelID?
+    /// Replies only: tool results gathered during the Turn.
+    public var toolResults: [ToolResultRecord]
+    /// Replies only: emails the reply cites.
+    public var citations: [EmailCitation]
+
+    public init(
+        id: EntryID = EntryID(), kind: EntryKind, writtenAt: Date, device: DeviceID, target: EntryID? = nil,
+        text: String, status: ReplyStatus? = nil, author: ModelID? = nil, toolResults: [ToolResultRecord] = [],
+        citations: [EmailCitation] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.writtenAt = Date(timeIntervalSince1970: (writtenAt.timeIntervalSince1970 * 1000).rounded() / 1000)
+        self.device = device
+        self.target = target
+        self.text = text
+        self.status = status
+        self.author = author
+        self.toolResults = toolResults
+        self.citations = citations
+    }
+
+    /// The order of Source: by time written, then device, then id (which only ties for one device's clock glitch).
+    public static func ordered(_ lhs: SourceEntry, before rhs: SourceEntry) -> Bool {
+        (lhs.writtenAt, lhs.device, lhs.id.rawValue.uuidString) < (rhs.writtenAt, rhs.device, rhs.id.rawValue.uuidString)
+    }
+}
+
+/// What a new entry holds besides its envelope, which Source fills in when it is appended.
+public struct NewEntry: Hashable, Sendable {
+    public var kind: EntryKind
+    public var target: EntryID?
+    public var text: String
+    public var status: ReplyStatus?
+    public var author: ModelID?
+    public var toolResults: [ToolResultRecord]
+    public var citations: [EmailCitation]
+
+    public init(
+        kind: EntryKind, target: EntryID? = nil, text: String, status: ReplyStatus? = nil, author: ModelID? = nil,
+        toolResults: [ToolResultRecord] = [], citations: [EmailCitation] = []
+    ) {
+        self.kind = kind
+        self.target = target
+        self.text = text
+        self.status = status
+        self.author = author
+        self.toolResults = toolResults
+        self.citations = citations
+    }
+
+    public static func message(_ text: String) -> NewEntry { NewEntry(kind: .message, text: text) }
+}

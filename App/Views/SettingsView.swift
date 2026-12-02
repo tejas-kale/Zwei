@@ -1,11 +1,13 @@
 import SwiftUI
+import ZweiConnectors
 import ZweiEngine
 
-/// Native Settings UI: the macOS Settings window on Mac, a grouped Form on iOS. Connections only for now.
+/// Settings, one of Zwei's three places: the Gemini key and Connections for now.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var isConnectingX = false
     @State private var githubToken = ""
+    @State private var geminiKey = ""
 
     private var gmailClientIDBinding: Binding<String> {
         Binding(
@@ -31,14 +33,18 @@ struct SettingsView: View {
     var body: some View {
         #if os(macOS)
             Form {
+                geminiSection
                 gmailSection
                 xSection
                 githubSection
             }
             .formStyle(.grouped)
-            .frame(width: 540, height: 520)
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity)
+            .navigationTitle("Settings")
         #else
             Form {
+                geminiSection
                 Section {
                     NavigationLink {
                         Form { gmailSection }
@@ -98,6 +104,48 @@ struct SettingsView: View {
                 .foregroundStyle(connected ? ZweiTheme.green : .secondary)
         }
     #endif
+
+    // MARK: Gemini
+
+    private var geminiSection: some View {
+        Section {
+            LabeledContent("Status") {
+                HStack(spacing: 10) {
+                    if model.hasGeminiKey {
+                        Text("Key saved")
+                            .foregroundStyle(ZweiTheme.green)
+                        Button("Remove", role: .destructive) {
+                            Task { await model.setGeminiKey("") }
+                        }
+                        .controlSize(.small)
+                    } else {
+                        Text("No key")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if !model.hasGeminiKey {
+                HStack(spacing: 8) {
+                    SecureField("AI Studio API key", text: $geminiKey, prompt: Text("AIza…"))
+                    Button("Save") {
+                        let key = geminiKey
+                        geminiKey = ""
+                        Task { await model.setGeminiKey(key) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(geminiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        } header: {
+            Text("Gemini")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("A paid AI Studio key runs every Turn. It stays in your iCloud Keychain.")
+                Link("Get a key in AI Studio ↗", destination: AppModel.geminiKeyURL)
+            }
+        }
+    }
 
     // MARK: Connections
 

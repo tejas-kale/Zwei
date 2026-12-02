@@ -1,4 +1,5 @@
 import Foundation
+import ZweiDomain
 import Synchronization
 
 /// An in-memory fake ``GmailClient`` for engine tests and SwiftUI previews.

@@ -1,72 +1,96 @@
 import SwiftUI
 import ZweiDomain
+import ZweiEngine
 
-/// The Chat: centred editorial conversation stream and a floating composer. A stub until the single Chat lands on
-/// Source.
+/// The Chat: one stream of Source with day separators and a floating composer. It opens on the newest page of
+/// Source and loads older pages as you scroll to the top.
 struct ChatView: View {
     @Environment(AppModel.self) private var model
-    let chat: ChatID
+    let openSettings: () -> Void
     @State private var draft = ""
     @FocusState private var isComposerFocused: Bool
 
+    private static let bottom = "chat-bottom"
+
     var body: some View {
-        let messages = model.messages(in: chat)
+        let timeline = model.timeline
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        if messages.isEmpty {
+                        if model.hasOlder {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .onAppear { model.loadOlder() }
+                        }
+                        if timeline.entries.isEmpty && model.inFlight == nil {
                             emptyState
-                        } else {
-                            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                                MessageRow(
-                                    message: message,
-                                    isLast: index == messages.count - 1,
-                                    retry: { model.retry(in: chat) }
+                        }
+                        ForEach(timeline.days) { day in
+                            DaySeparator(day: day.day)
+                            ForEach(day.entries) { entry in
+                                EntryRow(
+                                    entry: entry,
+                                    canRetry: entry.id == lastRetryableReply(in: timeline) && !model.isReplying,
+                                    retry: { model.retry() }
                                 )
-                                .id(message.id)
-                            }
-                            if model.isPreparingReply(in: chat) {
-                                RespondingIndicator()
-                                    .id("preparing-reply")
+                                .id(entry.id)
                             }
                         }
+                        if let reply = model.inFlight {
+                            InFlightRow(reply: reply)
+                        }
+                        Color.clear.frame(height: 1).id(Self.bottom)
                     }
                     .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 24)
                 }
+                .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
                 #if os(iOS)
                     .onTapGesture { isComposerFocused = false }
                 #endif
-                .onChange(of: messages.count) {
-                    if model.isPreparingReply(in: chat) {
-                        proxy.scrollTo("preparing-reply", anchor: .bottom)
-                    } else if let last = messages.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
-                .onChange(of: messages.last?.text) {
-                    if let last = messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
+                .onChange(of: timeline.entries.last?.id) { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+                .onChange(of: model.inFlight?.text) { proxy.scrollTo(Self.bottom, anchor: .bottom) }
             }
 
+            if !model.canSend && !model.hasGeminiKey {
+                missingKey
+            }
             composer
         }
         .background(ZweiTheme.canvas)
         .navigationTitle("Zwei")
     }
 
+    /// Retry is offered only on the newest reply, when it was stopped or failed.
+    private func lastRetryableReply(in timeline: ChatTimeline) -> EntryID? {
+        guard let last = timeline.entries.last(where: { $0.kind == .reply }),
+            last.status?.isRetryable == true
+        else { return nil }
+        return last.id
+    }
+
     private var emptyState: some View {
-        VStack(spacing: 8) {
-            Text("What’s on your mind?")
-                .font(.system(size: 26, weight: .medium, design: .serif))
-                .foregroundStyle(.primary)
+        Text("What’s on your mind?")
+            .font(.system(size: 26, weight: .medium, design: .serif))
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 80)
+    }
+
+    private var missingKey: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "key")
+            Text("Add your Gemini key in Settings to chat.")
+            Button("Open Settings", action: openSettings)
+                .buttonStyle(.borderless)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 80)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .padding(.top, 8)
     }
 
     private var composer: some View {
@@ -86,9 +110,9 @@ struct ChatView: View {
                     return .handled
                 }
 
-            if model.isReplying(in: chat) {
+            if model.isReplying {
                 Button {
-                    model.stop(in: chat)
+                    model.stop()
                 } label: {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 11, weight: .bold))
@@ -105,11 +129,11 @@ struct ChatView: View {
                         .foregroundStyle(.white)
                         .frame(width: 30, height: 30)
                         .background(
-                            trimmedDraft.isEmpty ? Color.secondary.opacity(0.35) : ZweiTheme.accent,
+                            canSend ? ZweiTheme.accent : Color.secondary.opacity(0.35),
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .disabled(trimmedDraft.isEmpty)
+                .disabled(!canSend)
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("Send")
             }
@@ -129,11 +153,12 @@ struct ChatView: View {
     }
 
     private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSend: Bool { !trimmedDraft.isEmpty && model.canSend }
 
     private func send() {
         let text = trimmedDraft
-        guard !text.isEmpty, !model.isReplying(in: chat) else { return }
-        model.send(text, in: chat)
+        guard canSend, !model.isReplying else { return }
+        model.send(text)
         draft = ""
         #if os(iOS)
             isComposerFocused = false
@@ -141,92 +166,81 @@ struct ChatView: View {
     }
 }
 
-struct MessageRow: View {
-    let message: ChatMessage
-    let isLast: Bool
+/// The separator above each day's entries.
+private struct DaySeparator: View {
+    let day: Date
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(ZweiTheme.border).frame(height: 1)
+            Text(label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            Rectangle().fill(ZweiTheme.border).frame(height: 1)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var label: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        return day.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+    }
+}
+
+/// One Source entry in the Chat. Kinds the Chat does not render yet are left out.
+struct EntryRow: View {
+    let entry: SourceEntry
+    let canRetry: Bool
     let retry: () -> Void
 
     var body: some View {
-        if message.role == .user {
-            HStack(alignment: .center, spacing: 8) {
-                Spacer(minLength: 48)
-                Text(message.text)
-                    .font(Self.messageFont)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        ZweiTheme.userBubble,
-                        in: UnevenRoundedRectangle(
-                            topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 4,
-                            topTrailingRadius: 16, style: .continuous))
-            }
-        } else {
+        switch entry.kind {
+        case .message:
+            UserBubble(text: entry.text)
+        case .reply:
             VStack(alignment: .leading, spacing: 8) {
-                if message.text.isEmpty && message.status == .streaming {
-                    RespondingIndicator()
-                } else {
-                    MarkdownText(text: message.text)
+                if !entry.text.isEmpty {
+                    MarkdownText(text: entry.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if message.status == .streaming {
-                        StreamingPulse()
-                    }
                 }
-
-                if !message.citations.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Sources").font(.caption2.bold()).foregroundStyle(.secondary)
-                        ForEach(message.citations, id: \.self) { citation in
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(citation.subject.isEmpty ? "(No subject)" : citation.subject)
-                                    .font(.caption.weight(.medium))
-                                Text("\(citation.sender) · \(citation.date)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .padding(10)
-                    .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(ZweiTheme.border, lineWidth: 1))
+                if !entry.citations.isEmpty {
+                    Citations(citations: entry.citations)
                 }
-
                 HStack(spacing: 10) {
-                    if let author = message.author {
-                        Text(author.displayName)
+                    if let brain = entry.author?.brain {
+                        Text(brain.displayName)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     status
                 }
             }
+        default:
+            EmptyView()
         }
     }
 
     @ViewBuilder private var status: some View {
-        switch message.status {
-        case .stopped, .failed:
+        if let status = entry.status, status.isRetryable {
             HStack(spacing: 8) {
-                Text(statusText).font(.caption).foregroundStyle(.red)
-                if isLast {
+                Text(Self.text(for: status)).font(.caption).foregroundStyle(.red)
+                if canRetry {
                     Button("Retry", systemImage: "arrow.clockwise", action: retry)
                         .font(.caption.weight(.medium))
                         .buttonStyle(.plain)
                 }
             }
-        case .streaming, .complete:
-            EmptyView()
         }
     }
 
-    private var statusText: String {
-        switch message.status {
+    private static func text(for status: ReplyStatus) -> String {
+        switch status {
         case .stopped: "Stopped"
         case .failed(let failure): failure.message
-        case .streaming, .complete: ""
+        case .complete: ""
         }
     }
 
@@ -236,6 +250,68 @@ struct MessageRow: View {
         #else
             .body
         #endif
+    }
+}
+
+/// The reply of the Turn running now, before it is in Source.
+private struct InFlightRow: View {
+    let reply: InFlightReply
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if reply.text.isEmpty {
+                RespondingIndicator()
+            } else {
+                MarkdownText(text: reply.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StreamingPulse()
+            }
+        }
+    }
+}
+
+private struct UserBubble: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Spacer(minLength: 48)
+            Text(text)
+                .font(EntryRow.messageFont)
+                .lineSpacing(4)
+                .textSelection(.enabled)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    ZweiTheme.userBubble,
+                    in: UnevenRoundedRectangle(
+                        topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 4,
+                        topTrailingRadius: 16, style: .continuous))
+        }
+    }
+}
+
+private struct Citations: View {
+    let citations: [EmailCitation]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Sources").font(.caption2.bold()).foregroundStyle(.secondary)
+            ForEach(citations, id: \.self) { citation in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(citation.subject.isEmpty ? "(No subject)" : citation.subject)
+                        .font(.caption.weight(.medium))
+                    Text("\(citation.sender) · \(citation.date)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(10)
+        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(ZweiTheme.border, lineWidth: 1))
     }
 }
 
@@ -255,7 +331,7 @@ private struct MarkdownText: View {
                 switch block {
                 case .text(let content):
                     inlineText(content)
-                        .font(MessageRow.messageFont)
+                        .font(EntryRow.messageFont)
                         .lineSpacing(6)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -427,9 +503,8 @@ private struct StreamingPulse: View {
 }
 
 #Preview {
-    let model = AppModel.preview()
     NavigationStack {
-        if let chat = model.chat { ChatView(chat: chat) }
+        ChatView(openSettings: {})
     }
-    .environment(model)
+    .environment(AppModel.preview())
 }

@@ -5,22 +5,61 @@ Command Line Tools, prefix the commands below with `DEVELOPER_DIR=/Applications/
 
 ## Layout
 
-The single-chat pivot (design note 0003) is under way: the delete-first sweep (#48) removed tiers, the classifier,
-taint, routing, OpenRouter, LM Studio, MLX/Gemma, approvals, the chat store and chat list, the audit log and the email
-summary experiment. What is left is a stub that builds and runs while the pivot's modules land.
+The single-chat pivot (design note 0003) is under way. #48 removed v1's tiers, routing, local models, chat list and
+audit log; #49 built the walking skeleton: one Chat on Source, Turns on Hydrogen, and the app's three places.
 
-- `Packages/ZweiCore`: all behaviour, no UI.
-  - `ZweiDomain`: Zwei's own types (chats, messages, `ModelID`) and the Gmail, GitHub and X clients with their OAuth
-    and Keychain token stores.
-  - `ZweiEngine`: `ChatEngine` (a stub: chats in memory only, every call to one configured model), its `ChatEvent`
-    stream, the connector tools (`GmailTools`, `XTools`, `GitHubTools`) and `ScriptedProvider`. The only module that
-    imports PiDurableKit (pinned by commit in `Package.swift`).
-  - `ZweiCloud`: the CloudKit record mapping (`CloudRecord`, plain and encrypted fields kept apart), `CloudKitDatabase`
-    and `InMemoryCloudDatabase`. Nothing uses them until sync is rebuilt on `CKSyncEngine`.
-- `App/`: the SwiftUI app. `AppModel` folds engine events into view state; views render it and send intents. It
-  shows one Chat (in memory, answered by Apple's on-device model, or Private Cloud Compute with `ZWEI_PCC`) and
-  Settings with Connections.
+- `Packages/ZweiCore`: all behaviour, no UI. Five modules; arrows are imports.
+
+  ```
+  ZweiDomain  <-  ZweiSource  <-  ZweiMemory
+      ^               ^               ^
+      +-- ZweiConnectors              |
+      ^               ^               |
+      +---------- ZweiEngine ---------+---> PiDurableKit (only here)
+  ```
+
+- `App/`: the SwiftUI app. `AppModel` opens Source, keeps a window of it (newest 100 entries, older pages on scroll
+  up) and folds `TurnEvent`s onto it; views render it and send intents. Three places in a `TabView`: Chat, Library
+  (empty) and Settings (the Gemini key and Connections).
 - `project.yml`: the xcodegen spec. `Zwei.xcodeproj` is generated and git-ignored.
+
+### Module seams
+
+Each module's public API is its seam; tests drive it there and nowhere else. Later tickets add to a module behind
+its seam rather than reaching across.
+
+- **ZweiDomain** (pure types, no I/O): `SourceEntry` (envelope `id`/`kind`/`writtenAt`/`device`/`target`, then
+  content fields that are all optional or defaulted, so new kinds can add theirs without breaking stored entries),
+  `EntryKind` (an open string set: add `static let`s for Reactions, Items, Posts, Proposals…), `NewEntry` (what you
+  append), `ReplyStatus`/`ReplyFailure`, `Brain` (Lite, Hydrogen, Neon with their Gemini model ids) and `ModelID`,
+  `ChatTimeline` (the Chat as a view of Source: folds entries onto their target, groups by day; extend the fold for
+  Reactions and Proposals here), and `ChatTool`/`ToolContext` (a tool in Zwei's terms; `ToolContext.turn` is the
+  Turn's message id).
+- **ZweiSource** (`SourceStore`): the per-device Zwei SQLite file. `append(_:)` writes this device's entries, timed
+  by its clock but clamped strictly after the newest entry seen; `insert(_:)` takes entries written elsewhere as they
+  are (the sync seam for #50; returns `false` for an id already there, so entries are append-only) and bumps
+  `reorderCount` when one lands before the newest. Reads in Source order (time written, then device): `newest(_:)`,
+  `page(before:limit:)`, `entries(after:)`, `entries(targeting:)`, `newest(_:by:)`, and `search(_:limit:)` over the
+  FTS5 table `source_fts` (BM25; #55 builds the Reader's tools on it). `changes()` streams every entry added.
+  `localValue(for:)`/`setLocalValue(_:for:)` keep per-device values that never sync (the engine's working-state
+  pointer; #50's `CKSyncEngine` state belongs here too). Tables: `source_entries`, `source_fts`, `zwei_local`;
+  PiDurableKit's sit in the same file under `SourceStore.kitTablePrefix` (`kit_`). Redaction (Forget) will be the
+  one rewrite and gets its own method.
+- **ZweiMemory**: empty. Topic notes, Core, the Writer and Recent/Timeline/Links go here, reading Source through
+  `SourceStore`.
+- **ZweiConnectors**: Gmail, GitHub and X clients, OAuth and Keychain stores, their `ChatTool`s (`GmailTools`,
+  `XTools`, `GitHubTools`), and the Gemini key store (`GeminiKeyStore`, `KeychainGeminiKeyStore`). No PiDurableKit:
+  tools are plain `ChatTool`s; the engine adapts them. Items (#53) and Calendar (#54) land here.
+- **ZweiEngine** (`TurnRunner`): the only module that imports PiDurableKit (pinned by commit in `Package.swift`).
+  `TurnRunner.open(Configuration(source:providers:brain:callTimeout:tools:connections:))`, intents `send(_:)`,
+  `stop()`, `retry()`, reads `source`, `inFlight`, `missingSetup`, and the `events()` stream of `TurnEvent`
+  (`entryAdded`, `replyStarted`, `replyDelta`, `replyRewritten`, `replyEnded`, `toolCalled`, `setupStatusChanged`).
+  A reply is written to Source only when its Turn ends (completed, stopped or failed); Retry writes a new reply to
+  the same message. Gemini goes through the kit's Google adapter as a `CustomProvider` with the three Brains as
+  explicit models and `builtinProviders: false` (`GeminiProvider`); thinking is medium. The kit conversation is
+  scratch fed from Source before each Turn and rebuilt when it cannot be trusted (`WorkingConversation.swift`; ADR
+  0002). Routing, Force and Step-up (#51) replace `Configuration.brain` with a per-Turn choice in `startTurn`.
+  `ScriptedProvider` fakes Gemini through the kit's provider hook for tests and previews.
 
 ## Core tests (about 10 s cold, under 2 s warm)
 
@@ -29,8 +68,10 @@ swift test --package-path Packages/ZweiCore
 swift test --package-path Packages/ZweiCore --filter ReplyLifecycleTests   # one suite
 ```
 
-Engine tests drive `ChatEngine` through its public API against `ScriptedProvider` fakes, which plug into the kit's
-provider hook, so the kit's real agent loop runs.
+Suites: `ZweiDomainTests` (the Chat's timeline fold), `ZweiSourceTests` (order, clamping, append-only, paging, FTS5,
+per-device values), `ZweiConnectorsTests` (clients, OAuth, GitHub tools) and `ZweiEngineTests`. Engine tests drive
+`TurnRunner` through its public API on in-memory Source against `ScriptedProvider.gemini()` fakes, which plug into
+the kit's provider hook, so the kit's real agent loop runs; they never import PiDurableKit.
 
 ## App
 
@@ -51,17 +92,20 @@ open build/dd/Build/Products/Debug/Zwei.app   # run the Mac build
 To run on a simulator, open `Zwei.xcodeproj` in Xcode and pick an iPhone simulator. Signed builds use team
 `NDMG62GXZA` and bundle ID `com.tejaskale.zwei`.
 
-The app keeps the kit's per-device working state in Application Support (`~/Library/Application Support/Zwei` for an
-unsandboxed build, inside the app's container when sandboxed): `working-state.sqlite`, which must never be synced.
-Connector tokens live only in the Keychain, synced through iCloud Keychain.
+The app keeps its per-device Zwei file in Application Support (`~/Library/Application Support/Zwei` for an
+unsandboxed build, inside the app's container when sandboxed): `Zwei.sqlite`, holding Source, its FTS5 index and the
+kit's `kit_` tables. The file itself is never synced; Source syncs entry by entry (#50). v1's `working-state.sqlite`
+there is left alone until #50 deletes v1's local files. The device's id on its entries is a UUID made once and kept in
+UserDefaults (`sourceDeviceID`).
 
-Private Cloud Compute needs Apple's managed entitlement, whose key is unknown until Apple grants it, so the app reads it
-from a compilation condition: builds without `ZWEI_PCC` use the on-device model. Once the entitlement is in
-`App/Zwei-*.entitlements`, add `ZWEI_PCC` to `SWIFT_ACTIVE_COMPILATION_CONDITIONS` in `project.yml`.
+The Chat needs a paid AI Studio key: Settings → Gemini saves it to the Keychain (synced through iCloud Keychain), and
+the runner opens once it is there. Connector tokens likewise live only in the Keychain.
 
 ## Signing and iCloud
 
 Signed builds carry the iCloud entitlement (container `iCloud.com.tejaskale.zwei`). Unsigned builds
 (`CODE_SIGNING_ALLOWED=NO`) lack it, and CloudKit crashes an app without it, so `project.yml` sets `ZWEI_CLOUDKIT`
 only when code signing is allowed. Nothing syncs at the moment; the condition and entitlements stay for the
-`CKSyncEngine` rebuild.
+`CKSyncEngine` rebuild (#50). v1's hand-rolled CloudKit module (`ZweiCloud`: `CloudRecord` with its plain/encrypted
+field split, `CloudKitDatabase`, `InMemoryCloudDatabase`) was removed in #49 to keep to the five modules; recover it
+with `git show 24916c7:Packages/ZweiCore/Sources/ZweiCloud/CloudRecord.swift`.

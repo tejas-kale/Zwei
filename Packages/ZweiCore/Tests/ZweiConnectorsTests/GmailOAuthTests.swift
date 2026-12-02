@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Synchronization
 import Testing
+import ZweiConnectors
 import ZweiDomain
 
 /// Gmail OAuth 2.0 with PKCE: read-only scope only, token exchange, automatic refresh and clean disconnect.

@@ -1,4 +1,5 @@
 import Foundation
+import ZweiDomain
 
 /// A single post read from X.
 public struct XPost: Codable, Sendable, Hashable, Identifiable {

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
+import ZweiConnectors
 import ZweiDomain
-import ZweiEngine
 
 @Suite struct GitHubToolsTests {
     private struct StubGitHubClient: GitHubClient {
@@ -44,7 +44,7 @@ import ZweiEngine
     }
 
     @Test func toolsFormatRepositoriesIssuesAndNotConnectedCleanly() async throws {
-        let context = ToolContext(requestID: MessageID(), chatID: ChatID())
+        let context = ToolContext(turn: EntryID())
         let repo = GitHubRepository(
             id: 1,
             fullName: "tejas-kale/Zwei",

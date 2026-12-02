@@ -1,36 +1,36 @@
 import SwiftUI
 import ZweiDomain
 
-/// The app's one Chat, with Settings beside it on iPhone. A stub until Chat, Library and Settings land.
+/// Zwei's three places: Chat, Library (the memory screen) and Settings.
 struct RootView: View {
     @Environment(AppModel.self) private var model
-    #if os(iOS)
-        @State private var showingSettings = false
-    #endif
+
+    enum Place: Hashable {
+        case chat, library, settings
+    }
+
+    @State private var place: Place = .chat
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
-            Group {
-                if let chat = model.chat {
-                    ChatView(chat: chat)
-                } else {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(ZweiTheme.canvas)
-                }
-            }
-            #if os(iOS)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Settings", systemImage: "gearshape") { showingSettings = true }
+        TabView(selection: $place) {
+            Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: Place.chat) {
+                NavigationStack {
+                    if model.isReady {
+                        ChatView(openSettings: { place = .settings })
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(ZweiTheme.canvas)
                     }
                 }
-                .sheet(isPresented: $showingSettings) {
-                    NavigationStack { SettingsView() }
-                        .environment(model)
-                }
-            #endif
+            }
+            Tab("Library", systemImage: "books.vertical", value: Place.library) {
+                NavigationStack { LibraryView() }
+            }
+            Tab("Settings", systemImage: "gearshape", value: Place.settings) {
+                NavigationStack { SettingsView() }
+            }
         }
         .alert(
             "Something went wrong",
