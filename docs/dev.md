@@ -237,3 +237,15 @@ Assets cannot be placed in `encryptedValues`: CloudKit encrypts private assets w
 itself ([Apple: Encrypting User Data](https://developer.apple.com/documentation/cloudkit/encrypting-user-data)).
 Signed schema promotion, actual cross-device delivery and notification-extension decryption remain real-device
 validation work; compilation with `ZWEI_CLOUDKIT` alone does not establish them.
+
+## Release metadata check
+
+The notification extension needs its own `CFBundleDisplayName`; the app target's setting does not supply it.
+Keep it in `project.yml` under `NotificationService.info.properties`, then regenerate the project.
+To catch App Store validation error 90360 in an exported IPA before uploading:
+
+```sh
+/usr/bin/python3 scripts/check-notification-metadata.py build/release/ios/export/Zwei.ipa
+```
+
+The same check accepts the `Info.plist` inside a freshly built `NotificationService.appex`.
