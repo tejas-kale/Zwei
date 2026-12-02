@@ -1,5 +1,7 @@
 # 0002: Apple-first private chatbot (v1)
 
+> **Superseded by [0003: Single-chat pivot](0003-single-chat-pivot.md)** on 2026-12-02.
+
 Status: decided, 2026-11-29, after a grilling session. Replaces the server design in 0001; 0001's privacy tiers, taint rule and audit log carry over.
 
 ## Why the change

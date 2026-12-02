@@ -1,5 +1,7 @@
 # 0001: One bot, a privacy gate, a model router and workflows it writes itself
 
+> **Superseded by [0003: Single-chat pivot](0003-single-chat-pivot.md)** on 2026-12-02.
+
 Status: superseded by 0002 on 2026-11-29 (server design parked; privacy tiers, taint rule and audit log carry over). Originally decided 2026-11-28. Builds on the handoff of the same date (Pi Durable on an always-on server, own app as the channel).
 
 ## What changes from the handoff
