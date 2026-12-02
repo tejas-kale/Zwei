@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE — throwaway. Answers "Prototype: the memory screen" (tejas-kale/Zwei#36):
+  how should viewing, editing and forgetting memory (Core and Topic notes, with links back to the
+  Source entries they cite) look on iPhone and Mac?
+  Three structurally different variants, switchable via ?variant=A|B|C and the floating bar (or ← →).
+  Each shows the Mac window and the iPhone side by side over the same in-memory Source and notes.
+  Nothing persists; reload resets.
+    A  Library        — notes list → note document → sources pane; memory is its own screen
+    B  Beside the Chat — memory anchored on Source: the Chat and memory side by side, each pointing at the other
+    C  Overview       — the derived views (Core, Recent, Timeline, Links) on one page, search-first Forget
+-->
+<html lang="en-GB">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PROTOTYPE · Zwei memory screen</title>
+<style>
+:root{
+  --page:#ecebe6; --bg:#faf9f5; --side:#f3f1ea; --surf:#fff; --soft:#f0ede4; --bd:#e6e2d8; --bd2:#d7d2c6;
+  --ink:#1e1d1a; --mut:#6e6a60; --acc:#d97757; --accs:rgba(217,119,87,.12); --hl:#fff3c4;
+  --red:#b91c1c; --reds:rgba(185,28,28,.08); --grn:#2e7d52;
+  --ui:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:14px/1.45 var(--ui);background:var(--page);color:var(--ink);padding:20px 20px 90px}
+h1{font-size:16px;font-weight:600}
+.lede{color:var(--mut);font-size:13px;max-width:1280px;margin:4px 0 8px}
+.ctl{font-size:12px;color:var(--mut);margin-bottom:14px;display:flex;gap:14px;align-items:center}
+.ctl button{text-decoration:underline}
+.stage{display:flex;gap:28px;align-items:flex-start;flex-wrap:wrap}
+.cap{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:0 0 6px 4px}
+button{font:inherit;cursor:pointer;border:none;background:none;color:inherit;text-align:inherit}
+input,textarea{font:inherit}
+.mac{width:900px;height:640px;background:var(--bg);border:1px solid var(--bd2);border-radius:12px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 18px 48px rgba(25,22,16,.12);position:relative}
+.tb{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--bd);background:var(--side)}
+.tl{display:flex;gap:7px}.tl i{width:12px;height:12px;border-radius:50%;background:#ff5f57}.tl i+i{background:#febc2e}.tl i+i+i{background:#28c840}
+.tbt{font-weight:600;font-size:13px}
+.phone{width:375px;height:760px;background:var(--bg);border:10px solid #111;border-radius:46px;overflow:hidden;display:flex;flex-direction:column;position:relative;box-shadow:0 18px 48px rgba(25,22,16,.18)}
+.sb{height:40px;flex:none;display:flex;justify-content:space-between;align-items:flex-end;padding:0 26px 4px;font-size:13px;font-weight:600}
+.ph{flex:none;display:flex;align-items:center;gap:8px;padding:6px 12px 8px;border-bottom:1px solid var(--bd)}
+.ph .t{font-weight:600;flex:1;text-align:center}
+.icon{min-width:30px;height:30px;border-radius:15px;display:grid;place-items:center;background:var(--soft);font-size:13px;padding:0 8px}
+.body{flex:1;display:flex;min-height:0}
+.scroll{flex:1;overflow-y:auto;padding:12px 16px}
+.col{display:flex;flex-direction:column;min-height:0}
+.mut{color:var(--mut)} .sm{font-size:12px} .xs{font-size:11px}
+.h4{font-size:11px;text-transform:uppercase;color:var(--mut);letter-spacing:.05em;margin:12px 0 6px;font-weight:600}
+.btn{padding:4px 10px;border-radius:8px;background:var(--soft);font-size:12px;white-space:nowrap}
+.btn.p{background:var(--acc);color:#fff}.btn.d{background:var(--red);color:#fff}.btn.dl{color:var(--red)}
+.status{font-size:11px;color:var(--mut);padding:8px 12px;border-top:1px solid var(--bd);display:flex;gap:6px;align-items:center}
+.status .ok{width:7px;height:7px;border-radius:4px;background:var(--grn)}
+.status.fail{color:var(--red);background:var(--reds)}.status.fail .ok{background:var(--red)}
+.toast{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);background:#1e1d1a;color:#fff;font-size:12px;padding:6px 12px;border-radius:14px;z-index:20;white-space:nowrap}
+
+/* note lines */
+.nt{font-size:18px;font-weight:650;margin:2px 0}
+.nmeta{font-size:11px;color:var(--mut);margin-bottom:10px}
+.line{display:flex;gap:6px;padding:5px 8px;border-radius:7px;margin:1px -8px;align-items:flex-start;cursor:pointer}
+.line:hover{background:var(--soft)}
+.line.sel{background:var(--accs)}
+.line.hl{background:var(--hl)}
+.line .bul{color:var(--mut)}
+.line .tx{flex:1}
+.cite{font-size:10px;font-weight:600;color:var(--acc);vertical-align:super;margin-left:2px}
+.cite.me{color:var(--grn)}
+.la{display:none;gap:4px}.line:hover .la,.line.sel .la{display:flex}
+.nl{color:var(--acc);text-decoration:underline;cursor:pointer}
+.edit{display:flex;gap:6px;margin:3px 0}
+.edit textarea{flex:1;border:1px solid var(--acc);border-radius:7px;padding:5px 8px;font-size:13px;resize:vertical;min-height:52px}
+.meter{height:5px;background:var(--soft);border-radius:3px;overflow:hidden;margin:4px 0 2px}.meter i{display:block;height:100%;background:var(--acc)}
+
+/* source entries */
+.ent{border:1px solid var(--bd);border-radius:9px;background:var(--surf);padding:7px 10px;margin:6px 0;font-size:12.5px}
+.ent .eh{font-size:11px;color:var(--mut);display:flex;gap:6px;margin-bottom:2px}
+.ent .eh b{color:var(--ink);font-weight:600}
+.ent .ea{display:flex;gap:6px;margin-top:6px}
+.ent.red{border-style:dashed;color:var(--mut);text-align:center}
+.ent.hl{border-color:var(--acc);box-shadow:0 0 0 2px var(--accs)}
+
+/* lists */
+.ni{display:block;width:100%;padding:7px 10px;border-radius:8px;margin:1px 0}
+.ni:hover{background:var(--soft)}
+.ni.sel{background:var(--surf);box-shadow:0 0 0 1px var(--bd)}
+.ni small{display:block;color:var(--mut);font-size:11px}
+.search{width:100%;border:1px solid var(--bd2);border-radius:8px;padding:6px 10px;font-size:13px;background:var(--surf)}
+.row{display:flex;align-items:center;gap:8px}
+.chev{margin-left:auto;color:var(--mut)}
+
+/* chat (B) */
+.msg{max-width:82%;border-radius:14px;padding:7px 11px;font-size:13px;margin:4px 0;cursor:pointer;position:relative}
+.u{margin-left:auto;background:var(--accs);border-bottom-right-radius:4px}
+.r{background:var(--surf);border:1px solid var(--bd);border-bottom-left-radius:4px}
+.toolc{background:var(--surf);border:1px solid var(--bd);border-radius:10px;font-size:12px;cursor:pointer;margin:4px 0;max-width:82%}
+.toolc .ch{padding:4px 10px;background:var(--soft);font-weight:600;border-radius:10px 10px 0 0}
+.toolc .ci{padding:5px 10px}
+.msg.hl,.toolc.hl{box-shadow:0 0 0 2px var(--acc)}
+.msg.sel,.toolc.sel{box-shadow:0 0 0 2px var(--acc);background:var(--hl)}
+.mb{display:inline-block;font-size:10.5px;font-weight:600;color:var(--acc);background:var(--accs);border-radius:8px;padding:0 6px;margin:0 0 6px 4px;cursor:pointer}
+.mrow{display:flex;flex-direction:column}
+.mrow.ur{align-items:flex-end}
+.day{text-align:center;font-size:11px;color:var(--mut);margin:12px 0 4px;font-weight:600}
+.acc{border:1px solid var(--bd);border-radius:10px;background:var(--surf);margin:6px 0;overflow:hidden}
+.acc .ah{padding:7px 10px;display:flex;gap:8px;align-items:center;cursor:pointer;font-weight:600;font-size:13px}
+.acc .ab{padding:2px 10px 8px;font-size:13px}
+.acc.on{border-color:var(--acc)}
+
+/* C */
+.grid2{display:grid;grid-template-columns:1.2fr 1fr;gap:12px}
+.panel{background:var(--surf);border:1px solid var(--bd);border-radius:12px;padding:10px 12px;overflow:auto}
+.panel .pt{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);font-weight:700;margin-bottom:6px;display:flex;gap:6px}
+.tlr{display:grid;grid-template-columns:62px 1fr;gap:6px;font-size:12.5px;padding:3px 0;border-left:2px solid var(--bd);padding-left:8px;margin-left:4px}
+.tlr .d{color:var(--mut);font-size:11px}
+.lk{font-size:12.5px;padding:2px 0}
+.seg{display:flex;background:var(--soft);border-radius:9px;padding:2px;margin:8px 12px}
+.seg button{flex:1;text-align:center;font-size:12px;padding:5px 0;border-radius:7px}
+.seg button.on{background:var(--surf);box-shadow:0 1px 2px rgba(0,0,0,.1);font-weight:600}
+.res{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-top:1px solid var(--bd);font-size:12.5px}
+.res input{margin-top:3px}
+.drawer{position:absolute;top:44px;right:0;bottom:0;width:380px;background:var(--bg);border-left:1px solid var(--bd2);box-shadow:-10px 0 30px rgba(0,0,0,.08);z-index:6;display:flex;flex-direction:column}
+
+/* overlays */
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--surf);border-radius:18px 18px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.18);padding:12px 14px 18px;z-index:8;max-height:78%;overflow:auto}
+.grab{width:36px;height:5px;border-radius:3px;background:var(--bd2);margin:0 auto 8px}
+.modal{position:absolute;inset:0;background:rgba(30,29,26,.3);z-index:12;display:flex;justify-content:center;align-items:center}
+.modal .box{width:560px;max-width:94%;max-height:88%;overflow:auto;background:var(--surf);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.25);padding:14px 16px}
+.phone .modal{align-items:flex-end}.phone .modal .box{width:100%;max-width:100%;border-radius:18px 18px 0 0;max-height:85%}
+.fg h3{font-size:15px;margin-bottom:2px}
+.fg .grp{border:1px solid var(--bd);border-radius:9px;margin:6px 0;padding:6px 10px;font-size:12.5px}
+.fg .grp b{font-size:11px;color:var(--mut);display:block;margin-bottom:2px}
+.fg .gone{text-decoration:line-through;color:var(--red)}
+.fg .warn{background:var(--reds);color:var(--red);border-radius:8px;padding:6px 10px;font-size:12px;margin:8px 0}
+.fg .act{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
+
+/* switcher (prototype chrome) */
+.sw{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#111;color:#fff;border-radius:22px;padding:6px 8px;display:flex;align-items:center;gap:8px;box-shadow:0 8px 24px rgba(0,0,0,.35);z-index:100;font-size:13px}
+.sw button{color:#fff;width:30px;height:30px;border-radius:15px;background:#333;text-align:center}
+.sw span{min-width:220px;text-align:center}
+</style>
+</head>
+<body>
+<h1>PROTOTYPE · Zwei memory screen</h1>
+<p class="lede" id="lede"></p>
+<div class="ctl">Simulate: <button data-a="writer">Writer failing on/off</button><button data-a="reset">Reset data</button><span id="ctls"></span></div>
+<div class="stage" id="stage"></div>
+<div class="sw"><button id="prev">‹</button><span id="swl"></span><button id="next">›</button></div>
+
+<script>
+// ---------- in-memory Source and notes ----------
+function fresh(){
+ const S=[
+  {id:'s1',day:'2026-08-02',time:'09:14',kind:'user',text:'Please use British English and keep answers short.'},
+  {id:'s3',day:'2026-08-10',time:'20:31',kind:'user',text:'At work I build data platforms. Zwei is my side project.'},
+  {id:'s4',day:'2026-08-21',time:'17:05',kind:'user',text:'Handover of flat 3B done today. Hallway still needs paint.'},
+  {id:'s5',day:'2026-09-14',time:'19:02',kind:'tool',svc:'Gmail',title:'Re: Kaution Wohnung 3B',from:'Herr Vogel · 2 Sep',text:'Deposit of €2,400 comes back within six months of handover, minus repainting if the hallway isn’t done. Please send your new address.'},
+  {id:'s7',day:'2026-09-15',time:'08:40',kind:'user',text:'Sent Vogel my new address this morning.'},
+  {id:'s8',day:'2026-10-03',time:'21:40',kind:'user',text:'Draft a short bio for my Lisbon talk on 12 Feb.'},
+  {id:'s9',day:'2026-11-18',time:'12:10',kind:'tool',svc:'GitHub',title:'2 pull requests waiting on you',from:'Zwei #21 · dotfiles #8',text:'Zwei #21 “Sync Core over CloudKit”, review requested 2 days ago; dotfiles #8, 5 days.'},
+  {id:'s12',day:'2026-11-18',time:'08:00',kind:'post',wf:'Morning brief',text:'Quiet day: one meeting at 14:00 and nothing waiting in Gmail.'},
+  {id:'s13',day:'2026-11-25',time:'18:22',kind:'tool',svc:'Gmail',title:'Your physio appointments',from:'Praxis Mitte · 25 Nov',text:'Knee physio confirmed: Tuesdays 18:00 until 20 Jan.'},
+  {id:'s14',day:'2026-11-27',time:'21:03',kind:'user',text:'Climbing on Thursdays now, at the Kreuzberg hall.'},
+  {id:'s10',day:'2026-11-30',time:'10:12',kind:'user',text:'Let’s go with Gemini for everything; drop the privacy tiers.'},
+  {id:'s11',day:'2026-12-01',time:'22:47',kind:'user',text:'I want the memory screen settled before v2 ships.'},
+ ];
+ const N=[
+  {id:'core',title:'Core',core:true,updated:'1 Dec, 22:58',lines:[
+   {id:'c1',text:'Prefers British English and short, direct answers.',cites:['s1']},
+   {id:'c2',text:'Builds data platforms at work; builds Zwei on the side (see [[Zwei project]]).',cites:['s3']},
+   {id:'c3',text:'Moved out of flat 3B on 21 Aug 2026; waiting on the deposit (see [[Flat deposit]]).',cites:['s4','s5']},
+   {id:'c4',text:'Knee physio Tuesdays 18:00 until 20 Jan.',cites:['s13']},
+  ]},
+  {id:'flat',title:'Flat deposit',updated:'15 Sep, 09:02',lines:[
+   {id:'f1',text:'Handover of flat 3B was on 21 Aug 2026; the hallway still needed paint.',cites:['s4'],date:'21 Aug'},
+   {id:'f2',text:'Herr Vogel owes a €2,400 deposit, due back within six months of handover.',cites:['s5'],date:'21 Feb'},
+   {id:'f3',text:'Repainting the hallway will be deducted if not done.',cites:['s4','s5']},
+   {id:'f4',text:'New address sent to Vogel on 15 Sep.',cites:['s7'],date:'15 Sep'},
+  ]},
+  {id:'zwei',title:'Zwei project',updated:'1 Dec, 22:58',lines:[
+   {id:'z1',text:'PR Zwei #21 “Sync Core over CloudKit” was waiting on review (18 Nov).',cites:['s9'],date:'18 Nov'},
+   {id:'z2',text:'Chose Gemini for every Turn and dropped the privacy tiers (30 Nov).',cites:['s10'],date:'30 Nov'},
+   {id:'z3',text:'Wants the memory screen settled before v2 ships.',cites:['s11']},
+  ]},
+  {id:'talk',title:'Lisbon talk',updated:'3 Oct, 21:52',lines:[
+   {id:'t1',text:'Giving a talk in Lisbon on 12 Feb 2027; bio drafted 3 Oct.',cites:['s8'],date:'12 Feb'},
+  ]},
+  {id:'week',title:'Weekly routine',updated:'27 Nov, 21:10',lines:[
+   {id:'w1',text:'Knee physio, Tuesdays 18:00, until 20 Jan.',cites:['s13'],date:'20 Jan'},
+   {id:'w2',text:'Climbing on Thursdays at the Kreuzberg hall.',cites:['s14']},
+   {id:'w3',text:'Morning brief arrives weekdays at 08:00.',cites:['s12']},
+  ]},
+ ];
+ return {S,N};
+}
+let D=fresh();
+const st={variant:'A',writerFail:false,toast:null,plan:null,edit:null,
+  m:{note:'core',line:null,ent:null,q:'',drawer:null,sel:{}},
+  p:{view:'list',note:null,line:null,ent:null,sheet:null,tab:'Core',q:'',sel:{}}};
+
+// ---------- helpers ----------
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const E=id=>D.S.find(e=>e.id===id);
+const Nn=id=>D.N.find(n=>n.id===id);
+const fmtDay=d=>new Date(d+'T12:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'});
+function noteCites(n){const o=[];n.lines.forEach(l=>l.cites.forEach(c=>{if(!o.includes(c))o.push(c)}));return o;}
+function resting(ids){const o=[];D.N.forEach(n=>n.lines.forEach(l=>{if(l.cites.some(c=>ids.includes(c)))o.push({n,l})}));return o;}
+function backlinks(n){return D.N.filter(x=>x!==n&&x.lines.some(l=>l.text.includes('[['+n.title+']]')));}
+function lineHTML(n,l){const idx=noteCites(n);
+ const t=esc(l.text).replace(/\[\[(.+?)\]\]/g,(m,t)=>{const x=D.N.find(y=>y.title===t);return x?`<span class="nl" data-a="open" data-x="${x.id}">${t}</span>`:t;});
+ return t+l.cites.map(c=>`<span class="cite ${E(c).kind==='edit'?'me':''}">${E(c).kind==='edit'?'✎':idx.indexOf(c)+1}</span>`).join('');}
+function kindLabel(e){return e.kind==='user'?'You':e.kind==='reply'?'Zwei':e.kind==='tool'?e.svc:e.kind==='post'?'Post · '+e.wf:e.kind==='edit'?'Your edit':'—';}
+function entHTML(e,frame,opts={}){
+ if(e.kind==='redaction') return `<div class="ent red">Forgotten on ${e.text}</div>`;
+ return `<div class="ent ${opts.hl?'hl':''}"><div class="eh"><b>${esc(kindLabel(e))}</b><span>${fmtDay(e.day)} · ${e.time}</span>${opts.num?`<span style="margin-left:auto">${opts.num}</span>`:''}</div>
+ ${e.title?`<div style="font-weight:600">${esc(e.title)}</div>`:''}<div>${esc(e.text)}</div>
+ ${opts.actions===false?'':`<div class="ea"><button class="btn" data-a="toast" data-x="Jumps to this entry in the Chat">Show in Chat</button><button class="btn dl" data-a="fEnt" data-x="${e.id}" data-f="${frame}">Forget this ${e.kind==='tool'?'result':'message'}</button></div>`}</div>`;}
+function statusHTML(){return st.writerFail
+ ?`<div class="status fail"><span class="ok"></span>Memory last updated 1 Dec, 22:58 · failing: 429 quota exceeded (3 tries)</div>`
+ :`<div class="status"><span class="ok"></span>Memory updated today 09:41 · 2 new messages not yet read</div>`;}
+
+// ---------- Forget ----------
+function planFor(kind,x){let ids=[];
+ if(kind==='note') ids=noteCites(Nn(x)); else if(kind==='line'){const[n,l]=x.split('|');ids=[...Nn(n).lines.find(y=>y.id===l).cites];} else if(kind==='ent') ids=[x]; else ids=x;
+ ids=ids.filter(i=>E(i).kind!=='redaction');
+ return {kind,x,ids,lines:resting(ids)};}
+function forgetHTML(){const p=st.plan; if(!p) return '';
+ const origin=p.kind==='note'?`the note “${Nn(p.x).title}”`:p.kind==='line'?'this line':p.kind==='ent'?'this message':`${p.ids.length} selected item${p.ids.length>1?'s':''}`;
+ const byNote={};p.lines.forEach(({n,l})=>(byNote[n.title]=byNote[n.title]||[]).push(l));
+ const others=Object.keys(byNote).filter(t=>p.kind==='note'?t!==Nn(p.x).title:p.kind==='line'?t!==Nn(p.x.split('|')[0]).title:true);
+ return `<div class="modal"><div class="box fg"><h3>Forget ${origin}?</h3>
+ <div class="sm mut">Forget removes whole messages from Source and every line resting on them. This can’t be undone.</div>
+ <div class="h4">${p.ids.length} Source entr${p.ids.length>1?'ies':'y'} will be redacted</div>
+ ${p.ids.map(i=>{const e=E(i);return `<div class="grp"><b>${esc(kindLabel(e))} · ${fmtDay(e.day)} ${e.time}</b><span class="gone">${esc(e.title?e.title+' — ':'')}${esc(e.text)}</span></div>`}).join('')}
+ <div class="h4">${p.lines.length} line${p.lines.length!==1?'s':''} in ${Object.keys(byNote).length} note${Object.keys(byNote).length!==1?'s':''} will go</div>
+ ${Object.entries(byNote).map(([t,ls])=>`<div class="grp"><b>${esc(t)}</b>${ls.map(l=>`<div class="gone">• ${esc(l.text.replace(/\[\[|\]\]/g,''))}</div>`).join('')}</div>`).join('')}
+ ${others.length&&p.kind!=='sel'&&p.kind!=='ent'?`<div class="warn">Also removes lines from ${others.map(esc).join(', ')}, because they rest on the same messages.</div>`:''}
+ <div class="act"><button class="btn" data-a="fCancel">Cancel</button><button class="btn d" data-a="fGo">Forget</button></div></div></div>`;}
+function applyForget(){const p=st.plan;
+ p.ids.forEach(i=>{const e=E(i);Object.assign(e,{kind:'redaction',text:'2 Dec',title:null});});
+ D.N.forEach(n=>n.lines=n.lines.filter(l=>!l.cites.some(c=>p.ids.includes(c))));
+ D.N=D.N.filter(n=>n.core||n.lines.length);
+ st.toast=`Forgot ${p.ids.length} entr${p.ids.length>1?'ies':'y'} and ${p.lines.length} line${p.lines.length!==1?'s':''}`;
+ st.plan=null;
+ if(!Nn(st.m.note)) st.m.note='core'; st.m.line=null;st.m.ent=null;st.m.sel={};
+ if(st.p.note&&!Nn(st.p.note)){st.p.view='list';st.p.note=null;} st.p.sheet=null;st.p.line=null;st.p.ent=null;st.p.sel={};
+ if(st.m.drawer&&!Nn(st.m.drawer)) st.m.drawer=null;}
+
+// ---------- Edit ----------
+function editHTML(frame,n,l){return `<div class="edit"><textarea data-edit>${esc(l?l.text:'')}</textarea><div class="col" style="gap:4px"><button class="btn p" data-a="eSave">Save</button><button class="btn" data-a="eCancel">Cancel</button></div></div>
+ <div class="xs mut" style="margin:-2px 0 6px">Saved as your edit in Source; the Writer cites it and won’t undo it.</div>`;}
+function isEditing(frame,n,l){return st.edit&&st.edit.frame===frame&&st.edit.note===n.id&&st.edit.line===(l?l.id:null);}
+function saveEdit(text){const ed=st.edit;const n=Nn(ed.note);const id='s'+Date.now();
+ const old=ed.line?n.lines.find(l=>l.id===ed.line):null;
+ D.S.push({id,day:'2026-12-02',time:'10:05',kind:'edit',text:`Edited “${n.title}”: ${old?'“'+old.text.replace(/\[\[|\]\]/g,'')+'” → ':'added '}“${text}”`});
+ if(old){old.text=text;old.cites=[id];} else n.lines.push({id:'l'+Date.now(),text,cites:[id]});
+ n.updated='2 Dec, 10:05 (you)'; st.edit=null; st.toast='Saved · added to Source as your edit';}
+const lineActs=(frame,n,l)=>`<span class="la"><button class="btn" data-a="eStart" data-x="${n.id}|${l.id}" data-f="${frame}">Edit</button><button class="btn dl" data-a="fLine" data-x="${n.id}|${l.id}" data-f="${frame}">Forget</button></span>`;
+function coreMeter(){const c=Nn('core');const len=c.lines.reduce((a,l)=>a+l.text.length,0);return `<div class="meter"><i style="width:${Math.min(100,len/20)}%"></i></div><div class="xs mut">${len} of 2,000 characters</div>`;}
+
+// ---------- frames ----------
+const macFrame=(title,inner,extra='')=>`<div><div class="cap">Mac</div><div class="mac"><div class="tb"><div class="tl"><i></i><i></i><i></i></div><span class="tbt">${title}</span>${extra}</div>${inner}${st.plan&&st.plan.f==='m'?forgetHTML():''}${st.toast&&st.toastF!=='p'?`<div class="toast">${esc(st.toast)}</div>`:''}</div></div>`;
+const phoneFrame=(header,inner)=>`<div><div class="cap">iPhone</div><div class="phone"><div class="sb"><span>10:05</span><span>●●● ▮</span></div>${header}${inner}${st.plan&&st.plan.f==='p'?forgetHTML():''}${st.toast&&st.toastF==='p'?`<div class="toast">${esc(st.toast)}</div>`:''}</div></div>`;
+const phHead=(left,title,right='')=>`<div class="ph">${left||'<span style="width:30px"></span>'}<span class="t">${title}</span>${right||'<span style="width:30px"></span>'}</div>`;
+
+// ---------- note document (shared by A mac, A phone, C drawer) ----------
+function noteDoc(frame,n,ui){
+ const bl=backlinks(n);
+ return `<div class="nt">${esc(n.title)}${n.core?' <span class="xs mut" style="font-weight:400">always in context</span>':''}</div>
+ <div class="nmeta">Updated ${esc(n.updated)} · ${n.lines.length} lines · rests on ${noteCites(n).length} messages${bl.length?` · linked from ${bl.map(b=>`<span class="nl" data-a="open" data-x="${b.id}" data-f="${frame}">${esc(b.title)}</span>`).join(', ')}`:''}</div>
+ ${n.core?coreMeter()+'<div style="height:8px"></div>':''}
+ ${n.lines.map(l=>isEditing(frame,n,l)?editHTML(frame,n,l):`<div class="line ${ui.line===n.id+'|'+l.id?'sel':''}" data-a="selLine" data-x="${n.id}|${l.id}" data-f="${frame}"><span class="bul">•</span><span class="tx">${lineHTML(n,l)}</span>${frame==='p'?'':lineActs(frame,n,l)}</div>`).join('')}
+ ${isEditing(frame,n,null)?editHTML(frame,n,null):`<button class="btn" style="margin-top:8px" data-a="eAdd" data-x="${n.id}" data-f="${frame}">+ Add a line</button>`}
+ ${n.core?'':`<button class="btn dl" style="margin:8px 0 0 6px" data-a="fNote" data-x="${n.id}" data-f="${frame}">Forget this note…</button>`}`;}
+function sourcesFor(frame,n,ui){
+ const ids=ui.line?Nn(ui.line.split('|')[0])?.lines.find(l=>l.id===ui.line.split('|')[1])?.cites||[]:noteCites(n);
+ const idx=noteCites(n);
+ return `<div class="h4">${ui.line?'This line rests on':'Everything this note rests on'}</div>${ids.map(i=>entHTML(E(i),frame,{num:E(i).kind==='edit'?'✎':idx.indexOf(i)+1})).join('')}`;}
+
+// ================= Variant A: Library =================
+function noteList(frame,ui,q){const ns=D.N.filter(n=>!n.core&&(!q||(n.title+n.lines.map(l=>l.text).join(' ')).toLowerCase().includes(q.toLowerCase())));
+ return ns.map(n=>`<button class="ni ${ui.note===n.id&&frame==='m'?'sel':''}" data-a="open" data-x="${n.id}" data-f="${frame}"><div class="row"><span>${esc(n.title)}</span>${frame==='p'?'<span class="chev">›</span>':''}</div><small>${n.lines.length} lines · updated ${esc(n.updated)}</small></button>`).join('')||'<div class="sm mut" style="padding:8px">No notes match.</div>';}
+function macA(){const n=Nn(st.m.note);
+ return macFrame('Zwei — Memory',`<div class="body">
+ <div class="col" style="width:220px;background:var(--side);border-right:1px solid var(--bd)"><div style="padding:10px"><input class="search" placeholder="Search memory" data-q="m" value="${esc(st.m.q)}"></div>
+  <div style="flex:1;overflow:auto;padding:0 6px"><button class="ni ${st.m.note==='core'?'sel':''}" data-a="open" data-x="core" data-f="m"><b>Core</b><small>always in context · ${Nn('core').lines.length} lines</small></button>
+  <div class="h4" style="padding-left:10px">Topic notes · ${D.N.length-1}</div>${noteList('m',st.m,st.m.q)}</div>${statusHTML()}</div>
+ <div class="scroll" style="padding:16px 22px">${noteDoc('m',n,st.m)}</div>
+ <div class="col" style="width:270px;border-left:1px solid var(--bd);background:var(--side)"><div class="scroll" style="padding:4px 12px 12px">${sourcesFor('m',n,st.m)}</div></div>
+ </div>`,`<span class="mut sm" style="margin-left:auto">Chat · <b style="color:var(--ink)">Memory</b></span>`);}
+function phoneA(){const P=st.p;
+ if(P.view==='note'){const n=Nn(P.note);
+  let sheet='';if(P.line){const[ni,li]=P.line.split('|');const l=n.lines.find(x=>x.id===li);if(l){const idx=noteCites(n);
+   sheet=`<div class="sheet"><div class="grab"></div><div style="font-weight:600;margin-bottom:6px">${lineHTML(n,l)}</div><div class="row"><button class="btn" data-a="eStart" data-x="${P.line}" data-f="p">Edit</button><button class="btn dl" data-a="fLine" data-x="${P.line}" data-f="p">Forget line</button><button class="btn" style="margin-left:auto" data-a="pClose">Done</button></div><div class="h4">Rests on</div>${l.cites.map(i=>entHTML(E(i),'p',{num:idx.indexOf(i)+1})).join('')}</div>`;}}
+  return phoneFrame(phHead(`<button class="icon" data-a="pBack">‹ Memory</button>`,'',`<button class="icon" data-a="pSrc">Sources</button>`),
+   `<div class="scroll">${noteDoc('p',n,P)}${P.sheet==='src'?'':''}</div>${sheet}${P.sheet==='src'?`<div class="sheet"><div class="grab"></div><div class="row"><b>Sources</b><button class="btn" style="margin-left:auto" data-a="pClose">Done</button></div>${sourcesFor('p',n,{line:null})}</div>`:''}`);}
+ return phoneFrame(phHead(`<button class="icon">‹ Chat</button>`,'Memory'),`<div style="padding:8px 12px 0"><input class="search" placeholder="Search memory" data-q="p" value="${esc(P.q)}"></div>
+ <div class="scroll"><button class="ni" style="background:var(--surf);box-shadow:0 0 0 1px var(--bd)" data-a="open" data-x="core" data-f="p"><div class="row"><b>Core</b><span class="chev">›</span></div><small>${esc(Nn('core').lines[0]?.text||'')}</small></button>
+ <div class="h4">Topic notes</div>${noteList('p',P,P.q)}</div>${statusHTML()}`);}
+
+// ================= Variant B: Beside the Chat =================
+function chatStream(frame,ui,compact){let last='';
+ return D.S.map(e=>{let o='';if(e.day!==last){last=e.day;o+=`<div class="day">${fmtDay(e.day)}</div>`;}
+  const rs=resting([e.id]);const selE=ui.ent===e.id;
+  const hlE=ui.line&&(()=>{const[n,l]=ui.line.split('|');return Nn(n)?.lines.find(x=>x.id===l)?.cites.includes(e.id);})();
+  const badge=rs.length?`<span class="mb" data-a="selEnt" data-x="${e.id}" data-f="${frame}">🧠 ${rs.length} line${rs.length>1?'s':''}</span>`:'';
+  if(e.kind==='redaction') return o+`<div class="ent red">Forgotten on ${e.text}</div>`;
+  if(e.kind==='tool') return o+`<div class="mrow"><div class="toolc ${selE?'sel':hlE?'hl':''}" data-a="selEnt" data-x="${e.id}" data-f="${frame}"><div class="ch">${e.svc} · ${esc(e.title)}</div><div class="ci">${esc(e.text)}</div></div>${badge}</div>`;
+  if(e.kind==='edit') return o+`<div class="mrow"><div class="msg r ${selE?'sel':hlE?'hl':''}" style="border-style:dashed" data-a="selEnt" data-x="${e.id}" data-f="${frame}">✎ ${esc(e.text)}</div>${badge}</div>`;
+  const cls=e.kind==='user'?'u':'r';
+  return o+`<div class="mrow ${e.kind==='user'?'ur':''}"><div class="msg ${cls} ${selE?'sel':hlE?'hl':''}" data-a="selEnt" data-x="${e.id}" data-f="${frame}" ${e.kind==='post'?'style="border-left:3px solid var(--acc)"':''}>${e.kind==='post'?`<div class="xs" style="color:var(--acc);font-weight:600">${esc(e.wf)}</div>`:''}${esc(e.text)}</div>${badge}</div>`;}).join('');}
+function memPanel(frame,ui){const hlIds=ui.ent?[ui.ent]:[];
+ const open=ui.open||{};
+ return D.N.map(n=>{const hits=n.lines.filter(l=>l.cites.some(c=>hlIds.includes(c)));const on=open[n.id]||hits.length||n.core;
+  return `<div class="acc ${hits.length?'on':''}"><div class="ah" data-a="acc" data-x="${n.id}" data-f="${frame}">${esc(n.title)}<span class="xs mut" style="font-weight:400">${n.core?'always in context':n.lines.length+' lines'}</span><span class="chev">${on?'▾':'▸'}</span></div>
+  ${on?`<div class="ab">${n.lines.map(l=>isEditing(frame,n,l)?editHTML(frame,n,l):`<div class="line ${hits.includes(l)?'hl':''} ${ui.line===n.id+'|'+l.id?'sel':''}" data-a="selLine" data-x="${n.id}|${l.id}" data-f="${frame}"><span class="bul">•</span><span class="tx">${lineHTML(n,l)}</span>${lineActs(frame,n,l)}</div>`).join('')}
+  ${isEditing(frame,n,null)?editHTML(frame,n,null):`<button class="btn" style="margin-top:4px" data-a="eAdd" data-x="${n.id}" data-f="${frame}">+ line</button>`}${n.core?'':` <button class="btn dl" data-a="fNote" data-x="${n.id}" data-f="${frame}">Forget note…</button>`}</div>`:''}</div>`;}).join('');}
+function macB(){const M=st.m;let hint='Click a message to see what memory rests on it; click a line to light up its messages.';
+ if(M.ent){const rs=resting([M.ent]);hint=`${rs.length} line${rs.length!==1?'s':''} rest${rs.length===1?'s':''} on this ${E(M.ent).kind==='tool'?'result':'message'}. <button class="btn dl" data-a="fEnt" data-x="${M.ent}" data-f="m">Forget it…</button>`;}
+ return macFrame('Zwei',`<div class="body"><div class="scroll" style="border-right:1px solid var(--bd)">${chatStream('m',M)}</div>
+ <div class="col" style="width:380px;background:var(--side)"><div style="padding:10px 12px;border-bottom:1px solid var(--bd)"><div class="row"><b>Memory</b><input class="search" style="margin-left:auto;width:170px" placeholder="Search" data-q="m" value="${esc(M.q)}"></div><div class="xs mut" style="margin-top:6px">${hint}</div></div>
+ <div class="scroll" style="padding:8px 12px">${memPanel('m',M)}</div>${statusHTML()}</div></div>`,`<span class="mut sm" style="margin-left:auto">Memory panel ⌘⇧M</span>`);}
+function phoneB(){const P=st.p;let sheet='';
+ if(P.ent&&P.sheet==='ent'){const rs=resting([P.ent]);const e=E(P.ent);
+  sheet=`<div class="sheet"><div class="grab"></div><div class="row"><b>Zwei remembers from this</b><button class="btn" style="margin-left:auto" data-a="pClose">Done</button></div>${entHTML(e,'p',{actions:false})}
+  ${rs.length?rs.map(({n,l})=>`<div class="grp" style="border:1px solid var(--bd);border-radius:9px;padding:6px 10px;margin:6px 0;font-size:13px"><div class="xs mut">${esc(n.title)}</div>${lineHTML(n,l)}<div class="row" style="margin-top:4px"><button class="btn" data-a="eStart" data-x="${n.id}|${l.id}" data-f="p">Edit</button><button class="btn dl" data-a="fLine" data-x="${n.id}|${l.id}" data-f="p">Forget line</button></div>${isEditing('p',n,l)?editHTML('p',n,l):''}</div>`).join(''):'<div class="sm mut">Nothing in memory rests on this yet.</div>'}
+  <button class="btn dl" style="margin-top:6px" data-a="fEnt" data-x="${P.ent}" data-f="p">Forget this ${e.kind==='tool'?'result':'message'}…</button></div>`;}
+ if(P.sheet==='mem') sheet=`<div class="sheet" style="max-height:88%"><div class="grab"></div><div class="row"><b>Memory</b><button class="btn" style="margin-left:auto" data-a="pClose">Done</button></div>${memPanel('p',P)}${statusHTML()}</div>`;
+ return phoneFrame(phHead(`<span class="icon">🔍</span>`,'Zwei',`<button class="icon" data-a="pMem">🧠</button>`),`<div class="scroll">${chatStream('p',P)}</div>
+ <div style="flex:none;border-top:1px solid var(--bd);padding:8px 12px"><input class="search" placeholder="Message Zwei" disabled></div>${sheet}`);}
+
+// ================= Variant C: Overview =================
+function searchHits(q){if(!q) return [];q=q.toLowerCase();const o=[];
+ D.N.forEach(n=>n.lines.forEach(l=>{if(l.text.toLowerCase().includes(q))o.push({t:'line',k:n.id+'|'+l.id,n,l});}));
+ D.S.forEach(e=>{if(e.kind!=='redaction'&&((e.title||'')+e.text).toLowerCase().includes(q))o.push({t:'ent',k:e.id,e});});return o;}
+function hitsHTML(frame,ui){const h=searchHits(ui.q);if(!ui.q) return '';
+ const sel=ui.sel;const ids=[];h.forEach(x=>{if(sel[x.k]){if(x.t==='ent')ids.push(x.e.id);else x.l.cites.forEach(c=>ids.push(c));}});
+ return `<div class="panel" style="margin-bottom:12px"><div class="pt">${h.length} matches for “${esc(ui.q)}”<span style="margin-left:auto;text-transform:none;letter-spacing:0"><button class="btn dl" data-a="fSel" data-f="${frame}" ${ids.length?'':'disabled style="opacity:.4"'}>Forget selected…</button></span></div>
+ ${h.map(x=>`<label class="res"><input type="checkbox" data-sel="${x.k}" data-f="${frame}" ${sel[x.k]?'checked':''}><span style="flex:1">${x.t==='line'?`<span class="xs mut">${esc(x.n.title)}</span><br>${lineHTML(x.n,x.l)}`:`<span class="xs mut">${esc(kindLabel(x.e))} · ${fmtDay(x.e.day)}</span><br>${esc(x.e.title?x.e.title+' — ':'')}${esc(x.e.text)}`}</span></label>`).join('')||'<div class="sm mut">Nothing.</div>'}</div>`;}
+function timeline(){const o=[];D.N.forEach(n=>n.lines.forEach(l=>{if(l.date)o.push({n,l});}));
+ const ord=d=>{const[dd,mm]=d.split(' ');const m=['Aug','Sep','Oct','Nov','Dec','Jan','Feb'].indexOf(mm);return m*100+ +dd;};
+ return o.sort((a,b)=>ord(a.l.date)-ord(b.l.date)).map(({n,l})=>`<div class="tlr"><span class="d">${l.date}</span><span>${esc(l.text.replace(/\[\[|\]\]/g,''))} <span class="nl xs" data-a="drawer" data-x="${n.id}">${esc(n.title)}</span></span></div>`).join('');}
+function links(){return D.N.filter(n=>!n.core).map(n=>{const bl=backlinks(n);return `<div class="lk"><span class="nl" data-a="drawer" data-x="${n.id}">${esc(n.title)}</span> <span class="xs mut">← ${bl.map(b=>esc(b.title)).join(', ')||'no links'} · rests on ${noteCites(n).length} messages</span></div>`;}).join('');}
+function recent(){const ns=[...D.N].filter(n=>!n.core).sort((a,b)=>(b.updated>a.updated?1:-1));
+ return `<div class="xs mut" style="margin-bottom:4px">Changed most recently</div>${ns.slice(0,3).map(n=>`<div class="lk"><span class="nl" data-a="drawer" data-x="${n.id}">${esc(n.title)}</span> <span class="xs mut">${esc(n.updated)}</span></div>`).join('')}
+ <div class="xs mut" style="margin:8px 0 4px">Latest messages</div>${D.S.filter(e=>e.kind!=='redaction').slice(-3).reverse().map(e=>`<div class="lk xs">${esc(kindLabel(e))}: ${esc((e.title||e.text).slice(0,60))}</div>`).join('')}`;}
+function coreCard(frame){const c=Nn('core');return `<div class="pt">Core · always in context</div>${coreMeter()}<div style="height:6px"></div>${c.lines.map(l=>isEditing(frame,c,l)?editHTML(frame,c,l):`<div class="line" data-a="${frame==='p'?'pLine':'drawerLine'}" data-x="core|${l.id}" data-f="${frame}"><span class="bul">•</span><span class="tx">${lineHTML(c,l)}</span>${lineActs(frame,c,l)}</div>`).join('')}${isEditing(frame,c,null)?editHTML(frame,c,null):`<button class="btn" style="margin-top:6px" data-a="eAdd" data-x="core" data-f="${frame}">+ line</button>`}`;}
+function macC(){const M=st.m;const dn=M.drawer&&Nn(M.drawer);
+ return macFrame('Zwei — Memory',`<div class="col" style="flex:1;min-height:0">
+ <div style="padding:12px 16px 0"><input class="search" style="font-size:14px;padding:8px 12px" placeholder="Search memory, or find what to forget (try “physio”, “Vogel”)" data-q="m" value="${esc(M.q)}"></div>
+ <div class="scroll" style="padding:12px 16px">${hitsHTML('m',M)}
+ <div class="grid2"><div class="panel">${coreCard('m')}</div><div class="panel"><div class="pt">Recent</div>${recent()}</div>
+ <div class="panel"><div class="pt">Timeline</div>${timeline()}</div><div class="panel"><div class="pt">Notes and links</div>${links()}</div></div></div>${statusHTML()}</div>
+ ${dn?`<div class="drawer"><div class="row" style="padding:8px 12px;border-bottom:1px solid var(--bd)"><span class="xs mut">Note</span><button class="btn" style="margin-left:auto" data-a="drawerX">Close</button></div><div class="scroll">${noteDoc('m',dn,M)}${sourcesFor('m',dn,M)}</div></div>`:''}`);}
+function phoneC(){const P=st.p;const tabs=['Core','Recent','Timeline','Notes'];let inner='';
+ if(P.q) inner=hitsHTML('p',P);
+ else if(P.tab==='Core') inner=`<div class="panel">${coreCard('p')}</div>`;
+ else if(P.tab==='Recent') inner=`<div class="panel">${recent()}</div>`;
+ else if(P.tab==='Timeline') inner=`<div class="panel">${timeline()}</div>`;
+ else inner=`<div class="panel">${links()}</div>`;
+ let sheet='';if(P.note){const n=Nn(P.note);sheet=`<div class="sheet" style="max-height:90%"><div class="grab"></div><div class="row"><button class="btn" style="margin-left:auto" data-a="pClose">Done</button></div>${noteDoc('p',n,P)}${P.line?sourcesFor('p',n,P):''}${P.line?`<div class="row" style="margin-top:6px"><button class="btn" data-a="eStart" data-x="${P.line}" data-f="p">Edit line</button><button class="btn dl" data-a="fLine" data-x="${P.line}" data-f="p">Forget line</button></div>`:''}</div>`;}
+ return phoneFrame(phHead(`<button class="icon">‹ Chat</button>`,'Memory'),`<div style="padding:8px 12px 0"><input class="search" placeholder="Search, or find what to forget" data-q="p" value="${esc(P.q)}"></div>
+ ${P.q?'':`<div class="seg">${tabs.map(t=>`<button class="${P.tab===t?'on':''}" data-a="pTab" data-x="${t}">${t}</button>`).join('')}</div>`}<div class="scroll">${inner}</div>${statusHTML()}${sheet}`);}
+
+// ---------- render ----------
+const V={A:['Library',macA,phoneA,'Memory is its own screen: a list of Core and Topic notes, the note as a document with numbered citations, and the messages each line rests on beside it (Mac) or in a sheet (iPhone). Hover or tap a line to Edit or Forget it.'],
+ B:['Beside the Chat',macB,phoneB,'Memory is anchored on Source: the Chat and memory sit side by side on Mac. Each message carries a 🧠 badge with how many lines rest on it; selecting a message lights up those lines, selecting a line lights up its messages. On iPhone, tap a badge for “Zwei remembers from this”, or 🧠 for all notes.'],
+ C:['Overview',macC,phoneC,'One page of the derived views: Core (with its size meter), Recent, Timeline and Links. Search finds lines and messages; tick what to forget and preview it. Notes open in a drawer (Mac) or sheet (iPhone).']};
+function render(){const v=V[st.variant];
+ document.getElementById('lede').textContent=v[3]+' Forget always previews every message redacted and every line removed before you confirm.';
+ const sc={};document.querySelectorAll('.scroll').forEach((el,i)=>sc[i]=el.scrollTop);
+ document.getElementById('stage').innerHTML=v[1]()+v[2]();
+ document.querySelectorAll('.scroll').forEach((el,i)=>{if(sc[i])el.scrollTop=sc[i];});
+ document.getElementById('swl').textContent=`${st.variant} (${v[0]})`;
+ if(st.edit){const t=document.querySelector('[data-edit]');if(t&&document.activeElement!==t){t.focus();t.setSelectionRange(t.value.length,t.value.length);}}
+ if(st.toast){clearTimeout(window._tt);window._tt=setTimeout(()=>{st.toast=null;render();},2600);}}
+function ui(f){return f==='p'?st.p:st.m;}
+
+document.addEventListener('click',ev=>{const t=ev.target.closest('[data-a]');if(!t)return;const a=t.dataset.a,x=t.dataset.x,f=t.dataset.f||'m';ev.stopPropagation();
+ st.toastF=f;
+ switch(a){
+  case 'writer':st.writerFail=!st.writerFail;break;
+  case 'reset':D=fresh();st.plan=null;st.edit=null;Object.assign(st.m,{note:'core',line:null,ent:null,q:'',drawer:null,sel:{}});Object.assign(st.p,{view:'list',note:null,line:null,ent:null,sheet:null,q:'',sel:{}});break;
+  case 'toast':st.toast=x;break;
+  case 'open':if(st.variant==='C'){if(f==='p'){st.p.note=x;st.p.line=null;}else{st.m.drawer=x;st.m.line=null;}break;}
+   if(st.variant==='B'){ui(f).open=Object.assign(ui(f).open||{},{[x]:true});break;}
+   if(f==='p'){st.p.view='note';st.p.note=x;st.p.line=null;}else{st.m.note=x;st.m.line=null;}break;
+  case 'selLine':{const u=ui(f);u.line=u.line===x?null:x;u.ent=null;break;}
+  case 'selEnt':{const u=ui(f);u.ent=u.ent===x?null:x;u.line=null;if(f==='p')u.sheet=u.ent?'ent':null;break;}
+  case 'acc':{const u=ui(f);u.open=u.open||{};u.open[x]=!u.open[x];break;}
+  case 'drawer':if(f==='p'||t.closest('.phone')){st.p.note=x;st.p.line=null;}else{st.m.drawer=x;st.m.line=null;}break;
+  case 'drawerLine':st.m.drawer='core';st.m.line=x;break;
+  case 'pLine':st.p.note='core';st.p.line=x;break;
+  case 'drawerX':st.m.drawer=null;st.m.line=null;break;
+  case 'pBack':st.p.view='list';st.p.line=null;st.p.sheet=null;break;
+  case 'pClose':st.p.sheet=null;st.p.line=null;st.p.ent=null;if(st.variant==='C')st.p.note=null;break;
+  case 'pSrc':st.p.sheet='src';st.p.line=null;break;
+  case 'pMem':st.p.sheet='mem';st.p.ent=null;break;
+  case 'pTab':st.p.tab=x;break;
+  case 'eStart':{const[n,l]=x.split('|');st.edit={frame:f,note:n,line:l};if(f==='p'&&st.variant==='A'){st.p.line=null;}break;}
+  case 'eAdd':st.edit={frame:f,note:x,line:null};break;
+  case 'eCancel':st.edit=null;break;
+  case 'eSave':{const v=document.querySelector('[data-edit]').value.trim();if(v)saveEdit(v);else st.edit=null;break;}
+  case 'fNote':st.plan=Object.assign(planFor('note',x),{f});break;
+  case 'fLine':st.plan=Object.assign(planFor('line',x),{f});break;
+  case 'fEnt':st.plan=Object.assign(planFor('ent',x),{f});break;
+  case 'fSel':{const u=ui(f);const ids=[];searchHits(u.q).forEach(h=>{if(u.sel[h.k]){if(h.t==='ent')ids.push(h.e.id);else h.l.cites.forEach(c=>{if(!ids.includes(c))ids.push(c);});}});if(!ids.length)return;st.plan=Object.assign(planFor('sel',[...new Set(ids)]),{f});break;}
+  case 'fCancel':st.plan=null;break;
+  case 'fGo':applyForget();break;
+ }
+ render();});
+document.addEventListener('change',ev=>{const d=ev.target.dataset;if(d.sel){ui(d.f).sel[d.sel]=ev.target.checked;render();}});
+document.addEventListener('input',ev=>{const d=ev.target.dataset;if(d.q){ui(d.q).q=ev.target.value;ui(d.q).sel={};render();const el=document.querySelector(`[data-q="${d.q}"]`);el.focus();el.setSelectionRange(el.value.length,el.value.length);}});
+document.addEventListener('keydown',ev=>{
+ if(ev.key==='Escape'){st.plan=null;st.edit=null;return render();}
+ const tag=(document.activeElement||{}).tagName;if(tag==='INPUT'||tag==='TEXTAREA')return;
+ if(ev.key==='ArrowRight'||ev.key==='ArrowLeft'){const ks=Object.keys(V);setVariant(ks[(ks.indexOf(st.variant)+(ev.key==='ArrowRight'?1:-1)+ks.length)%ks.length]);}});
+function setVariant(v){st.variant=v;st.plan=null;st.edit=null;Object.assign(st.m,{line:null,ent:null,q:'',drawer:null,sel:{}});Object.assign(st.p,{view:'list',note:null,line:null,ent:null,sheet:null,q:'',sel:{}});const u=new URL(location);u.searchParams.set('variant',v);history.replaceState(null,'',u);render();}
+document.getElementById('prev').onclick=()=>{const ks=Object.keys(V);setVariant(ks[(ks.indexOf(st.variant)+ks.length-1)%ks.length]);};
+document.getElementById('next').onclick=()=>{const ks=Object.keys(V);setVariant(ks[(ks.indexOf(st.variant)+1)%ks.length]);};
+st.variant=new URLSearchParams(location.search).get('variant')||'A';if(!V[st.variant])st.variant='A';
+render();
+</script>
+</body>
+</html>
