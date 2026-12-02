@@ -13,6 +13,26 @@ public struct WatchPoller: Sendable {
         self.github = github
     }
 
+    /// Reads changes without mutating the caller's stored progress.
+    public func poll(_ watch: WatchSpec, cursor: String?) async throws -> WatchPollBatch {
+        switch watch.service {
+        case "github":
+            guard let github else { throw GitHubClientError.notConnected }
+            let raw = watch.filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard raw.isEmpty || raw == "all:true" || raw == "all:false" else {
+                throw WatchPollError.invalidFilter("GitHub supports all:true or all:false")
+            }
+            let page = try await github.pollNotifications(lastModified: cursor, includeRead: raw == "all:true")
+            let items = page.notifications.map {
+                ItemDraft(service: .github, kind: .notification, serviceID: $0.id, title: $0.subjectTitle,
+                    subtitle: $0.repository, fullText: "\($0.subjectTitle)\n\($0.repository)\n\($0.reason)\n\($0.subjectType)\n\($0.updatedAt ?? "")", url: $0.htmlURL)
+            }
+            return WatchPollBatch(items: items, cursor: page.lastModified)
+        default:
+            throw WatchPollError.unsupportedService(watch.service)
+        }
+    }
+
     /// Returns recent matching Items without changing any cursor or handled versions.
     public func preview(_ watch: WatchSpec, limit: Int = 5) async throws -> [ItemDraft] {
         switch watch.service {
@@ -53,4 +73,11 @@ public enum WatchPollError: Error, LocalizedError, Sendable {
         case .invalidFilter(let detail): detail
         }
     }
+}
+
+/// A completed service poll; progress is committed only by the caller after processing its Items.
+public struct WatchPollBatch: Sendable {
+    public let items: [ItemDraft]
+    public let cursor: String
+    public init(items: [ItemDraft], cursor: String) { self.items = items; self.cursor = cursor }
 }

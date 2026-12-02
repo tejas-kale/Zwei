@@ -269,6 +269,13 @@ public protocol GitHubClient: Sendable {
     func searchIssues(query: String, limit: Int) async throws -> [GitHubIssue]
     func getIssue(owner: String, repo: String, number: Int) async throws -> GitHubIssue
     func listNotifications(includeRead: Bool, limit: Int) async throws -> [GitHubNotification]
+    func pollNotifications(lastModified: String?, includeRead: Bool) async throws -> GitHubNotificationsPage
+}
+
+public extension GitHubClient {
+    func pollNotifications(lastModified: String?, includeRead: Bool) async throws -> GitHubNotificationsPage {
+        throw GitHubClientError.invalidResponse
+    }
 }
 
 /// Live read-only GitHub REST API v3 client backed by `GitHubTokenStore` and `GitHubHTTPTransport`.
