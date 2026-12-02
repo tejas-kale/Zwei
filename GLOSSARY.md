@@ -68,6 +68,28 @@ A Post whose content a later Post of the same Workflow has folded in. Acknowledg
 An emoji you attach to a message in the Chat.
 _Avoid_: Like, tapback
 
+## Turns and brains
+
+**Turn**:
+Everything from one message of yours to Zwei's final reply to it, including every tool call and the reasoning between them. One Brain runs the whole Turn.
+_Avoid_: Request, call, exchange
+
+**Brain**:
+One of the three models that can run a Turn: Lite for quick replies, Hydrogen for most, Neon for hard ones.
+_Avoid_: Model tier, engine
+
+**Routing**:
+Choosing the Brain for a Turn from your message and the last few Source entries. You can override it for one message with Force.
+_Avoid_: Model selection, dispatch
+
+**Force**:
+Your choice of a Brain for the next message only, overriding Routing. A forced Turn never falls back to another Brain.
+_Avoid_: Pin, lock, override
+
+**Step-up**:
+When the routed Brain fails before the Turn has produced output or called a tool, the Turn moves to the next Brain up and the reply says so.
+_Avoid_: Fallback, retry
+
 ## Derived views
 
 Views rebuilt from Topic notes and Source; neither the Writer nor you write them.
