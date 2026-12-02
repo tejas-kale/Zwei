@@ -3,6 +3,7 @@ import PiDurableKit
 import Synchronization
 import ZweiConnectors
 import ZweiDomain
+import ZweiMemory
 import ZweiSource
 
 /// Runs Turns: your message in, Zwei's reply out, both as Source entries. Views send it intents and fold its
@@ -32,6 +33,8 @@ public actor TurnRunner {
 
         /// Source on this device. The kit's working state goes in the same file, under ``SourceStore/kitTablePrefix``.
         public var source: SourceStore
+        /// Topic notes and Core for the Reader's starting context and recall tools. Empty until the Writer lands (#56).
+        public var notes: any NoteStore
         public var providers: Providers
         /// The Brain every Turn runs on until Routing lands (#51).
         public var brain: Brain
@@ -42,10 +45,12 @@ public actor TurnRunner {
         public var connections: ConnectionStatus
 
         public init(
-            source: SourceStore, providers: Providers, brain: Brain = .hydrogen, callTimeout: CallTimeout = .standard,
-            tools: [ChatTool] = [], connections: ConnectionStatus = ConnectionStatus()
+            source: SourceStore, notes: any NoteStore = EmptyNoteStore(), providers: Providers, brain: Brain = .hydrogen,
+            callTimeout: CallTimeout = .standard, tools: [ChatTool] = [],
+            connections: ConnectionStatus = ConnectionStatus()
         ) {
             self.source = source
+            self.notes = notes
             self.providers = providers
             self.brain = brain
             self.callTimeout = callTimeout
@@ -112,7 +117,24 @@ public actor TurnRunner {
                     .memory
                 }
             let toolCalls = ToolCalls()
-            var extensions: [Extension] = []
+            let memorySource = configuration.source
+            let memoryNotes = configuration.notes
+            let readerTools = ReaderTools.make(source: memorySource, notes: memoryNotes)
+                .map { $0.kitTool(calls: toolCalls) }
+            var extensions: [Extension] = [
+                Extension(
+                    "zwei-memory",
+                    tools: readerTools,
+                    sections: [
+                        PromptSection("reader-guidance", tag: false, text: ReaderTools.guidance),
+                        PromptSection("reader-memory", tag: true) { _ in
+                            guard let rendered = try? ReaderContext.build(from: memorySource, notes: memoryNotes).rendered(),
+                                !rendered.isEmpty
+                            else { return nil }
+                            return rendered
+                        },
+                    ])
+            ]
             if !configuration.tools.isEmpty {
                 let kitTools = configuration.tools.map { $0.kitTool(calls: toolCalls) }
                 var sections: [PromptSection] = []

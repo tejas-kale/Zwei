@@ -33,10 +33,12 @@ let package = Package(
         ),
         .testTarget(name: "ZweiDomainTests", dependencies: ["ZweiDomain"]),
         .testTarget(name: "ZweiSourceTests", dependencies: ["ZweiSource", "ZweiDomain"]),
+        .testTarget(name: "ZweiMemoryTests", dependencies: ["ZweiMemory", "ZweiSource", "ZweiDomain"]),
         .testTarget(name: "ZweiConnectorsTests", dependencies: ["ZweiConnectors", "ZweiDomain"]),
         // Engine tests drive TurnRunner's public API only. They do not import PiDurableKit: fakes come from
         // ZweiEngine's ScriptedProvider, which plugs into the kit's provider hook so the real agent loop runs.
         .testTarget(
-            name: "ZweiEngineTests", dependencies: ["ZweiEngine", "ZweiSource", "ZweiConnectors", "ZweiDomain"]),
+            name: "ZweiEngineTests",
+            dependencies: ["ZweiEngine", "ZweiMemory", "ZweiSource", "ZweiConnectors", "ZweiDomain"]),
     ]
 )
