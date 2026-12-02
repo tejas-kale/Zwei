@@ -51,4 +51,49 @@ import ZweiDomain
             kind: EntryKind(rawValue: "reaction"), writtenAt: at(7, 9), device: device, text: "👍")
         #expect(ChatTimeline([other], calendar: calendar).entries == [other])
     }
+
+    @Test func itemEntriesFoldOntoTheirToolCallAboveTheReply() {
+        let question = message("Check my mail", at(7, 9))
+        let call = SourceEntry(
+            kind: .toolCall,
+            writtenAt: at(7, 9).addingTimeInterval(1),
+            device: device,
+            target: question.id,
+            text: "gmail_search",
+            toolCall: ToolCallPayload(toolName: "gmail_search", arguments: ["query": "rent"])
+        )
+        let item1 = SourceEntry(
+            kind: .item,
+            writtenAt: at(7, 9).addingTimeInterval(2),
+            device: device,
+            target: call.id,
+            text: "Rent notice"
+        )
+        let item2 = SourceEntry(
+            kind: .item,
+            writtenAt: at(7, 9).addingTimeInterval(3),
+            device: device,
+            target: call.id,
+            text: "Lease renewal"
+        )
+        let answer = reply(to: question, "Two emails found.", at(7, 9).addingTimeInterval(4))
+
+        let timeline = ChatTimeline([question, call, item1, item2, answer], calendar: calendar)
+
+        #expect(timeline.entries.map(\.id) == [question.id, call.id, answer.id])
+        #expect(timeline.items(for: call.id).map(\.id) == [item1.id, item2.id])
+    }
+
+    @Test func orphanItemEntriesWithoutVisibleToolCallStayVisible() {
+        let missingCallID = EntryID()
+        let orphan = SourceEntry(
+            kind: .item,
+            writtenAt: at(7, 9),
+            device: device,
+            target: missingCallID,
+            text: "Orphan item"
+        )
+        let timeline = ChatTimeline([orphan], calendar: calendar)
+        #expect(timeline.entries == [orphan])
+    }
 }

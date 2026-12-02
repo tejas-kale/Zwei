@@ -31,6 +31,8 @@ struct ChatView: View {
                             ForEach(day.entries) { entry in
                                 EntryRow(
                                     entry: entry,
+                                    items: timeline.items(for: entry.id),
+                                    loadItemContent: { model.itemContent(for: $0) },
                                     canRetry: entry.id == lastRetryableReply(in: timeline) && !model.isReplying,
                                     retry: { model.retry() }
                                 )
@@ -193,6 +195,8 @@ private struct DaySeparator: View {
 /// One Source entry in the Chat. Kinds the Chat does not render yet are left out.
 struct EntryRow: View {
     let entry: SourceEntry
+    let items: [SourceEntry]
+    let loadItemContent: (ItemVersionID) -> ItemContent?
     let canRetry: Bool
     let retry: () -> Void
 
@@ -200,6 +204,10 @@ struct EntryRow: View {
         switch entry.kind {
         case .message:
             UserBubble(text: entry.text)
+        case .toolCall:
+            ToolCardView(toolCall: entry, items: items, loadContent: loadItemContent)
+        case .item:
+            ToolCardView(toolCall: nil, items: [entry], loadContent: loadItemContent)
         case .reply:
             VStack(alignment: .leading, spacing: 8) {
                 if !entry.text.isEmpty {

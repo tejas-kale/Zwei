@@ -171,6 +171,61 @@ import ZweiDomain
         #expect(thread.messages.map(\.body) == ["Friday at 8?", "Sounds great!"])
         #expect(thread.messages.map(\.sender) == ["Alice <alice@example.com>", "Bob <bob@example.com>"])
     }
+
+    @Test func httpClientExtractsAttachmentMetadataWithoutFetchingBytes() async throws {
+        let server = MockGmailServer()
+        let encodedBody = Data("Please see attached.".utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        server.route("/gmail/v1/users/me/messages/msg-att") { _ in
+            (
+                200,
+                [
+                    "id": "msg-att",
+                    "threadId": "thr-att",
+                    "snippet": "Please see attached.",
+                    "payload": [
+                        "mimeType": "multipart/mixed",
+                        "headers": [
+                            ["name": "From", "value": "Accounts <accounts@example.com>"],
+                            ["name": "Subject", "value": "Invoice"],
+                            ["name": "Date", "value": "Thu, 15 May 2026 08:00:00 +0200"],
+                        ],
+                        "parts": [
+                            [
+                                "mimeType": "text/plain",
+                                "body": ["data": encodedBody],
+                            ],
+                            [
+                                "filename": "invoice-may.pdf",
+                                "mimeType": "application/pdf",
+                                "body": [
+                                    "attachmentId": "ANGjdJ8-att-123",
+                                    "size": 48_120,
+                                ],
+                            ],
+                        ],
+                    ],
+                ])
+        }
+
+        let oauth = try await Self.makeOAuthClient()
+        let client = HTTPGmailClient(oauth: oauth, session: server.session)
+        let message = try await client.readMessage(id: "msg-att")
+
+        #expect(message.body == "Please see attached.")
+        #expect(message.attachments == [
+            GmailAttachment(
+                name: "invoice-may.pdf",
+                mimeType: "application/pdf",
+                sizeBytes: 48_120,
+                attachmentID: "ANGjdJ8-att-123"
+            )
+        ])
+        // Only the message endpoint was hit; attachment bytes were never fetched.
+        #expect(server.requests.count == 1)
+    }
 }
 
 /// Minimal URLProtocol mock for Gmail REST API tests.

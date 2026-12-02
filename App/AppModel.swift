@@ -158,6 +158,11 @@ final class AppModel {
     /// The Chat as shown: the window folded and grouped by day.
     var timeline: ChatTimeline { ChatTimeline(window) }
 
+    /// Loads the stored full text for an Item version from Source (for expanding a tool card).
+    func itemContent(for versionID: ItemVersionID) -> ItemContent? {
+        try? source?.itemContent(for: versionID)
+    }
+
     /// Whether this device's Turn is running.
     var isReplying: Bool { inFlight != nil }
 

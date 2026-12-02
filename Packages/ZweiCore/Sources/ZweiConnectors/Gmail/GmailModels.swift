@@ -33,6 +33,21 @@ public struct GmailMessageSummary: Hashable, Codable, Sendable, Identifiable {
     }
 }
 
+/// Metadata for one attachment on a Gmail message. Attachment bytes are never downloaded or stored.
+public struct GmailAttachment: Hashable, Codable, Sendable {
+    public var name: String
+    public var mimeType: String
+    public var sizeBytes: Int?
+    public var attachmentID: String
+
+    public init(name: String, mimeType: String, sizeBytes: Int? = nil, attachmentID: String) {
+        self.name = name
+        self.mimeType = mimeType
+        self.sizeBytes = sizeBytes
+        self.attachmentID = attachmentID
+    }
+}
+
 /// One full Gmail message, decoded to plain text with its key headers.
 public struct GmailMessage: Hashable, Codable, Sendable, Identifiable {
     public let id: String
@@ -43,10 +58,11 @@ public struct GmailMessage: Hashable, Codable, Sendable, Identifiable {
     public var date: String
     public var snippet: String
     public var body: String
+    public var attachments: [GmailAttachment]
 
     public init(
         id: String, threadID: String, sender: String, recipients: [String] = [], subject: String, date: String,
-        snippet: String = "", body: String
+        snippet: String = "", body: String, attachments: [GmailAttachment] = []
     ) {
         self.id = id
         self.threadID = threadID
@@ -56,6 +72,7 @@ public struct GmailMessage: Hashable, Codable, Sendable, Identifiable {
         self.date = date
         self.snippet = snippet
         self.body = body
+        self.attachments = attachments
     }
 
     public var citation: EmailCitation {

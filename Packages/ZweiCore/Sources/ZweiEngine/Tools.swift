@@ -2,10 +2,13 @@ import Foundation
 import PiDurableKit
 import Synchronization
 import ZweiDomain
+import ZweiSource
 
 extension ChatTool {
-    /// The kit tool: it runs ``execute`` and records the result (and its citations) against the Turn in progress.
-    func kitTool(calls: ToolCalls) -> Tool {
+    /// The kit tool: runs ``execute``, persists any returned ``ItemDraft``s into Source (one ``EntryKind/toolCall``
+    /// entry pointing at the Turn plus one ``EntryKind/item`` entry per Item pointing at the tool call, with shared
+    /// full text stored once per version), and returns details, preview and Item IDs to the Brain.
+    func kitTool(calls: ToolCalls, source: SourceStore) -> Tool {
         let properties = JSONObject(
             uniqueKeysWithValues: parameters.map { ($0.key, JSONValue.object(JSONSchema.string($0.value).json)) })
         var schema: JSONObject = ["type": "object", "properties": .object(properties)]
@@ -17,12 +20,79 @@ extension ChatTool {
             let toolContext = calls.context(for: context.conversationId) ?? ToolContext(turn: SourceEntryID())
             await calls.notifyToolCalled(in: context.conversationId, name: toolName)
             let output = try await execute(arguments, toolContext)
+
+            let modelText: String
+            if !output.items.isEmpty {
+                let callSummary = Self.toolCallText(toolName: toolName, arguments: arguments)
+                let toolCallEntry = try source.append(
+                    NewEntry(
+                        kind: .toolCall,
+                        target: toolContext.turn,
+                        text: callSummary,
+                        toolCall: ToolCallPayload(toolName: toolName, arguments: arguments)
+                    ))
+                var stored: [ItemSummaryFormatter.StoredItem] = []
+                stored.reserveCapacity(output.items.count)
+                for draft in output.items {
+                    let content = ItemContent.make(
+                        service: draft.service,
+                        serviceID: draft.serviceID,
+                        fullText: draft.fullText,
+                        url: draft.url
+                    )
+                    try source.saveItemContent(content)
+                    let payload = ItemPayload(
+                        service: draft.service,
+                        kind: draft.kind,
+                        serviceID: draft.serviceID,
+                        versionID: content.versionID,
+                        title: draft.title,
+                        subtitle: draft.subtitle,
+                        details: draft.details,
+                        preview: draft.preview,
+                        url: draft.url,
+                        attachments: draft.attachments,
+                        isTruncated: content.isTruncated,
+                        fullTextBytes: content.byteCount
+                    )
+                    let searchableText = [draft.title, draft.subtitle, draft.preview]
+                        .compactMap { $0 }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: "\n")
+                    let itemEntry = try source.append(
+                        NewEntry(
+                            kind: .item,
+                            target: toolCallEntry.id,
+                            text: searchableText,
+                            item: payload
+                        ))
+                    stored.append(
+                        ItemSummaryFormatter.StoredItem(
+                            entry: itemEntry,
+                            payload: payload,
+                            pageCount: ItemPaging.pageCount(of: content.text)
+                        ))
+                }
+                modelText = ItemSummaryFormatter.format(items: stored, footer: output.footer)
+            } else {
+                modelText = output.text
+            }
+
             calls.recordResult(
-                ToolResultRecord(toolName: toolName, text: output.text),
+                ToolResultRecord(toolName: toolName, text: modelText),
                 citations: output.citations,
                 in: context.conversationId)
-            return ToolResult.text(output.text)
+            return ToolResult.text(modelText)
         }
+    }
+
+    private static func toolCallText(toolName: String, arguments: [String: String]) -> String {
+        let nonEmpty = arguments
+            .filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key): \($0.value)" }
+        if nonEmpty.isEmpty { return toolName }
+        return "\(toolName) (\(nonEmpty.joined(separator: ", ")))"
     }
 }
 
