@@ -10,15 +10,6 @@ options:
 packages:
   ZweiCore:
     path: Packages/ZweiCore
-  mlx-swift-lm:
-    url: https://github.com/ml-explore/mlx-swift-lm
-    from: "3.32.3"
-  swift-huggingface:
-    url: https://github.com/huggingface/swift-huggingface
-    from: "0.5.0"
-  swift-transformers:
-    url: https://github.com/huggingface/swift-transformers
-    from: "1.0.0"
 settings:
   base:
     CURRENT_PROJECT_VERSION: "13"
@@ -34,26 +25,16 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        NSLocalNetworkUsageDescription: Zwei connects to LM Studio on your Mac over your local network or Tailscale to run private models.
-        NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
-          NSExceptionDomains:
-            ts.net:
-              NSIncludesSubdomains: true
-              NSExceptionAllowsInsecureHTTPLoads: true
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.tejaskale.zwei.memory-writer
+          - com.tejaskale.zwei.workflows
+        UIBackgroundModes:
+          - processing
     dependencies:
       - package: ZweiCore
         product: ZweiCore
-      - package: mlx-swift-lm
-        product: MLXLMCommon
-      - package: mlx-swift-lm
-        product: MLXVLM
-      - package: mlx-swift-lm
-        product: MLXHuggingFace
-      - package: swift-huggingface
-        product: HuggingFace
-      - package: swift-transformers
-        product: Tokenizers
+      - target: NotificationService
+        platformFilter: iOS
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.tejaskale.zwei
@@ -74,3 +55,50 @@ targets:
         ZWEI_CLOUDKIT_CONDITION_YES: ZWEI_CLOUDKIT
         ZWEI_CLOUDKIT_CONDITION_NO: ""
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(ZWEI_CLOUDKIT_CONDITION_$(CODE_SIGNING_ALLOWED))"
+
+  # Runs the app's presentation model without launching a live account or creating an application window.
+  ZweiAppTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - AppTests
+      - App/AppModel.swift
+      - App/BackgroundProcessingTask.swift
+      - App/MainAppLoginItem.swift
+      - App/PostAlerts.swift
+      - App/WebAuthSession.swift
+    dependencies:
+      - package: ZweiCore
+        product: ZweiCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tejaskale.zwei.tests
+        GENERATE_INFOPLIST_FILE: YES
+  NotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NotificationService
+        excludes: ["*.entitlements"]
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tejaskale.zwei.NotificationService
+        CODE_SIGN_ENTITLEMENTS: NotificationService/NotificationService.entitlements
+        ZWEI_CLOUDKIT_CONDITION_YES: ZWEI_CLOUDKIT
+        ZWEI_CLOUDKIT_CONDITION_NO: ""
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(ZWEI_CLOUDKIT_CONDITION_$(CODE_SIGNING_ALLOWED))"
+schemes:
+  ZweiAppTests:
+    build:
+      targets:
+        ZweiAppTests: all
+    test:
+      targets: [ZweiAppTests]

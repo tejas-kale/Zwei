@@ -3,20 +3,22 @@ import Synchronization
 import Testing
 import ZweiDomain
 import ZweiEngine
+import ZweiSource
 
 struct TestTimeout: Error {}
 
-/// Opens a ChatEngine on scripted providers and records every event it emits, as a view would see them.
+/// Opens a TurnRunner on scripted providers and records every event it emits, as a view would see them.
 final class EngineHarness: Sendable {
-    let engine: ChatEngine
+    let engine: TurnRunner
+    var source: SourceStore { engine.source }
     private let recorder = Recorder()
     private let collector: Task<Void, Never>
 
     private final class Recorder: Sendable {
-        let events = Mutex<[ChatEvent]>([])
+        let events = Mutex<[TurnEvent]>([])
     }
 
-    private init(engine: ChatEngine, stream: AsyncStream<ChatEvent>) {
+    private init(engine: TurnRunner, stream: AsyncStream<TurnEvent>) {
         self.engine = engine
         let recorder = recorder
         collector = Task {
@@ -26,50 +28,55 @@ final class EngineHarness: Sendable {
 
     deinit { collector.cancel() }
 
+    static let device = DeviceID("test-iphone")
+
     static func make(
         providers: [ScriptedProvider],
-        routing: ChatEngine.Configuration.Routing = .byTier(privateCloudCompute: .entitled),
-        store: (any ChatStore)? = nil,
-        workingState: ChatEngine.Configuration.WorkingState = .inMemory,
+        source: SourceStore? = nil,
+        router: (any BrainRouter)? = nil,
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
-        labelling: Labelling = .none,
-        openRouter: OpenRouter? = nil,
-        openRouterKey: String? = "sk-or-test-key",
-        lmStudio: LMStudio? = nil,
-        auditLog: any AuditLog = InMemoryAuditLog(),
+        retryDelay: Duration = .zero,
         tools: [ChatTool] = [],
-        connections: ChatEngine.ConnectionStatus = ChatEngine.ConnectionStatus()
+        connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus()
     ) async throws -> EngineHarness {
-        let engine = try await ChatEngine.open(
-            ChatEngine.Configuration(
-                store: store ?? InMemoryChatStore(),
-                workingState: workingState,
-                providers: .scripted(providers),
-                routing: routing,
+        try await make(
+            providers: .scripted(providers), source: source, router: router, callTimeout: callTimeout,
+            retryDelay: retryDelay, tools: tools, connections: connections)
+    }
+
+    static func make(
+        providers: TurnRunner.Configuration.Providers,
+        source: SourceStore? = nil,
+        router: (any BrainRouter)? = nil,
+        callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
+        retryDelay: Duration = .zero,
+        tools: [ChatTool] = [],
+        connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus()
+    ) async throws -> EngineHarness {
+        let engine = try await TurnRunner.open(
+            TurnRunner.Configuration(
+                source: try source ?? SourceStore.open(at: nil, device: device),
+                providers: providers,
+                router: router,
                 callTimeout: callTimeout,
-                labelling: labelling,
-                openRouter: openRouter,
-                lmStudio: lmStudio,
-                auditLog: auditLog,
+                retryDelay: retryDelay,
                 tools: tools,
                 connections: connections))
-        if openRouter != nil, let openRouterKey {
-            try await engine.setOpenRouterKey(openRouterKey)
-        }
         return EngineHarness(engine: engine, stream: await engine.events())
     }
 
-    var events: [ChatEvent] { recorder.events.withLock { $0 } }
+    var events: [TurnEvent] { recorder.events.withLock { $0 } }
 
-    /// The message's text after each event that touched it, as a view folding the events would show it.
-    func textAsShown(of message: MessageID) -> [String] {
+    /// The reply's text after each event that touched it, as a view folding the events would show it.
+    func textAsShown(of message: EntryID) -> [String] {
         var text = ""
         var shown: [String] = []
         for event in events {
             switch event {
-            case .messageAdded(let added) where added.id == message: text = added.text
-            case .messageUpdated(let updated) where updated.id == message: text = updated.text
-            case .replyDelta(_, message, let delta): text += delta
+            case .replyStarted(let reply) where reply.message == message: text = reply.text
+            case .replyDelta(message, let delta): text += delta
+            case .replyRewritten(message, let whole): text = whole
+            case .entryAdded(let entry) where entry.kind == .reply && entry.target == message: text = entry.text
             default: continue
             }
             shown.append(text)
@@ -77,66 +84,33 @@ final class EngineHarness: Sendable {
         return shown
     }
 
-    /// Waits for the latest assistant message in `chat` to leave `.streaming`, as announced by the event stream.
-    func settledReply(in chat: ChatID, timeout: Duration = .seconds(15)) async throws -> ChatMessage {
+    /// Waits for the n-th (1-based) reply this device added to Source.
+    func settledReply(number n: Int = 1, timeout: Duration = .seconds(15)) async throws -> SourceEntry {
         try await eventually(timeout) {
-            self.events.reversed().lazy.compactMap { event -> ChatMessage? in
-                if case .messageUpdated(let message) = event, message.chatID == chat, message.role == .assistant,
-                    message.status != .streaming
-                {
-                    return message
-                }
-                return nil
-            }.first
-        }
-    }
-
-    /// Waits for the n-th (1-based) settled assistant message in `chat`.
-    func settledReply(number n: Int, in chat: ChatID, timeout: Duration = .seconds(15)) async throws -> ChatMessage {
-        try await eventually(timeout) {
-            let settled = self.events.compactMap { event -> ChatMessage? in
-                if case .messageUpdated(let message) = event, message.chatID == chat, message.role == .assistant,
-                    message.status != .streaming
-                {
-                    return message
-                }
+            let replies = self.events.compactMap { event -> SourceEntry? in
+                if case .entryAdded(let entry) = event, entry.kind == .reply, entry.device == Self.device { return entry }
                 return nil
             }
-            return settled.count >= n ? settled[n - 1] : nil
+            return replies.count >= n ? replies[n - 1] : nil
         }
     }
 
-    /// Waits until a reply in `chat` has streamed some text.
-    func waitForStreaming(in chat: ChatID, timeout: Duration = .seconds(10)) async throws {
+    /// Waits until a reply has streamed some text.
+    func waitForStreaming(timeout: Duration = .seconds(10)) async throws {
         _ = try await eventually(timeout) {
-            self.events.contains { if case .replyDelta(chat, _, _) = $0 { true } else { false } } ? true : nil
+            self.events.contains { if case .replyDelta = $0 { true } else { false } } ? true : nil
         }
     }
 
-    /// Waits for the n-th (1-based) approval request in `chat`.
-    func approvalRequest(number n: Int = 1, in chat: ChatID, timeout: Duration = .seconds(10)) async throws
-        -> ApprovalRequest
-    {
-        try await eventually(timeout) {
-            let requests = self.events.compactMap { event -> ApprovalRequest? in
-                if case .approvalRequested(let request) = event, request.chatID == chat { return request }
-                return nil
-            }
-            return requests.count >= n ? requests[n - 1] : nil
-        }
-    }
-
-    /// Waits until the engine has emitted `event`.
-    func waitFor(_ event: ChatEvent, timeout: Duration = .seconds(5)) async throws {
-        _ = try await eventually(timeout) { self.events.contains(event) ? true : nil }
-    }
+    /// The Chat as views show it: the newest entries of Source, folded.
+    func chat() throws -> [SourceEntry] { ChatTimeline(try source.newest(100)).entries }
 }
 
 extension ScriptedProvider {
-    /// A fake of Apple's provider, answering for both its models (on-device and Private Cloud Compute) from one
-    /// script. Which model a call went to shows in the reply's author and the audit log.
-    static func apple(tokensPerSecond: Double? = 200) -> ScriptedProvider {
-        ScriptedProvider(id: "apple", models: ["on-device", "private-cloud-compute"], tokensPerSecond: tokensPerSecond)
+    /// A fake of Gemini, answering for every Brain from one script. Which Brain a call went to shows in the reply's
+    /// author.
+    static func gemini(tokensPerSecond: Double? = 200) -> ScriptedProvider {
+        ScriptedProvider(id: Brain.provider, models: Brain.allCases.map(\.modelID), tokensPerSecond: tokensPerSecond)
     }
 }
 

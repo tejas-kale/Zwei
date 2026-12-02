@@ -1,118 +1,290 @@
 import SwiftUI
 import ZweiDomain
+import ZweiEngine
 
-/// One chat: centred editorial conversation stream and a Claude-inspired floating composer with a model picker.
+/// The Chat: one stream of Source with day separators and a floating composer. It opens on the newest page of
+/// Source and loads older pages as you scroll to the top.
 struct ChatView: View {
     @Environment(AppModel.self) private var model
-    let chat: ChatID
-    var onSelectChat: (ChatID) -> Void = { _ in }
+    let openSettings: () -> Void
+    var openLibrary: (EntryID) -> Void = { _ in }
     @State private var draft = ""
+    @State private var forcedBrain: Brain?
+    @State private var inspectingTurnCalls: EntryID?
+    @State private var forgetting: ForgetRequest?
+    @State private var showingPalette = false
+    @State private var selectedEntryID: EntryID?
+    @State private var highlightedEntryID: EntryID?
+    #if os(iOS)
+        @State private var timeRevealOffset: CGFloat = 0
+    #endif
     @FocusState private var isComposerFocused: Bool
 
-    var body: some View {
-        let messages = model.messages(in: chat)
-        VStack(spacing: 0) {
-            if model.tier(of: chat) == .p2 {
-                P2HeaderStrip(macReachability: model.macReachability)
-            }
+    private var settingsButton: some View {
+        Button(action: openSettings) { Image(systemName: "gearshape") }
+            .accessibilityLabel("Settings")
+            .help("Settings")
+            .keyboardShortcut(",", modifiers: .command)
+    }
 
+    private static let bottom = "chat-bottom"
+    #if os(iOS)
+        private static let maxTimeReveal: CGFloat = 54
+    #endif
+
+    var body: some View {
+        let timeline = model.timeline
+        VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        if messages.isEmpty {
+                        if model.hasOlder {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .onAppear { model.loadOlder() }
+                        }
+                        if timeline.entries.isEmpty && model.inFlight == nil {
                             emptyState
-                        } else {
-                            let chatTier = model.tier(of: chat)
-                            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                                let isLast = index == messages.count - 1
-                                let pairedReply: ChatMessage? =
-                                    if message.role == .user, index + 1 < messages.count,
-                                        messages[index + 1].role == .assistant
-                                    {
-                                        messages[index + 1]
-                                    } else {
-                                        nil
-                                    }
-                                MessageRow(
-                                    message: message,
-                                    pairedReply: pairedReply,
-                                    chatTier: chatTier,
-                                    isLast: isLast,
-                                    canAskStronger: isLast && model.canAskStronger(in: chat),
-                                    canForkToMac: isLast && model.canForkToMac(in: chat),
-                                    retry: { model.retry(in: chat) },
-                                    askStronger: { model.askStronger(in: chat) },
-                                    forkToMac: {
-                                        Task {
-                                            if let forked = await model.forkToMac(in: chat) {
-                                                onSelectChat(forked)
-                                            }
+                        }
+                        ForEach(timeline.days) { day in
+                            DaySeparator(day: day.day)
+                            ForEach(day.entries) { entry in
+                                EntryRow(
+                                    entry: entry,
+                                    items: timeline.items(for: entry.id),
+                                    reactions: timeline.reactionEmojis(for: entry.id),
+                                    alwaysShowActions: entry.id == timeline.newestReplyID
+                                        || timeline.isUnacknowledgedPost(entry),
+                                    isSelected: selectedEntryID == entry.id,
+                                    isHighlighted: highlightedEntryID == entry.id,
+                                    timeRevealOffset: currentTimeRevealOffset,
+                                    loadItemContent: { model.itemContent(for: $0) },
+                                    canRetry: entry.id == lastRetryableReply(in: timeline) && !model.isReplying,
+                                    retry: { model.retry() },
+                                    showCalls: { inspectingTurnCalls = $0 },
+                                    onTapToggleActions: {
+                                        withAnimation(.easeInOut(duration: 0.15)) {
+                                            selectedEntryID = selectedEntryID == entry.id ? nil : entry.id
                                         }
-                                    }
+                                    },
+                                    onReact: { emoji in model.react(emoji, to: entry.id) },
+                                    onShowInLibrary: { openLibrary(entry.id) },
+                                    proposalState: model.proposalState(entry.id, in: timeline),
+                                    isUndone: { writeID in timeline.isUndone(writeID: writeID, in: entry.id) },
+                                    onConfirmProposal: { model.confirmProposal(entry.id) },
+                                    onCancelProposal: { model.cancelProposal(entry.id) },
+                                    onRetryProposal: { proposalID in model.retryProposal(proposalID) },
+                                    onReviseProposal: { isComposerFocused = true },
+                                    onUndoWrite: { writeID in model.undoWrite(writeID: writeID, in: entry.id) },
+                                    onForget: { forgetting = ForgetRequest(target: .entry(entry.id)) },
+                                    workflowDraftConfirmed: entry.kind == .workflowDraft
+                                        && model.isWorkflowDraftConfirmed(entry.id),
+                                    onConfirmWorkflow: { model.confirmWorkflowDraft(entry.id) }
                                 )
-                                .id(message.id)
-                            }
-                            if model.isPreparingReply(in: chat) {
-                                RespondingIndicator()
-                                    .id("preparing-reply")
+                                .id(entry.id)
                             }
                         }
+                        if model.hasNewer {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .onAppear { model.loadNewer() }
+                        }
+                        if let reply = model.inFlight, !model.hasNewer {
+                            InFlightRow(reply: reply)
+                        }
+                        Color.clear.frame(height: 1).id(Self.bottom)
                     }
                     .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 24)
                 }
+                .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
                 #if os(iOS)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 14)
+                            .onChanged { value in
+                                // Only reveal times on predominantly horizontal leftward drags.
+                                guard abs(value.translation.width) > abs(value.translation.height),
+                                    value.translation.width < 0
+                                else { return }
+                                timeRevealOffset = min(Self.maxTimeReveal, max(0, -value.translation.width))
+                            }
+                            .onEnded { _ in
+                                guard timeRevealOffset > 0 else { return }
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    timeRevealOffset = 0
+                                }
+                            }
+                    )
                     .onTapGesture { isComposerFocused = false }
                 #endif
-                .onChange(of: messages.count) {
-                    if model.isPreparingReply(in: chat) {
-                        proxy.scrollTo("preparing-reply", anchor: .bottom)
-                    } else if let last = messages.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
+                .onChange(of: timeline.entries.last?.id) {
+                    if !model.hasNewer {
+                        proxy.scrollTo(Self.bottom, anchor: .bottom)
                     }
                 }
-                .onChange(of: messages.last?.text) {
-                    if let last = messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                .onChange(of: model.inFlight?.text) {
+                    if !model.hasNewer {
+                        proxy.scrollTo(Self.bottom, anchor: .bottom)
+                    }
+                }
+                .onChange(of: model.jumpRequest) { _, request in
+                    guard let request else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(request.entryID, anchor: .center)
+                    }
+                    highlightedEntryID = request.entryID
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        if highlightedEntryID == request.entryID {
+                            withAnimation(.easeOut(duration: 0.3)) {
+                                highlightedEntryID = nil
+                            }
+                        }
+                    }
+                }
+
+                let openProposals = model.openProposals(in: timeline)
+                let attentionPosts = needsAttentionPosts(in: timeline)
+                if !openProposals.isEmpty || !attentionPosts.isEmpty {
+                    NeedsYouTray(proposals: openProposals, posts: attentionPosts) { targetID in
+                        withAnimation {
+                            proxy.scrollTo(targetID, anchor: .center)
+                        }
+                    }
                 }
             }
 
-            if let approval = model.approvals[chat] {
-                ApprovalCard(
-                    approval: approval, approve: { model.approve(approval) }, deny: { model.deny(approval) }
-                )
-                .frame(maxWidth: ZweiTheme.readingMaxWidth)
-                .padding(.bottom, 8)
+            if model.hasNewer {
+                Button {
+                    model.jumpToLatest()
+                } label: {
+                    Label("Jump to latest", systemImage: "arrow.down")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(ZweiTheme.surface, in: Capsule())
+                        .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 6)
             }
 
+            if !model.canSend && !model.hasGeminiKey {
+                missingKey
+            }
             composer
         }
         .background(ZweiTheme.canvas)
-        .navigationTitle(model.chats.first { $0.id == chat }?.title ?? "")
+        .navigationTitle("Zwei")
+        .toolbar {
+            #if os(macOS)
+            ToolbarItem(placement: .navigation) { settingsButton }
+            #else
+            ToolbarItem(placement: .topBarLeading) { settingsButton }
+            #endif
+            #if os(macOS)
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showingPalette = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.caption)
+                            Text("Search or go to date")
+                                .font(.callout)
+                            Text("⌘K")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(ZweiTheme.canvas, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .stroke(ZweiTheme.border, lineWidth: 1)
+                                )
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(ZweiTheme.border, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("k", modifiers: .command)
+                    .accessibilityLabel("Search or go to date")
+                }
+            #else
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingPalette = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel("Search or go to date")
+                }
+            #endif
+        }
+        .sheet(isPresented: $showingPalette) {
+            PaletteView()
+        }
+        .sheet(item: $inspectingTurnCalls) { turnID in
+            TurnCallsSheet(turnID: turnID)
+        }
+        .sheet(item: $forgetting) { request in
+            ForgetPreviewView(request: request)
+        }
+    }
+
+    private var currentTimeRevealOffset: CGFloat {
+        #if os(iOS)
+            return timeRevealOffset
+        #else
+            return 0
+        #endif
+    }
+
+    private func needsAttentionPosts(in timeline: ChatTimeline) -> [SourceEntry] {
+        timeline.needsYouPosts
+    }
+
+    /// Retry is offered only on the newest reply, when it was stopped or failed.
+    private func lastRetryableReply(in timeline: ChatTimeline) -> EntryID? {
+        guard let last = timeline.entries.last(where: { $0.kind == .reply }),
+            last.status?.isRetryable == true
+        else { return nil }
+        return last.id
     }
 
     private var emptyState: some View {
-        VStack(spacing: 8) {
-            Text("What’s on your mind?")
-                .font(.system(size: 26, weight: .medium, design: .serif))
-                .foregroundStyle(.primary)
-            Text("Messages stay private by tier — or pick a model below.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 80)
+        Text("What’s on your mind?")
+            .font(.system(size: 26, weight: .medium, design: .serif))
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 80)
     }
 
-    private var composerPlaceholder: String {
-        model.tier(of: chat) == .p2 ? "Reply privately…" : "Message Zwei…"
+    private var missingKey: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "key")
+            Text("Add your Gemini key in Settings to chat.")
+            Button("Open Settings", action: openSettings)
+                .buttonStyle(.borderless)
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .padding(.top, 8)
     }
 
     private var composer: some View {
-        VStack(spacing: 10) {
-            TextField(composerPlaceholder, text: $draft, axis: .vertical)
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Message Zwei…", text: $draft, axis: .vertical)
                 .focused($isComposerFocused)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
@@ -126,50 +298,35 @@ struct ChatView: View {
                     send()
                     return .handled
                 }
-                .task(id: trimmedDraft) {
-                    // Label the draft once typing pauses.
-                    let text = trimmedDraft
-                    guard !text.isEmpty else { return }
-                    try? await Task.sleep(for: .milliseconds(300))
-                    guard !Task.isCancelled else { return }
-                    await model.labelDraft(text, in: chat)
+
+            forceChip
+
+            if model.isReplying {
+                Button {
+                    model.stop()
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(ZweiTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-
-            HStack(spacing: 8) {
-                LabelChip(
-                    chat: chat, draft: model.draftLabel(for: trimmedDraft, in: chat), isEmpty: trimmedDraft.isEmpty)
-
-                Spacer()
-
-                ModelPickerMenu()
-
-                if model.isReplying(in: chat) {
-                    Button {
-                        model.stop(in: chat)
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(ZweiTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Stop")
-                } else {
-                    Button(action: send) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(
-                                trimmedDraft.isEmpty ? Color.secondary.opacity(0.35) : ZweiTheme.accent,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(trimmedDraft.isEmpty)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .accessibilityLabel("Send")
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop")
+            } else {
+                Button(action: send) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            canSend ? ZweiTheme.accent : Color.secondary.opacity(0.35),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .keyboardShortcut(.return, modifiers: .command)
+                .accessibilityLabel("Send")
             }
         }
         .padding(.horizontal, 14)
@@ -186,13 +343,64 @@ struct ChatView: View {
         .padding(.bottom, 16)
     }
 
+    private var forceChip: some View {
+        Menu {
+            Button {
+                forcedBrain = nil
+            } label: {
+                if forcedBrain == nil {
+                    Label("Auto", systemImage: "checkmark")
+                } else {
+                    Text("Auto")
+                }
+            }
+            Divider()
+            ForEach(Brain.allCases, id: \.self) { brain in
+                Button {
+                    forcedBrain = brain
+                } label: {
+                    if forcedBrain == brain {
+                        Label(brain.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(brain.displayName)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let forcedBrain {
+                    Circle()
+                        .fill(ZweiTheme.brainColor(forcedBrain))
+                        .frame(width: 7, height: 7)
+                }
+                Text("\(forcedBrain?.displayName ?? "Auto") ▾")
+                    .font(.caption.weight(.medium))
+            }
+            .foregroundStyle(forcedBrain == nil ? .secondary : .primary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(
+                ZweiTheme.canvas,
+                in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(ZweiTheme.borderStrong, lineWidth: 1))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(model.isReplying)
+        .accessibilityLabel(forcedBrain.map { "Force \($0.displayName)" } ?? "Brain routing: Auto")
+    }
+
     private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSend: Bool { !trimmedDraft.isEmpty && model.canSend }
 
     private func send() {
         let text = trimmedDraft
-        guard !text.isEmpty, !model.isReplying(in: chat) else { return }
-        // Not yet labelled: send as P2 (fail closed).
-        model.send(text, label: model.draftLabel(for: text, in: chat)?.label ?? .p2, in: chat)
+        guard canSend, !model.isReplying else { return }
+        let forced = forcedBrain
+        forcedBrain = nil
+        model.send(text, force: forced)
         draft = ""
         #if os(iOS)
             isComposerFocused = false
@@ -200,294 +408,236 @@ struct ChatView: View {
     }
 }
 
-/// Compact model picker menu in the composer bar: Auto (by privacy tier) or any configured model.
-struct ModelPickerMenu: View {
-    @Environment(AppModel.self) private var model
-
-    private var currentTitle: String {
-        guard let selected = model.preferredModel else { return "Auto" }
-        return shortName(for: selected)
-    }
+/// The separator above each day's entries.
+private struct DaySeparator: View {
+    let day: Date
 
     var body: some View {
-        Menu {
-            Button {
-                model.preferredModel = nil
-            } label: {
-                if model.preferredModel == nil {
-                    Label("Auto (by privacy tier)", systemImage: "checkmark")
-                } else {
-                    Text("Auto (by privacy tier)")
-                }
-            }
-
-            Divider()
-
-            ForEach(model.availablePickerModels, id: \.self) { candidate in
-                Button {
-                    model.preferredModel = candidate
-                } label: {
-                    if model.preferredModel == candidate {
-                        Label(candidate.displayName, systemImage: "checkmark")
-                    } else {
-                        Text(candidate.displayName)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Text(currentTitle)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(ZweiTheme.canvas.opacity(0.8), in: .capsule)
-            .overlay(Capsule().stroke(ZweiTheme.border, lineWidth: 1))
+        HStack(spacing: 10) {
+            Rectangle().fill(ZweiTheme.border).frame(height: 1)
+            Text(label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            Rectangle().fill(ZweiTheme.border).frame(height: 1)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Model: \(currentTitle)")
+        .padding(.vertical, 4)
     }
 
-    private func shortName(for id: ModelID) -> String {
-        switch id {
-        case .appleOnDevice: "On-Device"
-        case .applePrivateCloudCompute: "Apple PCC"
-        case .gemma4E2B: "Gemma 4 E2B"
-        case .gemma4E4B: "Gemma 4 E4B"
-        default:
-            if id.provider == ModelID.lmStudioProvider {
-                "\(id.model) · Mac"
-            } else {
-                id.model.split(separator: "/").last.map(String.init) ?? id.model
-            }
-        }
+    private var label: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        return day.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
     }
 }
 
-/// The privacy label chip in the composer. Tap to raise P1 to P2 at once; lowering P2 to P1 asks first, and a
-/// rule-forced P2 explains why it cannot be lowered.
-struct LabelChip: View {
-    @Environment(AppModel.self) private var model
-    let chat: ChatID
-    /// The engine's label for the current text; `nil` until it has been classified.
-    let draft: DraftLabel?
-    let isEmpty: Bool
-    @State private var confirmingLower = false
-    @State private var explainingRules = false
-
-    private var label: Tier { draft?.label ?? .p2 }
-
-    var body: some View {
-        Button(action: tap) {
-            HStack(spacing: 4) {
-                if draft == nil, !isEmpty {
-                    ProgressView().controlSize(.mini)
-                } else if label == .p2 {
-                    Image(systemName: "lock.fill").font(.system(size: 9))
-                }
-                Text("\(label.displayName) · \(label.name)")
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(label == .p2 ? ZweiTheme.p2 : .secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                label == .p2 ? ZweiTheme.p2.opacity(0.14) : Color.secondary.opacity(0.12),
-                in: .capsule)
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(draft == nil)
-        .accessibilityLabel("Privacy label \(label.name)")
-        .accessibilityHint(label == .p1 ? "Raises the label to P2" : "Asks before lowering the label to P1")
-        .confirmationDialog("Lower to P1?", isPresented: $confirmingLower) {
-            Button("Lower to P1", role: .destructive) { model.relabel(to: .p1, confirmed: true, in: chat) }
-            Button("Keep P2", role: .cancel) {}
-        } message: {
-            Text("P1 messages can be answered by cloud models.")
-        }
-        .alert("This message stays P2", isPresented: $explainingRules) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("It contains \(ruleDescription), so Zwei treats it as sensitive.")
-        }
-    }
-
-    private func tap() {
-        guard let draft else { return }
-        if draft.label == .p1 {
-            model.relabel(to: .p2, in: chat)
-        } else if draft.isForcedByRules {
-            explainingRules = true
-        } else {
-            confirmingLower = true
-        }
-    }
-
-    private var ruleDescription: String {
-        guard case .rules(let rules) = draft?.reason else { return "sensitive details" }
-        return rules.map { rule in
-            switch rule {
-            case .emailAddress: "an email address"
-            case .iban: "an IBAN"
-            case .phoneNumber: "a phone number"
-            case .keyLikeString: "something like a key or password"
-            }
-        }.formatted(.list(type: .and))
-    }
-}
-
-struct MessageRow: View {
-    let message: ChatMessage
-    let pairedReply: ChatMessage?
-    let chatTier: Tier
-    let isLast: Bool
-    let canAskStronger: Bool
-    let canForkToMac: Bool
+/// One Source entry in the Chat. Kinds the Chat does not render yet are left out.
+struct EntryRow: View {
+    let entry: SourceEntry
+    let items: [SourceEntry]
+    let reactions: [String]
+    let alwaysShowActions: Bool
+    let isSelected: Bool
+    let isHighlighted: Bool
+    let timeRevealOffset: CGFloat
+    let loadItemContent: (ItemVersionID) -> ItemContent?
+    let canRetry: Bool
     let retry: () -> Void
-    let askStronger: () -> Void
-    let forkToMac: () -> Void
+    let showCalls: (EntryID) -> Void
+    let onTapToggleActions: () -> Void
+    let onReact: (String) -> Void
+    let onShowInLibrary: () -> Void
+    let proposalState: ProposalState
+    let isUndone: (UUID) -> Bool
+    let onConfirmProposal: () -> Void
+    let onCancelProposal: () -> Void
+    let onRetryProposal: (EntryID) -> Void
+    let onReviseProposal: () -> Void
+    let onUndoWrite: (UUID) -> Void
+    var onForget: () -> Void = {}
+    var workflowDraftConfirmed: Bool = false
+    var onConfirmWorkflow: () -> Void = {}
 
-    @State private var isHoveringUserPrompt = false
-    @State private var showingPromptInfo = false
+    @State private var isHovered = false
+    @State private var isPopoverOpen = false
+
+    private var showsActionRow: Bool {
+        if alwaysShowActions || isPopoverOpen { return true }
+        #if os(macOS)
+            return isHovered
+        #else
+            return isSelected
+        #endif
+    }
 
     var body: some View {
-        if message.role == .user {
-            HStack(alignment: .center, spacing: 8) {
-                Spacer(minLength: 48)
-
-                Button {
-                    showingPromptInfo.toggle()
-                } label: {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .padding(4)
-                }
-                .buttonStyle(.plain)
-                #if os(macOS)
-                    .opacity(isHoveringUserPrompt || showingPromptInfo ? 0.75 : 0)
-                    .animation(.easeInOut(duration: 0.15), value: isHoveringUserPrompt || showingPromptInfo)
-                #else
-                    .opacity(showingPromptInfo ? 0.85 : 0.35)
-                #endif
-                .accessibilityLabel("Prompt details")
-                .popover(isPresented: $showingPromptInfo, arrowEdge: .leading) {
-                    PromptDetailsPopover(message: message, reply: pairedReply, chatTier: chatTier)
-                }
-
-                Text(message.text)
-                    .font(Self.messageFont)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        ZweiTheme.userBubble,
-                        in: UnevenRoundedRectangle(
-                            topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 4,
-                            topTrailingRadius: 16, style: .continuous))
+        switch entry.kind {
+        case .message, .reply, .post, .toolCall, .item, .proposal, .writeResult:
+            rowWithTimestamp {
+                entryContent
             }
+            .padding(.vertical, isHighlighted ? 4 : 0)
+            .padding(.horizontal, isHighlighted ? 6 : 0)
+            .background(
+                isHighlighted ? ZweiTheme.accent.opacity(0.12) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
             #if os(macOS)
-                .onHover { isHoveringUserPrompt = $0 }
+                .onHover { hovering in isHovered = hovering }
             #endif
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                if message.text.isEmpty && message.status == .streaming {
-                    RespondingIndicator()
-                } else {
-                    MarkdownText(text: message.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if message.status == .streaming {
-                        StreamingPulse()
-                    }
-                }
+        case .forgotten:
+            ForgottenMarkerRow(entry: entry)
+        default:
+            EmptyView()
+        }
+    }
 
-                if !message.citations.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Sources").font(.caption2.bold()).foregroundStyle(.secondary)
-                        ForEach(message.citations, id: \.self) { citation in
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(citation.subject.isEmpty ? "(No subject)" : citation.subject)
-                                    .font(.caption.weight(.medium))
-                                Text("\(citation.sender) · \(citation.date)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .padding(10)
-                    .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(ZweiTheme.border, lineWidth: 1))
+    @ViewBuilder
+    private func rowWithTimestamp<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        #if os(macOS)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(timeLabel)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, alignment: .leading)
+                content()
+            }
+        #else
+            ZStack(alignment: .trailing) {
+                content()
+                    .offset(x: -timeRevealOffset)
+                if timeRevealOffset > 1 {
+                    Text(timeLabel)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 46, alignment: .trailing)
+                        .opacity(min(1, Double(timeRevealOffset / 36)))
                 }
+            }
+        #endif
+    }
 
-                HStack(spacing: 10) {
-                    if let author = message.author {
-                        Text(author.displayName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+    private var timeLabel: String {
+        entry.writtenAt.formatted(date: .omitted, time: .shortened)
+    }
+
+    @ViewBuilder
+    private var entryContent: some View {
+        switch entry.kind {
+        case .message:
+            VStack(alignment: .trailing, spacing: 6) {
+                UserBubble(text: entry.text)
+                    #if os(iOS)
+                        .onTapGesture(perform: onTapToggleActions)
+                    #endif
+                ReactionPillsView(emojis: reactions, alignment: .trailing)
+                if showsActionRow {
+                    ActionRowView(
+                        entry: entry,
+                        alignment: .trailing,
+                        onReact: onReact,
+                        onShowInLibrary: onShowInLibrary,
+                        onForget: onForget,
+                        showCalls: showCalls,
+                        isPopoverOpen: $isPopoverOpen
+                    )
+                }
+            }
+        case .toolCall:
+            ToolCardView(toolCall: entry, items: items, loadContent: loadItemContent)
+        case .item:
+            ToolCardView(toolCall: nil, items: [entry], loadContent: loadItemContent)
+        case .reply:
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !entry.text.isEmpty {
+                        MarkdownText(text: entry.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if !entry.citations.isEmpty {
+                        Citations(citations: entry.citations)
                     }
                     status
-                    if canAskStronger {
-                        Button("Stronger model", systemImage: "sparkles", action: askStronger)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(ZweiTheme.accent)
-                            .buttonStyle(.plain)
-                    }
                 }
-
-                if canForkToMac {
-                    Button(action: forkToMac) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("Ask Mac model")
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(ZweiTheme.surface, in: .capsule)
-                        .overlay(Capsule().stroke(ZweiTheme.border, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 2)
+                #if os(iOS)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onTapToggleActions)
+                #endif
+                ReactionPillsView(emojis: reactions, alignment: .leading)
+                if showsActionRow {
+                    ActionRowView(
+                        entry: entry,
+                        alignment: .leading,
+                        onReact: onReact,
+                        onShowInLibrary: onShowInLibrary,
+                        onForget: onForget,
+                        showCalls: showCalls,
+                        isPopoverOpen: $isPopoverOpen
+                    )
                 }
             }
+        case .post:
+            VStack(alignment: .leading, spacing: 6) {
+                PostRow(entry: entry)
+                #if os(iOS)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onTapToggleActions)
+                #endif
+                ReactionPillsView(emojis: reactions, alignment: .leading)
+                if showsActionRow {
+                    ActionRowView(
+                        entry: entry,
+                        alignment: .leading,
+                        onReact: onReact,
+                        onShowInLibrary: onShowInLibrary,
+                        onForget: onForget,
+                        showCalls: showCalls,
+                        isPopoverOpen: $isPopoverOpen
+                    )
+                }
+            }
+        case .proposal:
+            ProposalCardView(
+                entry: entry,
+                state: proposalState,
+                onConfirm: onConfirmProposal,
+                onCancel: onCancelProposal,
+                onRetry: { onRetryProposal(entry.id) },
+                onRevise: onReviseProposal
+            )
+        case .workflowDraft:
+            WorkflowDraftCard(entry: entry, isConfirmed: workflowDraftConfirmed, onConfirm: onConfirmWorkflow)
+        case .writeResult:
+            WriteResultCardView(
+                entry: entry,
+                isUndone: isUndone,
+                onUndo: onUndoWrite,
+                onRetryProposal: onRetryProposal
+            )
+        default:
+            EmptyView()
         }
     }
 
     @ViewBuilder private var status: some View {
-        switch message.status {
-        case .stopped, .failed:
+        if let status = entry.status, status.isRetryable {
             HStack(spacing: 8) {
-                Text(statusText).font(.caption).foregroundStyle(.red)
-                if isLast {
+                Text(Self.text(for: status)).font(.caption).foregroundStyle(.red)
+                if canRetry {
                     Button("Retry", systemImage: "arrow.clockwise", action: retry)
                         .font(.caption.weight(.medium))
                         .buttonStyle(.plain)
                 }
             }
-        case .streaming, .complete:
-            EmptyView()
         }
     }
 
-    private var statusText: String {
-        switch message.status {
+    private static func text(for status: ReplyStatus) -> String {
+        switch status {
         case .stopped: "Stopped"
         case .failed(let failure): failure.message
-        case .streaming, .complete: ""
+        case .complete: ""
         }
     }
 
@@ -500,71 +650,225 @@ struct MessageRow: View {
     }
 }
 
-/// Popover showing routing, privacy tier, model, and execution location for one user prompt.
-private struct PromptDetailsPopover: View {
-    let message: ChatMessage
-    let reply: ChatMessage?
-    let chatTier: Tier
+/// A Post in the Chat: Workflow Run Posts and Zwei's notices about itself (belonging to no Workflow).
+/// Carries a leading accent rule (red for a failed Run).
+private struct PostRow: View {
+    let entry: SourceEntry
+
+    private var ruleColor: Color {
+        entry.post?.isFailure == true ? .red : ZweiTheme.accent
+    }
+
+    private var title: String {
+        entry.post?.workflowName ?? "Zwei"
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(ruleColor)
+                .frame(width: 3)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ruleColor)
+                    Text(entry.writtenAt.formatted(date: .omitted, time: .shortened))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                MarkdownText(text: entry.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+/// Compact "Needs you" tray above the composer listing open Proposals and unacknowledged Posts; tapping jumps to the
+/// entry. On iPhone it shrinks to an "N need you" pill that expands on tap.
+private struct NeedsYouTray: View {
+    let proposals: [SourceEntry]
+    let posts: [SourceEntry]
+    let jumpTo: (EntryID) -> Void
+    #if os(iOS)
+        @State private var expanded = false
+    #endif
+
+    private var totalCount: Int { proposals.count + posts.count }
+
+    var body: some View {
+        #if os(iOS)
+            VStack(alignment: .leading, spacing: 6) {
+                if expanded {
+                    chipsStrip
+                }
+                Button {
+                    if totalCount == 1, let only = proposals.first ?? posts.first {
+                        jumpTo(only.id)
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(ZweiTheme.accent)
+                            .frame(width: 7, height: 7)
+                        Text("\(totalCount) need you")
+                            .font(.caption.weight(.semibold))
+                        if totalCount > 1 {
+                            Image(systemName: expanded ? "chevron.down" : "chevron.up")
+                                .font(.caption2)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(ZweiTheme.surface, in: Capsule())
+                    .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+            }
+            .padding(.vertical, 4)
+            .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
+        #else
+            chipsStrip
+                .frame(maxWidth: ZweiTheme.readingMaxWidth)
+        #endif
+    }
+
+    private var chipsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Text("Needs you")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(ZweiTheme.accent)
+                ForEach(proposals) { proposal in
+                    Button {
+                        jumpTo(proposal.id)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.shield")
+                                .font(.caption2)
+                                .foregroundStyle(ZweiTheme.accent)
+                            Text(proposalLabel(for: proposal))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(ZweiTheme.surface, in: Capsule())
+                        .overlay(Capsule().stroke(ZweiTheme.accent.opacity(0.5), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+                ForEach(posts) { post in
+                    Button {
+                        jumpTo(post.id)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(post.post?.isFailure == true ? Color.red : ZweiTheme.accent)
+                                .frame(width: 6, height: 6)
+                            Text(label(for: post))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(ZweiTheme.surface, in: Capsule())
+                        .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+    }
+
+    private func proposalLabel(for proposal: SourceEntry) -> String {
+        let count = proposal.proposal?.writes.count ?? 0
+        if count == 1, let first = proposal.proposal?.writes.first {
+            return first.summary
+        }
+        return "Proposal (\(count) writes)"
+    }
+
+    private func label(for post: SourceEntry) -> String {
+        if let name = post.post?.workflowName { return name }
+        switch post.post?.noticeKind {
+        case .budgetWarning: return "80% of budget"
+        case .spendCapReached: return "AI Studio stopped calls"
+        case nil: return "Zwei notice"
+        }
+    }
+}
+
+extension EntryID: @retroactive Identifiable {
+    public var id: UUID { rawValue }
+}
+
+/// The reply of the Turn running now, before it is in Source.
+private struct InFlightRow: View {
+    let reply: InFlightReply
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Request details")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            Divider()
-
-            detailRow("Prompt tier", value: message.label?.name ?? "Unlabelled")
-            detailRow("Chat tier", value: chatTier.name)
-            detailRow("Model", value: reply?.author?.model ?? "Pending…")
-            detailRow("Processed on", value: locationDescription(for: reply?.author))
-            detailRow("Status", value: statusDescription(for: reply?.status))
-            detailRow("Sent", value: message.createdAt.formatted(date: .abbreviated, time: .shortened))
-        }
-        .padding(14)
-        .frame(minWidth: 260)
-    }
-
-    private func detailRow(_ label: String, value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .font(.caption.weight(.medium))
-                .multilineTextAlignment(.trailing)
-        }
-    }
-
-    private func locationDescription(for author: ModelID?) -> String {
-        guard let author else { return "Pending…" }
-        switch author {
-        case .appleOnDevice:
-            return "On-device (Apple)"
-        case .applePrivateCloudCompute:
-            return "Apple Private Cloud Compute"
-        case .gemma4E2B, .gemma4E4B:
-            return "On-device (MLX · Gemma 4)"
-        default:
-            if author.provider == ModelID.lmStudioProvider {
-                return "Your Mac (LM Studio)"
-            } else if author.provider == ModelID.openRouterProvider {
-                return "OpenRouter (Zero retention)"
+            if reply.text.isEmpty {
+                RespondingIndicator()
             } else {
-                return author.provider
+                MarkdownText(text: reply.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StreamingPulse()
             }
         }
     }
+}
 
-    private func statusDescription(for status: MessageStatus?) -> String {
-        switch status {
-        case .complete: "Complete"
-        case .streaming: "Streaming"
-        case .stopped: "Stopped"
-        case .failed(let failure): "Failed (\(failure.message))"
-        case nil: "Pending"
+private struct UserBubble: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Spacer(minLength: 48)
+            Text(text)
+                .font(EntryRow.messageFont)
+                .lineSpacing(4)
+                .textSelection(.enabled)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    ZweiTheme.userBubble,
+                    in: UnevenRoundedRectangle(
+                        topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 4,
+                        topTrailingRadius: 16, style: .continuous))
         }
+    }
+}
+
+private struct Citations: View {
+    let citations: [EmailCitation]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Sources").font(.caption2.bold()).foregroundStyle(.secondary)
+            ForEach(citations, id: \.self) { citation in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(citation.subject.isEmpty ? "(No subject)" : citation.subject)
+                        .font(.caption.weight(.medium))
+                    Text("\(citation.sender) · \(citation.date)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(10)
+        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(ZweiTheme.border, lineWidth: 1))
     }
 }
 
@@ -584,7 +888,7 @@ private struct MarkdownText: View {
                 switch block {
                 case .text(let content):
                     inlineText(content)
-                        .font(MessageRow.messageFont)
+                        .font(EntryRow.messageFont)
                         .lineSpacing(6)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -756,9 +1060,8 @@ private struct StreamingPulse: View {
 }
 
 #Preview {
-    let model = AppModel.preview()
     NavigationStack {
-        if let chat = model.chats.first { ChatView(chat: chat.id) }
+        ChatView(openSettings: {})
     }
-    .environment(model)
+    .environment(AppModel.preview())
 }

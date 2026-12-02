@@ -1,21 +1,15 @@
 import SwiftUI
-import ZweiCloud
+import ZweiConnectors
+import ZweiDomain
 import ZweiEngine
 
-/// Native Settings UI: tabbed macOS Settings window on Mac, grouped Form on iOS.
+/// Settings groups Connections, Workflows, Gemini, Spend, Memory and Help on both devices.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @State private var lmStudioAddress = ""
-    @State private var lmStudioModel = ""
-    @State private var key = ""
-    @State private var savedKey = false
+    var openMemory: () -> Void = {}
     @State private var isConnectingX = false
-    @State private var openRouterSearch = ""
-    @State private var showingKeyField = false
     @State private var githubToken = ""
-    #if DEBUG && os(macOS)
-        @State private var showingSummaryCompare = false
-    #endif
+    @State private var geminiKey = ""
 
     private var gmailClientIDBinding: Binding<String> {
         Binding(
@@ -39,565 +33,147 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        #if os(macOS)
-            TabView {
-                Tab("Models", systemImage: "cpu") {
-                    Form {
-                        p2OrderSection
-                        localGemmaSection
-                        lmStudioSection
-                        openRouterSection
-                    }
-                    .formStyle(.grouped)
-                }
-
-                Tab("Connections", systemImage: "link") {
-                    Form {
-                        gmailSection
-                        xSection
-                        githubSection
-                    }
-                    .formStyle(.grouped)
-                }
-
-                Tab("Privacy", systemImage: "hand.raised") {
-                    VStack(spacing: 0) {
-                        iCloudSyncBar
-                        Divider()
-                        AuditLogView()
-                        #if DEBUG
-                            Divider()
-                            HStack {
-                                Link("Documentation", destination: AppModel.docsURL)
-                                    .font(.callout)
-                                Spacer()
-                                Button("Email summary compare…") {
-                                    showingSummaryCompare = true
-                                }
-                                .controlSize(.small)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                        #endif
-                    }
-                    #if DEBUG
-                        .sheet(isPresented: $showingSummaryCompare) {
-                            NavigationStack {
-                                SummaryCompareView()
-                                    .toolbar { Button("Done") { showingSummaryCompare = false } }
-                            }
-                            .frame(minWidth: 640, minHeight: 520)
-                        }
-                    #endif
-                }
-            }
-            .frame(width: 540, height: 520)
-            .onAppear(perform: syncLocalFields)
-        #else
-            Form {
-                Section("Models") {
-                    NavigationLink {
-                        Form { p2OrderSection }
-                            .navigationTitle("Private (P2) Order")
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        LabeledContent {
-                            Text(model.p2ModelOrder.first?.displayName ?? "")
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        } label: {
-                            Label("Private (P2) Order", systemImage: "arrow.up.arrow.down")
-                        }
-                    }
-
-                    NavigationLink {
-                        Form { localGemmaSection }
-                            .navigationTitle(model.localGemmaSpec.displayName)
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        LabeledContent {
-                            localGemmaSummaryView
-                        } label: {
-                            Label(model.localGemmaSpec.displayName, systemImage: "cpu")
-                        }
-                    }
-
-                    NavigationLink {
-                        Form { lmStudioSection }
-                            .navigationTitle("Mac · LM Studio")
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        LabeledContent {
-                            MacReachabilityBadge(status: model.macReachability)
-                        } label: {
-                            Label("Mac · LM Studio", systemImage: "desktopcomputer")
-                        }
-                    }
-
-                    NavigationLink {
-                        Form { openRouterSection }
-                            .navigationTitle("OpenRouter")
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        LabeledContent {
-                            Text(openRouterSummary)
-                                .foregroundStyle(model.isOpenRouterKeyConfigured ? .secondary : ZweiTheme.p2)
-                        } label: {
-                            Label("OpenRouter", systemImage: "cloud")
-                        }
-                    }
-                }
-
-                Section {
-                    NavigationLink {
-                        Form { gmailSection }
-                            .navigationTitle("Gmail")
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        LabeledContent {
-                            connectionStatusText(model.isGmailConnected)
-                        } label: {
-                            Label("Gmail", systemImage: "envelope")
-                        }
-                    }
-
-                    NavigationLink {
-                        Form { xSection }
-                            .navigationTitle("X")
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        LabeledContent {
-                            connectionStatusText(model.isXConnected)
-                        } label: {
-                            Label("X", systemImage: "bubble.left.and.text.bubble.right")
-                        }
-                    }
-
-                    NavigationLink {
-                        Form { githubSection }
-                            .navigationTitle("GitHub")
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        LabeledContent {
-                            connectionStatusText(model.isGitHubConnected)
-                        } label: {
-                            Label("GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
-                        }
-                    }
-                } header: {
-                    Text("Connections")
-                } footer: {
-                    Link("Connections setup guide ↗", destination: AppModel.connectionsDocsURL)
-                }
-
-                iCloudSyncSection
-
-                Section("Privacy & Audit") {
-                    NavigationLink {
-                        AuditLogView()
-                    } label: {
-                        Label("Audit log", systemImage: "list.bullet.clipboard")
-                    }
-                    #if DEBUG
-                        NavigationLink {
-                            SummaryCompareView()
-                        } label: {
-                            Label("Email summary compare", systemImage: "doc.text.magnifyingglass")
-                        }
-                    #endif
-                }
-            }
-            .navigationTitle("Settings")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Link(destination: AppModel.docsURL) {
-                        Label("Docs", systemImage: "book")
-                    }
-                }
-            }
-            .onAppear(perform: syncLocalFields)
-        #endif
-    }
-
-    private func syncLocalFields() {
-        lmStudioAddress = model.lmStudioAddress
-        lmStudioModel = model.lmStudioModel
-        showingKeyField = !model.isOpenRouterKeyConfigured
-    }
-
-    #if os(iOS)
-        @ViewBuilder
-        private var localGemmaSummaryView: some View {
-            switch model.localGemmaState {
-            case .notDownloaded:
-                Text("Not downloaded").foregroundStyle(.secondary)
-            case .downloading(let progress):
-                Text("\(Int(progress * 100))%").monospacedDigit().foregroundStyle(.secondary)
-            case .loading:
-                Text("Loading…").foregroundStyle(.secondary)
-            case .ready:
-                Text("Ready").foregroundStyle(ZweiTheme.green)
-            case .failed:
-                Text("Error").foregroundStyle(ZweiTheme.p2)
-            }
-        }
-
-        private var openRouterSummary: String {
-            guard model.isOpenRouterKeyConfigured else { return "Not set" }
-            let count = model.openRouterModels.count
-            return count == 1 ? "1 model" : "\(count) models"
-        }
-
-        private func connectionStatusText(_ connected: Bool) -> some View {
-            Text(connected ? "Connected" : "Off")
-                .foregroundStyle(connected ? ZweiTheme.green : .secondary)
-        }
-    #endif
-
-    // MARK: Private (P2) Model Order
-
-    private var p2OrderSection: some View {
-        Section {
-            ForEach(Array(model.p2ModelOrder.enumerated()), id: \.element) { index, step in
-                HStack(spacing: 8) {
-                    Text("#\(index + 1)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, alignment: .leading)
-                    Text(step.displayName)
-                        .font(.callout)
-                        .lineLimit(1)
-                    Spacer()
-                    if index > 0 {
-                        Button("Move up", systemImage: "arrow.up") {
-                            Task { await model.moveP2StepUp(step) }
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                    }
-                    if index + 1 < model.p2ModelOrder.count {
-                        Button("Move down", systemImage: "arrow.down") {
-                            Task { await model.moveP2StepDown(step) }
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                    }
-                }
-            }
-        } header: {
-            Text("Private (P2) Model Order")
-        } footer: {
-            Text("Open (P1) chats use OpenRouter. Private (P2) chats try available models in this order.")
-        }
-    }
-
-    // MARK: On-Device · Gemma 4
-
-    private var localGemmaSection: some View {
-        Section {
-            LabeledContent("Model") {
-                Text(model.localGemmaSpec.huggingFaceID)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            LabeledContent("Status") {
-                HStack(spacing: 10) {
-                    switch model.localGemmaState {
-                    case .notDownloaded:
-                        Text("Not downloaded (\(model.localGemmaSpec.approximateSize))")
-                            .foregroundStyle(.secondary)
-                        Button("Download") {
-                            model.downloadLocalGemma()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    case .downloading(let progress):
-                        Text("\(Int(progress * 100))%")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                        Button("Cancel", role: .cancel) {
-                            model.cancelLocalGemmaDownload()
-                        }
-                        .controlSize(.small)
-                    case .loading:
-                        ProgressView().controlSize(.small)
-                        Text("Loading…").foregroundStyle(.secondary)
-                    case .ready:
-                        Text("Ready")
-                            .foregroundStyle(ZweiTheme.green)
-                        Button("Delete", role: .destructive) {
-                            Task { await model.deleteLocalGemma() }
-                        }
-                        .controlSize(.small)
-                    case .failed:
-                        Text("Failed")
-                            .foregroundStyle(ZweiTheme.p2)
-                        Button("Retry") {
-                            model.downloadLocalGemma()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
-                }
-            }
-
-            if case .downloading(let progress) = model.localGemmaState {
-                ProgressView(value: progress)
-                    .tint(ZweiTheme.accent)
-            }
-
-            if case .failed(let message) = model.localGemmaState {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(ZweiTheme.p2)
-            }
-        } header: {
-            Text("On-Device · \(model.localGemmaSpec.displayName)")
-        } footer: {
-            Text("Runs completely offline via MLX on Apple Silicon. Used first for private P2 chats once downloaded.")
-        }
-    }
-
-    // MARK: Mac · LM Studio
-
-    private var lmStudioSection: some View {
-        Section {
-            LabeledContent("Status") {
-                HStack(spacing: 10) {
-                    MacReachabilityBadge(status: model.macReachability)
-                    Button("Check") {
-                        Task { await model.checkMacReachability() }
-                    }
-                    .controlSize(.small)
-                    .disabled(!model.isReady || model.macReachability == .notConfigured)
-                }
-            }
-
-            TextField("Address", text: $lmStudioAddress, prompt: Text(lmStudioAddressPlaceholder))
-                .autocorrectionDisabled()
-                #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
-                #endif
-
-            TextField("Model ID", text: $lmStudioModel, prompt: Text("qwen2.5-14b-instruct"))
-                .autocorrectionDisabled()
-                #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                #endif
-
-            HStack {
-                Button {
-                    Task { await model.fetchLMStudioModels(address: lmStudioAddress) }
-                } label: {
-                    if model.isFetchingLMStudioModels {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text("Fetch Models")
-                    }
-                }
-                .disabled(
-                    model.isFetchingLMStudioModels
-                        || lmStudioAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                Spacer()
-
-                Button("Save") {
-                    Task { await model.updateLMStudio(address: lmStudioAddress, model: lmStudioModel) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.isReady)
-            }
-
-            if !model.lmStudioAvailableModels.isEmpty {
-                ForEach(model.lmStudioAvailableModels, id: \.self) { candidate in
-                    let isActive = model.lmStudioModel == candidate
+        Form {
+            Section {
+                NavigationLink {
+                    Form { connectionsSection }.formStyle(.grouped).navigationTitle("Connectors")
+                } label: { Label("Connectors", systemImage: "point.3.connected.trianglepath.dotted") }
+                NavigationLink {
+                    Form { WorkflowsSettingsSection() }.formStyle(.grouped).navigationTitle("Workflows")
+                } label: { Label("Workflows", systemImage: "clock.arrow.circlepath") }
+                NavigationLink {
+                    Form { geminiSection }.formStyle(.grouped).navigationTitle("Gemini")
+                } label: { Label("Gemini", systemImage: "sparkles") }
+                NavigationLink {
+                    SpendView()
+                } label: { Label("Spend", systemImage: "chart.bar") }
+                Button(action: openMemory) {
                     HStack {
-                        Text(candidate)
-                            .font(.callout.monospaced())
-                            .lineLimit(1)
+                        Label("Memory", systemImage: "books.vertical")
                         Spacer()
-                        if isActive {
-                            Text("Active")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Button("Select") {
-                                lmStudioModel = candidate
-                                Task { await model.updateLMStudio(address: lmStudioAddress, model: candidate) }
-                            }
-                            .controlSize(.small)
-                        }
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                     }
                 }
+                .buttonStyle(.plain)
+                NavigationLink {
+                    Form { workingContextSection }.formStyle(.grouped).navigationTitle("Working context")
+                } label: { Label("Working context", systemImage: "text.bubble") }
+                NavigationLink {
+                    Form { helpSection }.formStyle(.grouped).navigationTitle("Help")
+                } label: { Label("Help", systemImage: "questionmark.circle") }
             }
+        }
+        .formStyle(.grouped)
+        #if os(macOS)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+        #endif
+        .navigationTitle("Settings")
+    }
 
-            if let diagnostic = model.lmStudioDiagnostic {
-                Label(diagnostic, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(ZweiTheme.p2)
+    private var connectionsSection: some View {
+        Section("Connectors") {
+            NavigationLink {
+                Form { gmailSection }.formStyle(.grouped).navigationTitle("Gmail & Calendar")
+            } label: {
+                LabeledContent {
+                    Text(model.isGmailConnected ? "Connected" : "Off").foregroundStyle(.secondary)
+                } label: { Label("Gmail & Calendar", systemImage: "envelope") }
             }
-        } header: {
-            Text("Mac · LM Studio")
-        } footer: {
-            Text("Runs sensitive P2 chats locally on your Mac over localhost or Tailscale.")
+            NavigationLink {
+                Form { xSection }.formStyle(.grouped).navigationTitle("X")
+            } label: {
+                LabeledContent {
+                    Text(model.isXConnected ? "Connected" : "Off").foregroundStyle(.secondary)
+                } label: { Label("X", systemImage: "bubble.left.and.text.bubble.right") }
+            }
+            NavigationLink {
+                Form { githubSection }.formStyle(.grouped).navigationTitle("GitHub")
+            } label: {
+                LabeledContent {
+                    Text(model.isGitHubConnected ? "Connected" : "Off").foregroundStyle(.secondary)
+                } label: { Label("GitHub", systemImage: "chevron.left.forwardslash.chevron.right") }
+            }
         }
     }
 
-    private var lmStudioAddressPlaceholder: String {
-        LMStudio.defaultAllowLoopback ? LMStudio.localDefaultAddress : "http://mac.ts.net:1234"
+    private var helpSection: some View {
+        Section("Help") {
+            Link("Zwei guide", destination: AppModel.docsURL)
+            Link("Connectors setup", destination: AppModel.connectionsDocsURL)
+            Link("Get a Gemini key in AI Studio", destination: AppModel.geminiKeyURL)
+        }
     }
 
-    // MARK: OpenRouter
+    // MARK: Working context
 
-    private var openRouterSection: some View {
+    private var workingContextSection: some View {
         Section {
-            if showingKeyField || !model.isOpenRouterKeyConfigured {
-                HStack(spacing: 8) {
-                    SecureField("API Key", text: $key, prompt: Text("sk-or-…"))
-                    Button("Save") {
-                        Task {
-                            await model.setOpenRouterKey(key)
-                            key = ""
-                            savedKey = true
-                            showingKeyField = false
+            Picker(
+                "Memory in prompt",
+                selection: Binding(get: { model.corePlacement }, set: { model.updateCorePlacement($0) })
+            ) {
+                Text("In the memory updated entry").tag(CorePlacement.memoryUpdatedEntry)
+                Text("In the system text").tag(CorePlacement.systemText)
+            }
+            LabeledContent("Cache idle after (minutes)") {
+                TextField("60", value: Binding(get: { model.cacheIdleMinutes },
+                    set: { model.updateCacheIdleMinutes($0) }), format: .number.grouping(.never))
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .frame(width: 80)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+            }
+        } header: {
+            Text("Working context")
+        } footer: {
+            Text(
+                "Core in the memory updated entry keeps Gemini's cache warm; in the system text it is re-read after "
+                    + "every memory update. After this long idle, the next message compacts older context first. "
+                    + "Each reply's Brain pop-up shows its cached tokens and cost.")
+        }
+    }
+
+    // MARK: Gemini
+
+    private var geminiSection: some View {
+        Section {
+            LabeledContent("Status") {
+                HStack(spacing: 10) {
+                    if model.hasGeminiKey {
+                        Text("Key saved")
+                            .foregroundStyle(ZweiTheme.green)
+                        Button("Remove", role: .destructive) {
+                            Task { await model.setGeminiKey("") }
                         }
+                        .controlSize(.small)
+                    } else {
+                        Text("No key")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if !model.hasGeminiKey {
+                HStack(spacing: 8) {
+                    SecureField("AI Studio API key", text: $geminiKey, prompt: Text("AIza…"))
+                    Button("Save") {
+                        let key = geminiKey
+                        geminiKey = ""
+                        Task { await model.setGeminiKey(key) }
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .disabled(!model.isReady || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            } else {
-                LabeledContent("API Key") {
-                    HStack(spacing: 8) {
-                        Text(savedKey ? "Saved in Keychain" : "Stored in Keychain")
-                            .foregroundStyle(.secondary)
-                        Button("Change") { showingKeyField = true }
-                            .controlSize(.small)
-                        Button("Remove", role: .destructive) {
-                            Task {
-                                await model.setOpenRouterKey("")
-                                savedKey = false
-                                showingKeyField = true
-                            }
-                        }
-                        .controlSize(.small)
-                        .disabled(!model.isReady)
-                    }
-                }
-            }
-
-            ForEach(Array(model.openRouterModels.enumerated()), id: \.element) { index, id in
-                HStack(spacing: 8) {
-                    Text("#\(index + 1)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, alignment: .leading)
-                    Text(id)
-                        .font(.callout.monospaced())
-                        .lineLimit(1)
-                    Spacer()
-                    if index > 0 {
-                        Button("Move up", systemImage: "arrow.up") {
-                            Task { await model.moveOpenRouterModelUp(id) }
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                    }
-                    if model.openRouterModels.count > 1 {
-                        Button("Remove", systemImage: "minus.circle") {
-                            Task { await model.removeOpenRouterModel(id) }
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                TextField("Add model", text: $openRouterSearch, prompt: Text("Filter or enter provider/model…"))
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                    #endif
-                Button {
-                    Task { await model.fetchOpenRouterCatalog() }
-                } label: {
-                    if model.isFetchingOpenRouterModels {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text(model.openRouterCatalog.isEmpty ? "Fetch" : "Refresh")
-                    }
-                }
-                .controlSize(.small)
-                .disabled(model.isFetchingOpenRouterModels)
-            }
-
-            if let error = model.openRouterFetchError {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(ZweiTheme.p2)
-            }
-
-            if !filteredOpenRouterCatalog.isEmpty {
-                ForEach(filteredOpenRouterCatalog.prefix(12)) { entry in
-                    let isAdded = model.openRouterModels.contains(entry.id)
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(entry.id)
-                                .font(.caption.monospaced())
-                                .lineLimit(1)
-                            if entry.name != entry.id {
-                                Text(entry.name)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer()
-                        if isAdded {
-                            Text("Added")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Button("Add") {
-                                Task { await model.addOpenRouterModel(entry.id) }
-                            }
-                            .controlSize(.small)
-                        }
-                    }
-                }
-            } else if !openRouterSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                openRouterSearch.contains("/")
-            {
-                HStack {
-                    Text(openRouterSearch.trimmingCharacters(in: .whitespacesAndNewlines))
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Add Custom ID") {
-                        let id = openRouterSearch
-                        openRouterSearch = ""
-                        Task { await model.addOpenRouterModel(id) }
-                    }
-                    .controlSize(.small)
+                    .disabled(geminiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         } header: {
-            Text("OpenRouter")
+            Text("Gemini")
         } footer: {
-            Link("OpenRouter setup guide ↗", destination: AppModel.modelsDocsURL)
-        }
-    }
-
-    private var filteredOpenRouterCatalog: [OpenRouterModelInfo] {
-        let query = openRouterSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return model.openRouterCatalog }
-        return model.openRouterCatalog.filter {
-            $0.id.localizedCaseInsensitiveContains(query) || $0.name.localizedCaseInsensitiveContains(query)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("A paid AI Studio key runs every Turn. It stays in your iCloud Keychain.")
+            }
         }
     }
 
@@ -635,6 +211,23 @@ struct SettingsView: View {
                 }
             }
 
+            if model.isGmailConnected && model.needsGoogleReconsent {
+                LabeledContent("Google Calendar") {
+                    Button {
+                        Task { await model.reconsentGoogle() }
+                    } label: {
+                        if model.isConnectingGmail {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Re-consent")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(model.isConnectingGmail)
+                }
+            }
+
             if !model.isGmailConnected {
                 TextField("OAuth Client ID", text: gmailClientIDBinding, prompt: Text("Google OAuth Client ID"))
                     .autocorrectionDisabled()
@@ -643,9 +236,9 @@ struct SettingsView: View {
                     #endif
             }
         } header: {
-            Text("Gmail")
+            Text("Gmail & Calendar")
         } footer: {
-            Text("Read-only access. Tokens stay in your iCloud Keychain.")
+            Text("Gmail read-only and Google Calendar access through your Personal-mode Google Cloud project. Tokens stay in your iCloud Keychain.")
         }
     }
 
@@ -740,94 +333,7 @@ struct SettingsView: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Personal Access Token synced through your iCloud Keychain. Zwei only performs read-only requests.")
-                Link("Connections setup guide ↗", destination: AppModel.connectionsDocsURL)
             }
-        }
-    }
-
-    // MARK: iCloud Sync
-
-    private var iCloudSyncStatusText: String {
-        guard AppModel.isCloudSyncEnabled else { return "Disabled (unsigned build)" }
-        guard let status = model.cloudSyncStatus else { return "Starting…" }
-        if status.lastError != nil { return "Sync error" }
-        if status.hasPendingChanges { return "Pending changes" }
-        if let synced = status.lastSyncedAt {
-            return "Synced \(synced.formatted(date: .omitted, time: .shortened))"
-        }
-        return "Ready"
-    }
-
-    private var iCloudSyncStatusColor: Color {
-        guard AppModel.isCloudSyncEnabled, let status = model.cloudSyncStatus else { return .secondary }
-        if status.lastError != nil { return ZweiTheme.p2 }
-        if status.lastSyncedAt != nil, !status.hasPendingChanges { return ZweiTheme.green }
-        return .secondary
-    }
-
-    private var iCloudSyncBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Label("iCloud Chat Sync", systemImage: "icloud")
-                    .font(.callout.weight(.medium))
-                Spacer()
-                Text(iCloudSyncStatusText)
-                    .font(.caption)
-                    .foregroundStyle(iCloudSyncStatusColor)
-                if AppModel.isCloudSyncEnabled {
-                    Button {
-                        Task { await model.syncNow() }
-                    } label: {
-                        if model.isSyncingNow {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Sync Now")
-                        }
-                    }
-                    .controlSize(.small)
-                    .disabled(!model.isReady || model.isSyncingNow)
-                }
-            }
-            if let error = model.cloudSyncStatus?.lastError {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(ZweiTheme.p2)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-
-    private var iCloudSyncSection: some View {
-        Section {
-            LabeledContent("Status") {
-                HStack(spacing: 10) {
-                    Text(iCloudSyncStatusText)
-                        .foregroundStyle(iCloudSyncStatusColor)
-                    if AppModel.isCloudSyncEnabled {
-                        Button {
-                            Task { await model.syncNow() }
-                        } label: {
-                            if model.isSyncingNow {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("Sync Now")
-                            }
-                        }
-                        .controlSize(.small)
-                        .disabled(!model.isReady || model.isSyncingNow)
-                    }
-                }
-            }
-            if let error = model.cloudSyncStatus?.lastError {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(ZweiTheme.p2)
-            }
-        } header: {
-            Text("iCloud Sync")
-        } footer: {
-            Text("Chats sync end-to-end encrypted through your private iCloud database.")
         }
     }
 }

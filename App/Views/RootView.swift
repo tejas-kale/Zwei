@@ -1,74 +1,61 @@
 import SwiftUI
 import ZweiDomain
 
+/// Chat is the main screen. Settings lives at the top left; Memory is a group inside Settings.
 struct RootView: View {
     @Environment(AppModel.self) private var model
-    @State private var selection: ChatID?
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    private enum Place { case chat, settings, memory }
+    @State private var place: Place = .chat
+    @State private var memoryReturn: Place = .settings
 
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            ChatListView(selection: $selection, columnVisibility: $columnVisibility)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)
-        } detail: {
-            Group {
-                if let selection, model.chats.contains(where: { $0.id == selection }) {
-                    ChatView(chat: selection, onSelectChat: { self.selection = $0 })
-                        .id(selection)
-                } else {
-                    welcomeView
+        Group {
+            switch place {
+            case .chat:
+                NavigationStack {
+                    if model.isReady {
+                        ChatView(openSettings: { place = .settings }, openLibrary: { entryID in
+                            model.libraryFocusEntryID = entryID
+                            memoryReturn = .chat
+                            place = .memory
+                        })
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(ZweiTheme.canvas)
+                    }
                 }
-            }
-            #if os(macOS)
-                .toolbar {
-                    if columnVisibility == .detailOnly {
-                        ToolbarItem(placement: .navigation) {
-                            Button("Show Sidebar", systemImage: "sidebar.left") {
-                                withAnimation { columnVisibility = .all }
-                            }
-                            .help("Show Sidebar")
+            case .settings:
+                NavigationStack {
+                    SettingsView(openMemory: {
+                        memoryReturn = .settings
+                        place = .memory
+                    })
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button { place = .chat } label: { Label("Chat", systemImage: "chevron.left") }
                         }
                     }
                 }
-            #endif
+            case .memory:
+                LibraryView(
+                    openChat: { entryID in
+                        model.jump(to: entryID)
+                        place = .chat
+                    },
+                    backTitle: memoryReturn == .chat ? "Chat" : "Settings",
+                    onBack: { place = memoryReturn })
+            }
+        }
+        .onChange(of: model.jumpRequest) { _, request in
+            if request != nil { place = .chat }
         }
         .alert(
             "Something went wrong",
             isPresented: Binding(get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })
         ) {
             Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.lastError ?? "")
-        }
-    }
-
-    private var welcomeView: some View {
-        VStack(spacing: 16) {
-            Text("What’s on your mind?")
-                .font(.system(size: 28, weight: .medium, design: .serif))
-                .foregroundStyle(.primary)
-            Text("Private by tier — on-device, your Mac, or zero-retention cloud.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button {
-                Task { if let chat = await model.newChat() { selection = chat } }
-            } label: {
-                Label("New chat", systemImage: "plus")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .background(ZweiTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(!model.isReady)
-            .padding(.top, 4)
-        }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ZweiTheme.canvas)
+        } message: { Text(model.lastError ?? "") }
     }
 }
 

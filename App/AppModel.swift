@@ -1,538 +1,770 @@
 import AuthenticationServices
 import Foundation
 import Observation
-import ZweiApple
-import ZweiCloud
+import UserNotifications
+#if os(macOS)
+    import AppKit
+#endif
+import ZweiConnectors
 import ZweiDomain
 import ZweiEngine
-#if os(iOS)
-    import UIKit
-#endif
+import ZweiMemory
+import ZweiSource
 
-/// The views' state: a fold of the engine's events. Views read it and call its intents; it never decides anything
-/// itself.
+/// The views' state: a window of Source plus the Turn runner's events folded onto it. Views read it and call its
+/// intents; it never decides anything itself.
+///
+/// The Chat is a view of Source: it opens on the newest ``pageSize`` entries and loads older pages as you scroll up.
+/// The runner opens once a Gemini key is in the Keychain; until then the Chat shows Source but cannot send.
 @MainActor @Observable
 final class AppModel {
-    private(set) var chats: [ChatSummary] = []
-    private(set) var messages: [ChatID: [ChatMessage]] = [:]
-    /// The label of the message being typed in each chat, as the chip shows it.
-    private(set) var draftLabels: [ChatID: DraftLabel] = [:]
-    /// The approval card waiting in each chat, if any.
-    private(set) var approvals: [ChatID: ApprovalRequest] = [:]
+    private static weak var runningModel: AppModel?
+    /// Entries loaded per page.
+    static let pageSize = 100
+
+    /// A pending jump-to-entry request from the palette (nonce lets repeated jumps to the same entry scroll again).
+    struct JumpRequest: Equatable {
+        let entryID: EntryID
+        let nonce = UUID()
+    }
+
+    /// The loaded window of Source, in Source order (oldest first).
+    private(set) var window: [SourceEntry] = []
+    /// Whether Source has entries before ``window``.
+    private(set) var hasOlder = false
+    /// Whether Source has entries after ``window`` (true when jumped to an older date or search result).
+    private(set) var hasNewer = false
+    /// Pending scroll target after jumping from the palette.
+    private(set) var jumpRequest: JumpRequest?
+    /// Entry selected via "Show in Library", for the Library screen to focus once it lands.
+    var libraryFocusEntryID: EntryID?
+    /// The reply of the Turn running on this device, if any.
+    private(set) var inFlight: InFlightReply?
     /// The last intent that failed, for an alert.
     var lastError: String?
+    /// Claim state shown before the other device's Confirm and result entries reach Source.
+    private(set) var proposalsClaimedElsewhere: [EntryID: ProposalState] = [:]
+    /// Whether Source is open (the Chat can show).
     private(set) var isReady = false
-    /// What is not set up, and what routing falls back to without it.
+    /// Whether a Gemini key is saved. Without one the Chat cannot send.
+    private(set) var hasGeminiKey = false
+    /// Which connections are not set up.
     private(set) var missingSetup: [SetupGap] = []
-    /// Whether the Mac's LM Studio model is reachable right now.
-    private(set) var macReachability: MacReachability = .notConfigured
     /// Whether X OAuth tokens are currently stored in the Keychain.
     private(set) var isXConnected = false
     /// Whether a GitHub Personal Access Token is currently stored in the Keychain.
     private(set) var isGitHubConnected = false
+    /// Current memory Writer status (shown at the foot of the Library screen).
+    private(set) var writerStatus = WriterStatus()
 
     /// Settings state owned by `AppModel` and persisted to `UserDefaults`.
-    private(set) var openRouterModelsText: String
-    private(set) var openRouterModels: [String]
-    private(set) var lmStudioAddress: String
-    private(set) var lmStudioModel: String
     private(set) var gmailClientIDText: String
     private(set) var xClientIDText: String
     private(set) var xPostsReadCap: Int
+    private(set) var monthlyBudgetText: String
+    /// "Memory in prompt": where Core sits in each Turn's working context.
+    private(set) var corePlacement: CorePlacement
+    /// Minutes idle after which the next Turn counts as cold and compacts first.
+    private(set) var cacheIdleMinutes: Int
+    /// Incremented whenever Activity or Budget changes so Spend views refresh.
+    private(set) var activityRevision: Int = 0
+    /// Incremented whenever Topic notes, Core or Writer status change so Library views refresh.
+    private(set) var notesRevision: Int = 0
+    /// Number of Posts and Proposals in the Needs you tray.
+    private(set) var needsYouCount = 0
 
-    /// User-selected preferred model from the composer picker (`nil` means Auto by privacy tier).
-    var preferredModel: ModelID? = nil
-
-    /// Live-fetched model catalogs and connection diagnostics for Settings.
-    private(set) var lmStudioAvailableModels: [String] = []
-    private(set) var isFetchingLMStudioModels = false
-    private(set) var lmStudioDiagnostic: String? = nil
-    private(set) var openRouterCatalog: [OpenRouterModelInfo] = []
-    private(set) var isFetchingOpenRouterModels = false
-    private(set) var openRouterFetchError: String? = nil
-
-    private var engine: ChatEngine?
+    private let alertDelegate = PostAlertDelegate.shared
+    private var source: SourceStore?
+    private var activity: ActivityStore?
+    private var sync: SourceSync?
+    private var activitySync: ActivitySync?
+    private var memoryCloud: (any MemoryCloudDatabase)?
+    private var memoryNotes: MemoryNoteStore?
+    private var memoryWriter: MemoryWriter?
+    private var sourceListener: Task<Void, Never>?
+    private var activityListener: Task<Void, Never>?
+    private var engine: TurnRunner?
+    /// Workflows in force (§5), folded from Source.
+    private(set) var workflows: [Workflow] = []
+    private var workflowCatalog = WorkflowCatalog([])
+    /// The Mac's login item, which keeps Zwei in the menu bar to run Workflows (§5.7).
+    private(set) var loginItemStatus: LoginItemStatus = .unavailable
+    private var workflowRunner: WorkflowRunner?
+    private var workflowLoop: Task<Void, Never>?
+    private var macPresenceLoop: Task<Void, Never>?
+    private var makeConfiguration: ((SourceStore, String) -> TurnRunner.Configuration)?
     private var listener: Task<Void, Never>?
+    private let geminiKeyStore: any GeminiKeyStore
+    private let alertDelivery: PostAlertDelivery
     private let webAuthSession = WebAuthSession()
-    /// The audit log the engine writes to, for the audit log screen.
-    private(set) var auditLog: (any AuditLog)?
-    /// The CloudKit-backed chat store when running a signed build with `ZWEI_CLOUDKIT`.
-    private var syncedChatStore: SyncedChatStore?
-    /// Latest iCloud chat sync status, or `nil` in unsigned local-only builds.
-    private(set) var cloudSyncStatus: CloudSyncStatus?
-    /// Whether a manual sync triggered from Settings is currently running.
-    private(set) var isSyncingNow = false
-    /// Platform-specific on-device Gemma 4 specification (E2B on iOS, E4B on macOS).
-    let localGemmaSpec = LocalGemmaSpec.current
-    /// On-device MLX Gemma 4 model store & runner.
-    private let mlxModelStore = MLXModelStore()
-    /// User-configured order of models to try for Private (P2) chats.
-    private(set) var p2ModelOrder: [P2RouteStep]
-    /// Download/ready state of the on-device Gemma 4 model.
-    private(set) var localGemmaState: LocalGemmaState = .notDownloaded
-    private var localGemmaTask: Task<Void, Never>?
-    /// Local-only store for email summary comparison ratings (no email content).
-    private(set) var summaryRatingStore: any SummaryRatingStore
-    /// Gmail OAuth client (tokens kept only in the Keychain, synced through iCloud Keychain).
+    /// Google OAuth client (Gmail + Calendar; tokens kept only in the Keychain, synced through iCloud Keychain).
     private let gmailOAuth: GmailOAuthClient
-    /// Read-only Gmail client shared by the engine's Gmail tools and the summary test screen.
+    /// Read-only Gmail client used by the Gmail tools.
     private let gmailClient: any GmailClient
+    /// Google Calendar REST API v3 client sharing the Gmail connector's OAuth project (no EventKit).
+    private let calendarClient: any CalendarClient
     private(set) var isGmailConnected = false
+    private(set) var isCalendarConnected = false
+    private(set) var needsGoogleReconsent = false
     private(set) var isConnectingGmail = false
-    /// Temporary user message IDs shown optimistically before `ChatEngine.send` finishes classifying/saving.
-    private var pendingUserMessageIDs: [ChatID: MessageID] = [:]
-    /// Chats where `send` has been triggered and we are waiting for the assistant's streaming message to begin.
-    private var preparingReplyChats: Set<ChatID> = []
 
-    init(summaryRatingStore: any SummaryRatingStore = InMemorySummaryRatingStore()) {
+    init(geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live) {
         let defaults = UserDefaults.standard
-        let savedOpenRouterText = defaults.string(forKey: Self.openRouterModelsKey) ?? ""
-        self.openRouterModelsText = savedOpenRouterText
-        self.openRouterModels = Self.parseOpenRouterModels(savedOpenRouterText)
-        self.lmStudioAddress = defaults.string(forKey: Self.lmStudioAddressKey) ?? Self.defaultLMStudioAddress
-        self.lmStudioModel = defaults.string(forKey: Self.lmStudioModelKey) ?? ""
         self.gmailClientIDText = defaults.string(forKey: Self.gmailClientIDKey) ?? ""
         self.xClientIDText = defaults.string(forKey: Self.xClientIDKey) ?? ""
         let savedCap = defaults.integer(forKey: Self.xPostsReadCapKey)
         self.xPostsReadCap = savedCap > 0 ? savedCap : XTools.defaultPostsReadCap
-        self.p2ModelOrder = Self.loadP2ModelOrder(from: defaults)
+        let savedBudget = defaults.double(forKey: Self.monthlyBudgetUSDKey)
+        self.monthlyBudgetText = savedBudget > 0 ? Self.formatBudgetInput(savedBudget) : ""
+        self.corePlacement = Self.savedCorePlacement
+        self.cacheIdleMinutes = Self.savedCacheIdleMinutes
+        self.geminiKeyStore = geminiKeyStore
+        self.alertDelivery = alertDelivery
 
         let oauth = GmailOAuthClient(
             configuration: GmailOAuthConfiguration(clientID: Self.gmailClientID),
             tokenStore: KeychainGmailTokenStore(service: "com.tejaskale.zwei.gmail", synchronizable: true))
         self.gmailOAuth = oauth
         self.gmailClient = HTTPGmailClient(oauth: oauth)
-        self.summaryRatingStore = summaryRatingStore
+        self.calendarClient = HTTPCalendarClient(oauth: oauth)
     }
 
-    /// Opens the engine and starts following its events.
-    func start(_ configuration: () throws -> ChatEngine.Configuration) async {
-        guard engine == nil else { return }
+    /// Opens Source, shows its newest page, and opens the runner if a Gemini key is saved.
+    func start(
+        source openSource: () throws -> SourceStore,
+        configuration: @escaping (SourceStore, String) -> TurnRunner.Configuration
+    ) async {
+        guard source == nil else { return }
         do {
-            let configuration = try configuration()
-            auditLog = configuration.auditLog
-            syncedChatStore = configuration.store as? SyncedChatStore
-            let engine = try await ChatEngine.open(configuration)
-            self.engine = engine
-            if await mlxModelStore.isMarkedDownloaded {
-                localGemmaState = .ready
-                await engine.updateLocalGemmaModel(localGemmaSpec.modelID)
+            let source = try openSource()
+            self.source = source
+            Self.runningModel = self
+            let activity = try ActivityStore.open(at: source.url, device: source.device)
+            _ = try? activity.pruneCallsOlderThan(days: ActivityStore.retentionDays)
+            self.activity = activity
+            writerStatus = WriterStatus.load(from: source)
+            let cloud = Self.makeMemoryCloud(source: source)
+            self.memoryCloud = cloud
+            self.memoryNotes = MemoryNoteStore(cloud: cloud, source: source)
+            makeConfiguration = configuration
+            window = try source.newest(Self.pageSize)
+            hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
+            isReady = true
+            refreshWorkflows()
+            await refreshAlerts()
+            let sourceChanges = source.changes()
+            sourceListener = Task { [weak self] in
+                for await entry in sourceChanges {
+                    self?.insert(entry)
+                    if let self {
+                        await self.refreshAlerts()
+                        #if os(macOS)
+                            let shouldAlert = entry.kind == .post && entry.post?.suppressMacAlert != true
+                        #else
+                            let shouldAlert = entry.kind == .post && entry.device == source.device
+                        #endif
+                        if shouldAlert, let all = try? source.entries(after: nil),
+                           ChatTimeline(all).isUnacknowledgedPost(entry) {
+                            await self.alertDelivery.show(entry)
+                        }
+                    }
+                    if WorkflowTools.catalogKinds.contains(entry.kind) {
+                        self?.refreshWorkflows()
+                    }
+                    if entry.kind == .forgotten {
+                        // Forget here or on another device: show the redacted entries' new (empty) state.
+                        self?.reloadForgotten(entry)
+                    }
+                    if entry.kind == .memoryUpdated {
+                        self?.writerStatus = WriterStatus.load(from: source)
+                        self?.notesRevision += 1
+                    }
+                }
             }
-            cloudSyncStatus = await syncedChatStore?.status
+            let activityChanges = activity.changes()
+            activityListener = Task { [weak self] in
+                for await _ in activityChanges { self?.activityRevision += 1 }
+            }
+            #if ZWEI_CLOUDKIT
+                if source.url != nil {
+                    let sync = SourceSync(
+                        source: source, engineFactory: CloudKitSyncEngine.factory(),
+                        phonePushEnabled: PostAlerts.phonePushEnabled(for:),
+                        suppressMacAlert: PostAlerts.shouldSuppressMacAlert(for:))
+                    self.sync = sync
+                    try? await sync.start()
+                    try? await sync.syncNow()
+                    let activitySync = ActivitySync(
+                        activity: activity,
+                        engineFactory: CloudKitSyncEngine.factory(recordType: ActivitySyncSchema.callRecordType)
+                    )
+                    self.activitySync = activitySync
+                    try? await activitySync.start()
+                }
+            #endif
+            alertDelegate.onTap = { [weak self] id in
+                Task { @MainActor in
+                    #if os(macOS)
+                        NSApp.activate()
+                        NotificationCenter.default.post(name: PostAlerts.openMainWindow, object: nil)
+                    #endif
+                    try? await self?.sync?.fetchChanges()
+                    self?.jump(to: id)
+                }
+            }
+            await alertDelivery.start(alertDelegate)
+            #if os(macOS) && ZWEI_CLOUDKIT
+                macPresenceLoop = Task {
+                    while !Task.isCancelled {
+                        await PostAlerts.publishMacActivity()
+                        try? await Task.sleep(for: .seconds(30))
+                    }
+                }
+            #endif
             await backfillSyncedClientIDs()
-            isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
+            await refreshGoogleConnectionStatus()
             isXConnected = (try? await KeychainXTokenStore().load()) != nil
             isGitHubConnected = (try? await KeychainGitHubTokenStore().load()) != nil
-            await engine.updateConnections(
-                ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
-            missingSetup = engine.missingSetup
-            let events = await engine.events()
-            for chat in await engine.chats() {
-                messages[chat.id] = try await engine.messages(in: chat.id)
-            }
-            for approval in await engine.pendingApprovals() { approvals[approval.chatID] = approval }
-            listener = Task { [weak self] in
-                for await event in events { self?.apply(event) }
-            }
-            isReady = true
-            Task { _ = await engine.checkMacReachability() }
+            await openEngine()
         } catch {
             lastError = "Zwei could not start: \(error)"
         }
     }
 
-    func apply(_ event: ChatEvent) {
-        switch event {
-        case .chatListChanged(let list):
-            chats = list
-        case .chatDeleted(let chat):
-            messages[chat] = nil
-            pendingUserMessageIDs[chat] = nil
-            preparingReplyChats.remove(chat)
-        case .messageAdded(let message):
-            if message.role == .user, let pendingID = pendingUserMessageIDs.removeValue(forKey: message.chatID),
-                let index = messages[message.chatID]?.lastIndex(where: { $0.id == pendingID })
-            {
-                messages[message.chatID]?[index] = message
-            } else {
-                messages[message.chatID, default: []].append(message)
+    private func refreshAlerts() async {
+        guard let source, let entries = try? source.entries(after: nil) else { return }
+        needsYouCount = projectedNeedsYouCount(entries)
+        await alertDelivery.update(entries, needsYouCount)
+    }
+
+    private func projectedNeedsYouCount(_ entries: [SourceEntry]) -> Int {
+        let timeline = ChatTimeline(entries)
+        return timeline.needsYouPosts.count + openProposals(in: timeline).count
+    }
+
+    /// Opens the runner on the saved Gemini key, if there is one and it is not open yet.
+    private func openEngine() async {
+        guard engine == nil, let source, let makeConfiguration else { return }
+        guard let key = try? await geminiKeyStore.load() else {
+            hasGeminiKey = false
+            return
+        }
+        hasGeminiKey = true
+        do {
+            var configuration = makeConfiguration(source, key)
+            if configuration.notes is EmptyNoteStore, let memoryNotes {
+                configuration.notes = memoryNotes
             }
-            if message.role == .assistant {
-                preparingReplyChats.remove(message.chatID)
+            configuration.connections = TurnRunner.ConnectionStatus(
+                gmailConnected: isGmailConnected, xConnected: isXConnected)
+            if configuration.activity == nil {
+                configuration.activity = activity
             }
-        case .replyDelta(let chat, let id, let delta):
-            guard let index = messages[chat]?.lastIndex(where: { $0.id == id }) else { return }
-            messages[chat]?[index].text += delta
-        case .messageUpdated(let message):
-            guard let index = messages[message.chatID]?.lastIndex(where: { $0.id == message.id }) else { return }
-            messages[message.chatID]?[index] = message
-        case .draftLabelChanged(let chat, let draft):
-            draftLabels[chat] = draft
-        case .chatTierRaised:
-            // The chat list's summaries carry the tier, and a list change follows.
-            break
-        case .toolCalled:
-            break
-        case .approvalRequested(let approval):
-            preparingReplyChats.remove(approval.chatID)
-            approvals[approval.chatID] = approval
-        case .approvalEnded(let id):
-            approvals = approvals.filter { $0.value.id != id }
-        case .macReachabilityChanged(let status):
-            macReachability = status
-        case .setupStatusChanged(let gaps):
-            missingSetup = gaps
+            if configuration.monthlyBudgetUSD == nil {
+                configuration.monthlyBudgetUSD = { AppModel.monthlyBudgetUSD }
+            }
+            if configuration.proposalCloud == nil {
+                configuration.proposalCloud = memoryCloud
+            }
+            configuration.workingContext = AppModel.workingContextPolicy
+            var writer: MemoryWriter?
+            if let memoryNotes, let memoryCloud {
+                writer = MemoryWriter(
+                    MemoryWriter.Configuration(
+                        source: source,
+                        notes: memoryNotes,
+                        cloud: memoryCloud,
+                        providers: configuration.providers,
+                        activity: activity,
+                        monthlyBudgetUSD: { AppModel.monthlyBudgetUSD },
+                        corePlacement: { AppModel.savedCorePlacement }
+                    )
+                )
+            }
+            if let writer {
+                // Compaction drops only what the Writer has passed, and the Writer runs just before it (§2.4, §3.9).
+                configuration.writerCursor = { await writer.cursor() }
+                configuration.prepareForCompaction = { _ = await writer.runNow(reason: .beforeCompaction) }
+            }
+            let engine = try await TurnRunner.open(configuration)
+            self.engine = engine
+            missingSetup = engine.missingSetup
+            if let writer {
+                self.memoryWriter = writer
+                await writer.startMonitoring()
+                writerStatus = await writer.status
+            }
+            startWorkflowRunner(configuration: configuration)
+            let events = await engine.events()
+            listener = Task { [weak self] in
+                for await event in events { self?.apply(event) }
+            }
+        } catch {
+            lastError = "Zwei could not start the Chat: \(error)"
         }
     }
 
-    /// The chip's label for `text`: the engine's label once it has classified this text, else P2 (fail closed).
-    func draftLabel(for text: String, in chat: ChatID) -> DraftLabel? {
-        guard let draft = draftLabels[chat], draft.text == text else { return nil }
-        return draft
+    // MARK: Workflows
+
+    /// Re-folds the Workflows from Source and keeps the Mac's login item in step: registered with the first
+    /// Workflow, unregistered when none are left.
+    private func refreshWorkflows() {
+        guard let source, let catalog = try? WorkflowTools.catalog(source) else { return }
+        workflowCatalog = catalog
+        workflows = catalog.workflows
+        #if os(macOS)
+            loginItemStatus =
+                (try? LoginItemReconciler.reconcile(MainAppLoginItem(), workflowCount: workflows.count))
+                ?? MainAppLoginItem().status
+        #endif
     }
 
-    func messages(in chat: ChatID) -> [ChatMessage] { messages[chat] ?? [] }
-
-    /// Whether the chat's last reply is still being written or about to start.
-    func isReplying(in chat: ChatID) -> Bool {
-        preparingReplyChats.contains(chat) || messages(in: chat).last?.status == .streaming
+    func isWorkflowDraftConfirmed(_ draftID: EntryID) -> Bool {
+        workflowCatalog.isConfirmed(draftID)
     }
 
-    /// Whether a prompt was just sent and the assistant's streaming placeholder has not arrived yet.
-    func isPreparingReply(in chat: ChatID) -> Bool {
-        preparingReplyChats.contains(chat)
+    /// Confirms a Workflow draft card from the Chat.
+    func confirmWorkflowDraft(_ draftID: EntryID) {
+        guard let source else { return }
+        do {
+            try WorkflowTools.confirmDraft(draftID, in: source)
+        } catch {
+            lastError = "Zwei could not confirm the Workflow: \(error.localizedDescription)"
+        }
     }
+
+    func setWorkflowPaused(_ paused: Bool, id: String) {
+        guard let source else { return }
+        do {
+            try WorkflowManagement.setPaused(paused, id: id, in: source)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+        } catch { lastError = error.localizedDescription }
+    }
+
+    @discardableResult
+    func saveWorkflow(_ workflow: Workflow, previewedWatch: WatchSpec? = nil) -> Bool {
+        guard let source else { return false }
+        do {
+            guard try WorkflowTools.catalog(source).workflow(id: workflow.id) != nil else {
+                throw WorkflowManagement.Failure.missingWorkflow
+            }
+            try WorkflowManagement.save(workflow, in: source, previewedWatch: previewedWatch)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    func deleteWorkflow(id: String) {
+        guard let source else { return }
+        do {
+            try WorkflowManagement.delete(id: id, in: source)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+        } catch { lastError = error.localizedDescription }
+    }
+
+    func recentWorkflowRuns(id: String) -> [WorkflowManagement.RecentRun] {
+        guard let source else { return [] }
+        return (try? WorkflowManagement.recentRuns(id: id, in: source, activity: activity)) ?? []
+    }
+
+    /// Preview only: no Watch cursor or handled Item version changes until a Run completes.
+    func previewWatch(_ watch: WatchSpec, workflowID: String) async throws -> [ItemDraft] {
+        let startedAt = Date()
+        let start = ContinuousClock.now
+        var outcome: CallOutcome = .succeeded
+        defer {
+            if let activity {
+                let elapsed = start.duration(to: .now).components
+                let latency = Int(elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000)
+                _ = try? activity.record(ActivityCall(startedAt: startedAt, device: activity.device,
+                    kind: .connector(service: watch.service, operation: "watch_preview"),
+                    source: .watch(workflowID: workflowID,
+                        workflowName: workflows.first { $0.id == workflowID }?.name ?? "Watch preview"),
+                    reference: .watch(workflowID), latencyMs: latency, outcome: outcome))
+            }
+        }
+        do {
+            return try await WatchPoller(gmail: gmailClient, calendar: calendarClient, github: LiveGitHubClient())
+                .preview(watch)
+        } catch {
+            outcome = .failed(reason: "preview_failed")
+            throw error
+        }
+    }
+
+    /// On the Mac, runs due Workflows every minute while the app is open (in the menu bar, window closed or not),
+    /// in this process beside the Chat's runner (§5.7). The iPhone only catches up: overdue Runs run when you open
+    /// the app and from its `BGProcessingTask` (§5.12); claims keep either from posting twice.
+    private func startWorkflowRunner(configuration: TurnRunner.Configuration) {
+        guard workflowRunner == nil, let source, let memoryCloud else { return }
+        let runner = WorkflowRunner(
+            Self.workflowRunnerConfiguration(
+                source: source, notes: configuration.notes, cloud: memoryCloud, activity: activity,
+                chat: configuration, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: LiveGitHubClient())))
+        workflowRunner = runner
+        #if os(macOS)
+            workflowLoop = Task {
+                var lastPoll = Date.distantPast
+                while !Task.isCancelled {
+                    await runner.runDue()
+                    if Date().timeIntervalSince(lastPoll) >= 300 {
+                        await runner.pollWatches()
+                        lastPoll = Date()
+                    }
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
+        #else
+            catchUpWorkflows(checkWatches: true)
+        #endif
+    }
+
+    /// The iPhone: runs overdue Workflow Runs now (on opening the app) and books the background task for the next
+    /// due time.
+    func catchUpWorkflows(checkWatches: Bool = false) {
+        #if os(iOS)
+            guard let runner = workflowRunner, workflowLoop == nil else { return }
+            workflowLoop = Task { [weak self] in
+                await runner.runDue()
+                if checkWatches { await runner.pollWatches() }
+                BackgroundProcessingTask.workflows.schedule(notBefore: runner.nextDueTime(after: Date()))
+                self?.workflowLoop = nil
+            }
+        #endif
+    }
+
+    /// The iPhone: books the Workflows' `BGProcessingTask` for the next due time (cancelled when none is left).
+    func bookWorkflowBackgroundTask() {
+        #if os(iOS)
+            guard let runner = workflowRunner else { return }
+            BackgroundProcessingTask.workflows.schedule(notBefore: runner.nextDueTime(after: Date()))
+        #endif
+    }
+
+    /// How long a Run must be overdue before the iPhone runs it, leaving the Mac its first go (§5.12).
+    nonisolated static let iPhoneOverdueAfter: TimeInterval = 5 * 60
+
+    nonisolated static func workflowRunnerConfiguration(
+        source: SourceStore, notes: any NoteStore, cloud: any MemoryCloudDatabase, activity: ActivityStore?,
+        chat: TurnRunner.Configuration, watchPoller: WatchPoller? = nil
+    ) -> WorkflowRunner.Configuration {
+        #if os(macOS)
+            let overdueAfter: TimeInterval = 0
+            let watchDevice = WorkflowRunner.WatchDevice.mac
+        #else
+            let overdueAfter = iPhoneOverdueAfter
+            let watchDevice = WorkflowRunner.WatchDevice.iPhone
+        #endif
+        return WorkflowRunner.Configuration(
+            source: source, notes: notes, cloud: cloud, providers: chat.providers, tools: chat.tools,
+            writeRegistry: chat.writeRegistry, activity: activity, overdueAfter: overdueAfter, watchPoller: watchPoller,
+            watchDevice: watchDevice)
+    }
+
+    /// The Mac's "Wake Mac for Workflows" guide (§5.8) for the Workflows in force.
+    var wakeMacGuide: WakeMacGuide { WakeMacGuide(workflows: workflows) }
+
+    /// The `pmset` command you said you ran, kept per device.
+    private(set) var appliedWakeCommand: String? = UserDefaults.standard.string(forKey: AppModel.appliedWakeCommandKey)
+
+    /// Records that you ran the guide's command (or, with nil, cancelled it).
+    func markWakeCommandApplied(_ command: String?) {
+        appliedWakeCommand = command
+        UserDefaults.standard.set(command, forKey: Self.appliedWakeCommandKey)
+    }
+
+    nonisolated static let appliedWakeCommandKey = "appliedWakeCommand"
+
+    func apply(_ event: TurnEvent) {
+        switch event {
+        case .entryAdded(let entry):
+            insert(entry)
+        case .replyStarted(let reply):
+            inFlight = reply
+        case .replyDelta(let message, let delta):
+            if inFlight?.message == message { inFlight?.text += delta }
+        case .replyRewritten(let message, let text):
+            if inFlight?.message == message { inFlight?.text = text }
+        case .replyEnded(let message):
+            if inFlight?.message == message { inFlight = nil }
+        case .setupStatusChanged(let gaps):
+            missingSetup = gaps
+        case .toolCalled:
+            break
+        }
+    }
+
+    /// Puts a new entry in its place in the window. Entries outside the current window are left for paging, except
+    /// Reactions targeting an entry currently in the window so they fold immediately.
+    private func insert(_ entry: SourceEntry) {
+        guard !window.contains(where: { $0.id == entry.id }) else { return }
+        let targetsVisible = (entry.kind == .reaction
+            || entry.kind == .proposalConfirm
+            || entry.kind == .proposalCancel
+            || entry.kind == .writeUndo)
+            && entry.target.map { target in window.contains(where: { $0.id == target }) } == true
+        if !targetsVisible {
+            if let first = window.first, hasOlder, SourceEntry.ordered(entry, before: first) { return }
+            if let last = window.last, hasNewer, SourceEntry.ordered(last, before: entry) { return }
+        }
+        let index = window.lastIndex { SourceEntry.ordered($0, before: entry) }.map { $0 + 1 } ?? 0
+        window.insert(entry, at: index)
+    }
+
+    /// Loads the page of Source before the window. Called as the Chat scrolls to its top.
+    func loadOlder() {
+        guard hasOlder, let source, let first = window.first else { return }
+        do {
+            let page = try source.page(before: first.id, limit: Self.pageSize)
+            let reactions = try source.reactions(targeting: page.map(\.id))
+            let existingIDs = Set(window.map(\.id))
+            let additions = (page + reactions).filter { !existingIDs.contains($0.id) }
+            window.append(contentsOf: additions)
+            window.sort(by: SourceEntry.ordered(_:before:))
+            let more = try page.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
+            hasOlder = page.count == Self.pageSize && more
+        } catch {
+            lastError = "Could not load older messages: \(error)"
+        }
+    }
+
+    /// Loads the page of Source after the window when viewing a historical jump window.
+    func loadNewer() {
+        guard hasNewer, let source, let last = window.last else { return }
+        do {
+            let page = try source.page(after: last.id, limit: Self.pageSize)
+            let reactions = try source.reactions(targeting: page.map(\.id))
+            let existingIDs = Set(window.map(\.id))
+            let additions = (page + reactions).filter { !existingIDs.contains($0.id) }
+            window.append(contentsOf: additions)
+            window.sort(by: SourceEntry.ordered(_:before:))
+            let more = try page.last.map { try !source.page(after: $0.id, limit: 1).isEmpty } ?? false
+            hasNewer = page.count == Self.pageSize && more
+        } catch {
+            lastError = "Could not load newer messages: \(error)"
+        }
+    }
+
+    /// Jumps the Chat to `target`, loading a window around it.
+    func jump(to target: EntryID) {
+        guard let source else { return }
+        do {
+            let loaded = try source.window(around: target, before: 50, after: 50)
+            guard !loaded.entries.isEmpty else { return }
+            window = loaded.entries
+            hasOlder = loaded.hasOlder
+            hasNewer = loaded.hasNewer
+            jumpRequest = JumpRequest(entryID: target)
+        } catch {
+            lastError = "Could not jump to message: \(error)"
+        }
+    }
+
+    /// Returns the Chat to the newest page of Source.
+    func jumpToLatest() {
+        guard let source else { return }
+        do {
+            let latest = try source.newest(Self.pageSize)
+            window = latest
+            hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
+            hasNewer = false
+            jumpRequest = nil
+        } catch {
+            lastError = "Could not return to latest messages: \(error)"
+        }
+    }
+
+    /// Appends an emoji Reaction pointing at `target`. Syncs through SourceSync and folds onto `target`.
+    func react(_ emoji: String, to target: EntryID) {
+        guard let source else { return }
+        let trimmed = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            _ = try source.append(.reaction(trimmed, targeting: target))
+        } catch {
+            lastError = "Could not save reaction: \(error)"
+        }
+    }
+
+    /// Runs the palette query against Source.
+    func searchPalette(_ raw: String) -> (query: PaletteQuery, results: [PaletteResult]) {
+        let query = PaletteQuery.parse(raw)
+        guard let source, !query.isEmpty else { return (query, []) }
+        let results = (try? source.searchPalette(query)) ?? []
+        return (query, results)
+    }
+
+    /// Distinct Workflow names in Source, for palette `from:"..."` suggestions.
+    func knownWorkflowNames() -> [String] {
+        (try? source?.knownWorkflowNames()) ?? []
+    }
+
+    /// The Chat as shown: the window folded and grouped by day.
+    var timeline: ChatTimeline { ChatTimeline(window) }
+
+    /// Loads the stored full text for an Item version from Source (for expanding a tool card).
+    func itemContent(for versionID: ItemVersionID) -> ItemContent? {
+        try? source?.itemContent(for: versionID)
+    }
+
+    // MARK: Spend & Activity
+
+    /// Saves the monthly Budget in USD (empty or non-positive clears it).
+    func updateMonthlyBudget(_ text: String) {
+        monthlyBudgetText = text
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "$", with: "")
+        if let value = Double(cleaned), value > 0 {
+            UserDefaults.standard.set(value, forKey: Self.monthlyBudgetUSDKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.monthlyBudgetUSDKey)
+        }
+        activityRevision += 1
+    }
+
+    func currentMonthSpendSummary(at date: Date = Date()) -> SpendSummary {
+        let month = YearMonth.from(date)
+        let budget = Self.monthlyBudgetUSD
+        if let summary = try? activity?.spendSummary(for: month, budgetUSD: budget) {
+            return summary
+        }
+        return SpendSummary(
+            month: month, budgetUSD: budget, totalEstimatedUSD: 0, byCategory: [:], byBrain: [:],
+            routingEstimatedUSD: 0)
+    }
+
+    func activityCalls(matching filter: ActivityFilter = ActivityFilter(), limit: Int = 200) -> [ActivityCall] {
+        (try? activity?.calls(matching: filter, limit: limit)) ?? []
+    }
+
+    func calls(forTurn turnID: EntryID) -> [ActivityCall] {
+        (try? activity?.calls(forTurn: turnID)) ?? []
+    }
+
+    func monthlyBrainTotals() -> [MonthlyBrainTotal] {
+        (try? activity?.monthlyTotals()) ?? []
+    }
+
+    func availableWorkflowsInActivity() -> [(id: String, name: String)] {
+        let calls = (try? activity?.calls(limit: 500)) ?? []
+        var seen: [String: String] = [:]
+        for call in calls {
+            if let id = call.source.workflowID, let name = call.source.workflowName, seen[id] == nil {
+                seen[id] = name
+            }
+        }
+        return seen.map { (id: $0.key, name: $0.value) }.sorted { $0.name < $1.name }
+    }
+
+    /// Whether this device's Turn is running.
+    var isReplying: Bool { inFlight != nil }
+
+    /// Whether the Chat can send: the runner is open.
+    var canSend: Bool { engine != nil }
 
     // MARK: Intents
 
-    func newChat() async -> ChatID? {
-        await perform { try await $0.newChat().id }
+    func send(_ text: String, force: Brain? = nil) {
+        if hasNewer { jumpToLatest() }
+        Task { await perform { try await $0.send(text, force: force) } }
     }
 
-    func rename(_ chat: ChatID, to title: String) {
-        Task { await perform { try await $0.rename(chat, to: title) } }
+    func stop() {
+        Task { await perform { try await $0.stop() } }
     }
 
-    func delete(_ chat: ChatID) {
-        Task { await perform { try await $0.delete(chat) } }
+    func retry() {
+        Task { await perform { try await $0.retry() } }
     }
 
-    func send(_ text: String, label: Tier, in chat: ChatID) {
-        draftLabels[chat] = nil
-        let chosen = preferredModel
-        let optimistic = ChatMessage(
-            chatID: chat, role: .user, text: text, label: label, status: .complete, createdAt: Date())
-        pendingUserMessageIDs[chat] = optimistic.id
-        preparingReplyChats.insert(chat)
-        messages[chat, default: []].append(optimistic)
+    func confirmProposal(_ proposalID: EntryID) {
         Task {
-            let sent = await perform { try await $0.send(text, label: label, preferredModel: chosen, in: chat) }
-            if sent == nil {
-                if pendingUserMessageIDs.removeValue(forKey: chat) == optimistic.id {
-                    messages[chat]?.removeAll { $0.id == optimistic.id }
-                }
-                preparingReplyChats.remove(chat)
+            let outcome = await perform { try await $0.confirmProposal(proposalID) }
+            switch outcome {
+            case .alreadyClaimed(let device):
+                proposalsClaimedElsewhere[proposalID] = .confirmed(by: device, at: Date())
+            case .completedElsewhere(let device):
+                proposalsClaimedElsewhere[proposalID] = .completedElsewhere(by: device)
+            default:
+                break
+            }
+            if let source, let entries = try? source.entries(after: nil) {
+                needsYouCount = projectedNeedsYouCount(entries)
+                await alertDelivery.update(entries, needsYouCount)
             }
         }
     }
 
-    /// The models currently available to pick from in the chat composer.
-    var availablePickerModels: [ModelID] {
-        var list: [ModelID] = []
-        if isOpenRouterKeyConfigured {
-            list.append(contentsOf: openRouterModels.map(ModelID.openRouter))
+    /// A Proposal's state in the Chat: from Source, or confirmed elsewhere when another device won the claim.
+    func proposalState(_ proposalID: EntryID, in timeline: ChatTimeline) -> ProposalState {
+        let state = timeline.proposalState(for: proposalID)
+        if state.isOpen, let claimed = proposalsClaimedElsewhere[proposalID] {
+            return claimed
         }
-        let trimmedMac = lmStudioModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedMac.isEmpty, LMStudio.normalizedBaseURL(from: lmStudioAddress) != nil {
-            list.append(.lmStudio(trimmedMac))
-        }
-        if Self.privateCloudCompute == .entitled {
-            list.append(.applePrivateCloudCompute)
-        }
-        if localGemmaState.isReady {
-            list.append(localGemmaSpec.modelID)
-        }
-        list.append(.appleOnDevice)
-        return list
+        return state
     }
 
-    /// Downloads (if needed) and loads the platform's on-device Gemma 4 model into memory.
-    func downloadLocalGemma() {
-        guard localGemmaTask == nil else { return }
-        localGemmaState = .downloading(progress: 0)
-        #if os(iOS)
-            UIApplication.shared.isIdleTimerDisabled = true
-        #endif
-        localGemmaTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.localGemmaTask = nil
-                #if os(iOS)
-                    UIApplication.shared.isIdleTimerDisabled = false
-                #endif
-            }
-            do {
-                try await self.mlxModelStore.load { [weak self] progress in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        if case .downloading = self.localGemmaState {
-                            self.localGemmaState = progress >= 0.99 ? .loading : .downloading(progress: progress)
-                        }
-                    }
-                }
-                self.localGemmaState = .ready
-                await self.engine?.updateLocalGemmaModel(self.localGemmaSpec.modelID)
-            } catch is CancellationError {
-                self.localGemmaState = .notDownloaded
-            } catch {
-                self.localGemmaState = .failed(error.localizedDescription)
-            }
-        }
+    /// Open Proposal cards shown by the Chat's Needs you tray.
+    func openProposals(in timeline: ChatTimeline) -> [SourceEntry] {
+        timeline.openProposals.filter { proposalState($0.id, in: timeline).isOpen }
     }
 
-    /// Cancels an in-progress Gemma 4 download.
-    func cancelLocalGemmaDownload() {
-        localGemmaTask?.cancel()
-        localGemmaTask = nil
-        localGemmaState = .notDownloaded
+    func cancelProposal(_ proposalID: EntryID) {
+        Task { await perform { try await $0.cancelProposal(proposalID) } }
     }
 
-    /// Unloads and deletes cached Gemma 4 weights from disk.
-    func deleteLocalGemma() async {
-        localGemmaTask?.cancel()
-        localGemmaTask = nil
-        await mlxModelStore.unloadAndDelete()
-        localGemmaState = .notDownloaded
-        if preferredModel == localGemmaSpec.modelID {
-            preferredModel = nil
-        }
-        await engine?.updateLocalGemmaModel(nil)
+    func retryProposal(_ proposalID: EntryID) {
+        Task { _ = await perform { try await $0.retryProposal(proposalID) } }
     }
 
-    /// Labels the draft as it is typed. Call it debounced.
-    func labelDraft(_ text: String, in chat: ChatID) async {
-        guard let engine else { return }
-        await engine.labelDraft(text, in: chat)
+    func undoWrite(writeID: UUID, in resultEntryID: EntryID) {
+        Task { await perform { try await $0.undoWrite(writeID: writeID, in: resultEntryID) } }
     }
 
-    /// Flips the chip. Lowering needs `confirmed`, which the view asks for.
-    func relabel(to tier: Tier, confirmed: Bool = false, in chat: ChatID) {
-        Task { await perform { try await $0.relabel(to: tier, confirmed: confirmed, in: chat) } }
-    }
+    // MARK: Gemini key
 
-    func stop(in chat: ChatID) {
-        Task { await perform { try await $0.stop(in: chat) } }
-    }
-
-    func retry(in chat: ChatID) {
-        Task { await perform { try await $0.retry(in: chat) } }
-    }
-
-    /// Whether the chat's last answer was written by an inbuilt on-device model and can be forked to the Mac model.
-    func canForkToMac(in chat: ChatID) -> Bool {
-        guard !isReplying(in: chat) else { return false }
-        let trimmedMac = lmStudioModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedMac.isEmpty, LMStudio.normalizedBaseURL(from: lmStudioAddress) != nil else { return false }
-        guard let last = messages(in: chat).last, last.role == .assistant, last.status == .complete,
-            let author = last.author
-        else { return false }
-        return author == .appleOnDevice || author.provider == ModelID.localProvider
-    }
-
-    /// Forks the conversation to the Mac model, archiving the older conversation on record in the backend.
-    func forkToMac(in chat: ChatID) async -> ChatID? {
-        guard let engine else { return nil }
-        guard let forked = await perform({ try await $0.forkToMac(in: chat) }) else { return nil }
-        if let loaded = try? await engine.messages(in: forked.id) {
-            messages[forked.id] = loaded
-        }
-        return forked.id
-    }
-
-    func moveP2StepUp(_ step: P2RouteStep) async {
-        guard let idx = p2ModelOrder.firstIndex(of: step), idx > 0 else { return }
-        p2ModelOrder.swapAt(idx, idx - 1)
-        Self.saveP2ModelOrder(p2ModelOrder)
-        await engine?.updateP2ModelOrder(p2ModelOrder)
-    }
-
-    func moveP2StepDown(_ step: P2RouteStep) async {
-        guard let idx = p2ModelOrder.firstIndex(of: step), idx + 1 < p2ModelOrder.count else { return }
-        p2ModelOrder.swapAt(idx, idx + 1)
-        Self.saveP2ModelOrder(p2ModelOrder)
-        await engine?.updateP2ModelOrder(p2ModelOrder)
-    }
-
-    /// The chat's tier: P2 once anything sensitive has been in it. It never falls.
-    func tier(of chat: ChatID) -> Tier { chats.first { $0.id == chat }?.tier ?? .p1 }
-
-    /// Approves the one OpenRouter call the chat's approval card shows.
-    func approve(_ approval: ApprovalRequest) {
-        Task { await perform { try await $0.approve(approval.id) } }
-    }
-
-    /// Denies the OpenRouter call the chat's approval card shows; the reply ends without an answer.
-    func deny(_ approval: ApprovalRequest) {
-        Task { await perform { try await $0.deny(approval.id) } }
-    }
-
-    /// Re-asks the chat's last question of a stronger model (OpenRouter), replacing the answer.
-    func askStronger(in chat: ChatID) {
-        Task { await perform { try await $0.askStronger(in: chat) } }
-    }
-
-    /// Whether the chat's last answer can be re-asked of a stronger model: a settled answer in a P0 or P1
-    /// chat that OpenRouter did not already write. The engine has the final say.
-    func canAskStronger(in chat: ChatID) -> Bool {
-        let messages = messages(in: chat)
-        guard let last = messages.last, last.role == .assistant, last.status != .streaming,
-            last.author?.provider != ModelID.openRouterProvider,
-            messages.contains(where: { $0.role == .user })
-        else { return false }
-        return tier(of: chat) < .p2
-    }
-
-    /// Whether an OpenRouter API key is currently stored in the Keychain.
-    var isOpenRouterKeyConfigured: Bool { !missingSetup.contains(.openRouterKeyMissing) }
-
-    /// Picks up chats and audit records other devices changed, refreshes connection status and Mac reachability.
-    func refresh() async {
-        guard let engine else { return }
-        // A failed refresh (offline, no iCloud account) is retried next time; it is not worth an alert.
-        try? await engine.refresh()
-        if let syncedAudit = auditLog as? SyncedAuditLog {
-            await syncedAudit.refresh()
-        }
-        cloudSyncStatus = await syncedChatStore?.status
-        isGmailConnected = (try? await gmailOAuth.isConnected()) ?? isGmailConnected
-        isXConnected = (try? await KeychainXTokenStore().load()) != nil
-        isGitHubConnected = (try? await KeychainGitHubTokenStore().load()) != nil
-        await syncConnectionStatusToEngine()
-        _ = await engine.checkMacReachability()
-    }
-
-    /// Manually triggers an immediate iCloud sync and updates `cloudSyncStatus`.
-    func syncNow() async {
-        guard !isSyncingNow else { return }
-        isSyncingNow = true
-        defer { isSyncingNow = false }
-        await refresh()
-    }
-
-    /// Probes the configured Mac LM Studio server now and captures any diagnostic message.
-    func checkMacReachability() async {
-        guard let engine else { return }
-        _ = await engine.checkMacReachability()
-        if let config = Self.lmStudioConfiguration(address: lmStudioAddress, model: lmStudioModel) {
-            let result = await config.probeWithDiagnostics()
-            lmStudioDiagnostic = result.detail
-        }
-    }
-
-    /// Fetches available models from an LM Studio address (`GET <base>/v1/models`) without requiring a saved model
-    /// name first.
-    func fetchLMStudioModels(address: String) async {
-        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        isFetchingLMStudioModels = true
-        lmStudioDiagnostic = nil
-        defer { isFetchingLMStudioModels = false }
+    /// Saves the Gemini key to the Keychain (an empty one removes it) and opens the runner if it can now.
+    func setGeminiKey(_ key: String) async {
         do {
-            let baseURL = try LMStudio.validatedBaseURL(from: trimmed)
-            let fetched = try await LMStudio.fetchModels(baseURL: baseURL)
-            lmStudioAvailableModels = fetched
-            if fetched.isEmpty {
-                lmStudioDiagnostic = "Connected, but no models are loaded in LM Studio."
+            try await geminiKeyStore.save(key)
+            hasGeminiKey = (try await geminiKeyStore.load()) != nil
+            if hasGeminiKey {
+                await openEngine()
+            } else if let engine {
+                // The runner keeps the key it opened with; closing it means no Turn runs without a key.
+                await memoryWriter?.stopMonitoring()
+                memoryWriter = nil
+                try? await engine.close()
+                self.engine = nil
+                listener?.cancel()
+                inFlight = nil
             }
         } catch {
-            lmStudioAvailableModels = []
-            lmStudioDiagnostic = error.localizedDescription
+            lastError = "Could not save the Gemini key: \(error.localizedDescription)"
         }
     }
 
-    /// Saves the Mac LM Studio address and model and updates the running engine live.
-    func updateLMStudio(address: String, model: String) async {
-        let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        lmStudioAddress = trimmedAddress
-        lmStudioModel = trimmedModel
-        UserDefaults.standard.set(trimmedAddress, forKey: Self.lmStudioAddressKey)
-        UserDefaults.standard.set(trimmedModel, forKey: Self.lmStudioModelKey)
-        if !trimmedAddress.isEmpty {
-            do {
-                _ = try LMStudio.validatedBaseURL(from: trimmedAddress)
-                lmStudioDiagnostic = nil
-            } catch {
-                lmStudioDiagnostic = error.localizedDescription
-            }
-        } else {
-            lmStudioDiagnostic = nil
-        }
-        let config = Self.lmStudioConfiguration(address: trimmedAddress, model: trimmedModel)
-        await perform { try await $0.configureLMStudio(config) }
-        if let config {
-            let result = await config.probeWithDiagnostics()
-            lmStudioDiagnostic = result.detail
-        }
-        if let engine { missingSetup = engine.missingSetup }
+    // MARK: Working context
+
+    /// Saves "Memory in prompt". Takes effect from the next Turn and the next Writer run.
+    func updateCorePlacement(_ placement: CorePlacement) {
+        corePlacement = placement
+        UserDefaults.standard.set(placement.rawValue, forKey: Self.corePlacementKey)
     }
 
-    /// Fetches the public catalog of models from OpenRouter (`GET https://openrouter.ai/api/v1/models`).
-    func fetchOpenRouterCatalog() async {
-        isFetchingOpenRouterModels = true
-        openRouterFetchError = nil
-        defer { isFetchingOpenRouterModels = false }
-        do {
-            openRouterCatalog = try await OpenRouter.fetchModels()
-        } catch {
-            openRouterFetchError = error.localizedDescription
-        }
+    /// Saves the cache-idle threshold in minutes (at least 1). Takes effect from the next Turn.
+    func updateCacheIdleMinutes(_ minutes: Int) {
+        let clamped = max(1, minutes)
+        cacheIdleMinutes = clamped
+        UserDefaults.standard.set(clamped, forKey: Self.cacheIdleMinutesKey)
     }
 
-    /// Saves the ordered OpenRouter model list and applies it live (no relaunch needed).
-    func setOpenRouterModels(_ models: [String]) async {
-        var seen = Set<String>()
-        let cleaned = models
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && seen.insert($0).inserted }
-        let effective = cleaned.isEmpty ? ["anthropic/claude-sonnet-4.5"] : cleaned
-        openRouterModels = effective
-        openRouterModelsText = effective.joined(separator: "\n")
-        UserDefaults.standard.set(openRouterModelsText, forKey: Self.openRouterModelsKey)
-        await perform { try await $0.configureOpenRouterModels(effective) }
-        if let engine { missingSetup = engine.missingSetup }
-    }
-
-    func addOpenRouterModel(_ id: String) async {
-        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !openRouterModels.contains(trimmed) else { return }
-        await setOpenRouterModels(openRouterModels + [trimmed])
-    }
-
-    func removeOpenRouterModel(_ id: String) async {
-        let remaining = openRouterModels.filter { $0 != id }
-        guard !remaining.isEmpty else { return }
-        if preferredModel == .openRouter(id) { preferredModel = nil }
-        await setOpenRouterModels(remaining)
-    }
-
-    func moveOpenRouterModelUp(_ id: String) async {
-        guard let index = openRouterModels.firstIndex(of: id), index > 0 else { return }
-        var copy = openRouterModels
-        copy.swapAt(index, index - 1)
-        await setOpenRouterModels(copy)
-    }
-
-    /// Saves the ordered OpenRouter model list from multiline text and applies it live.
-    func updateOpenRouterModels(_ text: String) {
-        openRouterModelsText = text
-        let parsed = Self.parseOpenRouterModels(text)
-        openRouterModels = parsed
-        UserDefaults.standard.set(text, forKey: Self.openRouterModelsKey)
-        Task {
-            await perform { try await $0.configureOpenRouterModels(parsed) }
-            if let engine { missingSetup = engine.missingSetup }
-        }
-    }
+    // MARK: Connections
 
     /// Saves the maximum number of X posts read per user request. Takes effect immediately.
     func updateXPostsReadCap(_ cap: Int) {
@@ -553,13 +785,6 @@ final class AppModel {
         UserDefaults.standard.set(id, forKey: Self.xClientIDKey)
     }
 
-    /// Saves the OpenRouter key to the Keychain (synced through iCloud Keychain), or removes it when empty.
-    func setOpenRouterKey(_ key: String) async {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        await perform { try await $0.setOpenRouterKey(trimmed.isEmpty ? nil : trimmed) }
-        if let engine { missingSetup = engine.missingSetup }
-    }
-
     /// Checks whether X tokens are currently stored in the Keychain.
     func refreshXConnectionStatus() async {
         isXConnected = (try? await KeychainXTokenStore().load()) != nil
@@ -569,7 +794,7 @@ final class AppModel {
     private func syncConnectionStatusToEngine() async {
         guard let engine else { return }
         await engine.updateConnections(
-            ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
+            TurnRunner.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
         missingSetup = engine.missingSetup
     }
 
@@ -636,7 +861,13 @@ final class AppModel {
         }
     }
 
-    /// Connects Gmail via Google Sign-In / OAuth 2.0 with PKCE (`gmail.readonly` only).
+    private func refreshGoogleConnectionStatus() async {
+        isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
+        isCalendarConnected = (try? await gmailOAuth.hasScope(GmailOAuth.calendarEventsScope)) ?? false
+        needsGoogleReconsent = (try? await gmailOAuth.needsReconsent()) ?? false
+    }
+
+    /// Connects Google (Gmail + Calendar) via OAuth 2.0 with PKCE using the parameterised default scopes.
     func connectGmail(clientID: String) async {
         let trimmed = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -654,7 +885,7 @@ final class AppModel {
             let callbackURL = try await webAuthSession.authenticate(
                 url: authRequest.url, callbackScheme: config.callbackScheme)
             _ = try await gmailOAuth.handleCallback(url: callbackURL, matching: authRequest)
-            isGmailConnected = true
+            await refreshGoogleConnectionStatus()
             await syncConnectionStatusToEngine()
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
             // User dismissed the sign-in sheet; no alert needed.
@@ -665,6 +896,18 @@ final class AppModel {
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    /// One-off re-consent for existing Gmail-only users to grant Google Calendar access.
+    func reconsentGoogle() async {
+        let localID = gmailClientIDText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveID: String
+        if !localID.isEmpty {
+            effectiveID = localID
+        } else {
+            effectiveID = (try? await gmailOAuth.storedClientID()) ?? ""
+        }
+        await connectGmail(clientID: effectiveID)
     }
 
     /// Saves a GitHub Personal Access Token to the iCloud-synced Keychain, or removes it when empty.
@@ -688,69 +931,23 @@ final class AppModel {
         await setGitHubToken("")
     }
 
-    /// Disconnects Gmail and removes its tokens from the Keychain.
+    /// Disconnects Google (Gmail and Calendar) and removes its tokens from the Keychain.
     func disconnectGmail() async {
         do {
             try await gmailOAuth.disconnect()
-            isGmailConnected = false
+            await refreshGoogleConnectionStatus()
             await syncConnectionStatusToEngine()
         } catch {
             lastError = error.localizedDescription
         }
     }
 
-    /// Every audit record, newest first.
-    func auditRecords() async -> [AuditRecord] {
-        do {
-            return try await auditLog?.records().reversed() ?? []
-        } catch {
-            lastError = "The audit log could not be read: \(error)"
-            return []
-        }
-    }
 
-    /// Lists recent Gmail messages for the email summary comparison screen (read-only).
-    func listRecentEmails(maxResults: Int = 30) async throws -> [GmailMessageSummary] {
-        try await gmailClient.listRecentMessages(maxResults: maxResults)
-    }
-
-    /// Reads a single Gmail message by ID (read-only), recording any failure on `lastError`.
-    func readEmail(id: String) async -> GmailMessage? {
-        do {
-            return try await gmailClient.readMessage(id: id)
-        } catch {
-            lastError = error.localizedDescription
+    private func perform<T>(_ intent: (TurnRunner) async throws -> T) async -> T? {
+        guard let engine else {
+            lastError = "Add your Gemini key in Settings to chat."
             return nil
         }
-    }
-
-    /// Summarises a single email on the requested Apple model (on-device or PCC only; never OpenRouter).
-    func summariseEmail(_ email: GmailMessage, on target: SummaryTarget) async -> EmailSummaryResult? {
-        guard let engine else { return nil }
-        return await engine.summariseEmail(email, on: target)
-    }
-
-    /// Appends one content-free rating record to the local rating store.
-    func saveSummaryRating(_ record: SummaryRatingRecord) async {
-        do {
-            try await summaryRatingStore.append(record)
-        } catch {
-            lastError = "Could not save rating: \(error)"
-        }
-    }
-
-    /// Every saved email summary rating, oldest first.
-    func summaryRatings() async -> [SummaryRatingRecord] {
-        do {
-            return try await summaryRatingStore.records()
-        } catch {
-            lastError = "Could not load summary ratings: \(error)"
-            return []
-        }
-    }
-
-    private func perform<T>(_ intent: (ChatEngine) async throws -> T) async -> T? {
-        guard let engine else { return nil }
         do {
             return try await intent(engine)
         } catch {
@@ -758,134 +955,207 @@ final class AppModel {
             return nil
         }
     }
+
+    // MARK: Library
+
+    /// Core, if it exists yet.
+    func coreNote() -> TopicNote? {
+        _ = notesRevision
+        return try? memoryNotes?.core()
+    }
+
+    /// All Topic notes other than Core, most recently updated first.
+    func topicNotes() -> [TopicNote] {
+        _ = notesRevision
+        return ((try? memoryNotes?.topicNotes()) ?? []).sorted { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+    }
+
+    /// Looks up a note (including Core) by id or title.
+    func note(named name: String) -> TopicNote? {
+        _ = notesRevision
+        return try? memoryNotes?.note(named: name)
+    }
+
+    /// Rebuilds Links (the only derived view shown in the Library: `[[Note]]` links and backlinks).
+    func noteLinks() -> LinksView {
+        _ = notesRevision
+        guard let memoryNotes else { return LinksView() }
+        return (try? LinksView.rebuild(from: memoryNotes)) ?? LinksView()
+    }
+
+    /// Parses `note` into a ``NoteDocument`` with numbered citations, `✎` hand edits, `[[Note]]` links and backlinks.
+    func noteDocument(for note: TopicNote, links: LinksView? = nil) -> NoteDocument {
+        _ = notesRevision
+        let resolvedLinks = links ?? noteLinks()
+        let store = source
+        return NoteDocument.parse(note: note, links: resolvedLinks) { entryID in
+            try? store?.entry(entryID)
+        }
+    }
+
+    /// Returns the id of a note citing `entryID`, if any (used by "Show in Library" from the Chat).
+    func noteID(citing entryID: EntryID) -> String? {
+        let links = noteLinks()
+        guard let candidates = links.notesByCitation[entryID], !candidates.isEmpty else { return nil }
+        return candidates.first(where: { $0 != TopicNote.coreID }) ?? candidates.first
+    }
+
+    /// Refreshes Topic notes, Core and Writer status from CloudKit.
+    func refreshLibrary() async {
+        if let memoryNotes {
+            _ = try? await memoryNotes.refresh()
+        }
+        if let memoryWriter {
+            writerStatus = await memoryWriter.status
+        } else if let source {
+            writerStatus = WriterStatus.load(from: source)
+        }
+        notesRevision += 1
+    }
+
+    /// Hand-edits one line of a Topic note or Core: appends a `.handEdit` Source entry ("Your edit") and replaces
+    /// that line's citations with it.
+    @discardableResult
+    func editNoteLine(note: TopicNote, lineIndex: Int, newText: String) async throws -> HandEditResult {
+        guard let source, let memoryNotes else {
+            throw MemoryStoreError.invalidRecord(noteID: note.id)
+        }
+        let result = try await NoteHandEditor.editLine(
+            in: note,
+            lineIndex: lineIndex,
+            newText: newText,
+            source: source,
+            notes: memoryNotes
+        )
+        notesRevision += 1
+        return result
+    }
+
+    // MARK: Forget
+
+    /// What forgetting `target` would do, for the preview sheet. `nil` (with ``lastError`` set) if it can't be
+    /// worked out.
+    func forgetPreview(for target: ForgetTarget) -> ForgetPreview? {
+        guard let source, let memoryNotes else { return nil }
+        do {
+            return try Forget.preview(target, source: source, notes: memoryNotes)
+        } catch {
+            lastError = error.localizedDescription
+            return nil
+        }
+    }
+
+    /// Carries out a previewed Forget: redacts Source (syncing the marker), removes the lines from every note, and
+    /// refreshes the Chat and Library. Can't be undone.
+    func confirmForget(_ preview: ForgetPreview) async {
+        guard let source, let memoryNotes else { return }
+        do {
+            try await Forget.confirm(preview, source: source, notes: memoryNotes)
+            notesRevision += 1
+            try? await sync?.sendChanges()
+        } catch {
+            lastError = "Forget did not finish: \(error.localizedDescription)"
+        }
+    }
+
+    /// Replaces window entries a Forgotten marker redacted with their redacted versions.
+    private func reloadForgotten(_ marker: SourceEntry) {
+        guard let source, let ids = marker.forget.map({ Set($0.entryIDs) }) else { return }
+        for index in window.indices where ids.contains(window[index].id) {
+            if let redacted = try? source.entry(window[index].id) { window[index] = redacted }
+        }
+        notesRevision += 1
+    }
 }
 
 extension AppModel {
-    /// The iCloud container chats sync through.
-    static let cloudKitContainer = "iCloud.com.tejaskale.zwei"
-
-    /// Whether this build was compiled with CloudKit chat sync enabled (requires a signed build).
-    static var isCloudSyncEnabled: Bool {
-        #if ZWEI_CLOUDKIT
-            true
-        #else
-            false
-        #endif
-    }
-
-    /// The app's engine: Apple's models, chats as JSON files and the kit's working state in Application Support.
-    ///
-    /// Signed builds sync chats through the iCloud private database. Unsigned builds (`CODE_SIGNING_ALLOWED=NO`) lack
-    /// the iCloud entitlement, without which CloudKit crashes the app, so `project.yml` compiles them without
-    /// `ZWEI_CLOUDKIT` and they keep chats on the device only.
-    func liveConfiguration() throws -> ChatEngine.Configuration {
+    /// This device's Zwei file in Application Support: Source, its FTS5 index and the kit's working state. Never
+    /// synced as a file (Source syncs entry by entry through CloudKit, #50).
+    static func liveSource() throws -> SourceStore {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         ).appendingPathComponent("Zwei", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        summaryRatingStore = JSONLinesSummaryRatingStore(
-            file: support.appendingPathComponent("summary-ratings.jsonl"))
-        let local = JSONFileChatStore(directory: support.appendingPathComponent("Chats", isDirectory: true))
-        let localAudit = JSONLinesAuditLog(file: support.appendingPathComponent("audit-log.jsonl"))
-        #if ZWEI_CLOUDKIT
-            let cloud = CloudKitDatabase(containerIdentifier: Self.cloudKitContainer)
-            let store: any ChatStore = SyncedChatStore(local: local, cloud: cloud)
-            let auditLog: any AuditLog = SyncedAuditLog(local: localAudit, cloud: cloud)
-        #else
-            let store: any ChatStore = local
-            let auditLog: any AuditLog = localAudit
-        #endif
-        return ChatEngine.Configuration(
-            store: store,
-            workingState: .sqlite(support.appendingPathComponent("working-state.sqlite")),
-            providers: .apple,
-            routing: .byTier(privateCloudCompute: Self.privateCloudCompute),
-            labelling: Labelling(
-                classifier: OnDeviceClassifier(),
-                // Training examples hold message text: device-local, never synced.
-                examples: JSONLinesTrainingExampleStore(url: support.appendingPathComponent("training-examples.jsonl"))),
-            openRouter: OpenRouter(models: Self.openRouterModels),
-            lmStudio: Self.lmStudioConfiguration,
-            localRunner: mlxModelStore,
-            p2ModelOrder: p2ModelOrder,
-            // The OpenRouter key: Keychain only, synced through iCloud Keychain.
-            credentials: .keychain(service: "com.tejaskale.zwei.models"),
-            auditLog: auditLog,
+        let store = try SourceStore.open(at: support.appendingPathComponent("Zwei.sqlite"), device: deviceID)
+        _ = try? SourceSync.deleteLegacyLocalFilesOnce(in: support, store: store)
+        return store
+    }
+
+    /// The runner on Gemini, with the connector read and Write tools.
+    func liveConfiguration(source: SourceStore, geminiKey: String) -> TurnRunner.Configuration {
+        let xClient = LiveXClient(oauthProvider: { AppModel.xOAuth })
+        let githubClient = LiveGitHubClient()
+        let writeRegistry = WriteToolRegistry(
+            gmail: gmailClient as? any GmailWriteClient,
+            calendar: calendarClient as? any CalendarWriteClient,
+            github: githubClient,
+            x: xClient
+        )
+        return TurnRunner.Configuration(
+            source: source,
+            providers: .gemini(apiKey: geminiKey),
             tools: GmailTools.tools(client: gmailClient)
+                + CalendarTools.tools(client: calendarClient)
                 + XTools.make(
-                    client: LiveXClient(oauthProvider: { AppModel.xOAuth }),
+                    client: xClient,
                     postsReadCap: { AppModel.xPostsReadCap }
                 )
-                + GitHubTools.make(client: LiveGitHubClient()),
-            connections: ChatEngine.ConnectionStatus(gmailConnected: isGmailConnected, xConnected: isXConnected))
+                + GitHubTools.make(client: githubClient)
+                + WorkflowTools.make(source: source, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: githubClient)),
+            writeRegistry: writeRegistry,
+            proposalCloud: memoryCloud)
     }
 
-    /// Whether this build holds Apple's Private Cloud Compute entitlement. Its key is not known until Apple grants it,
-    /// so builds declare it with the `ZWEI_PCC` compilation condition (see docs/dev.md); without it P0 and P1 go to
-    /// OpenRouter and Settings says so.
-    static var privateCloudCompute: ChatEngine.Configuration.PrivateCloudComputeAccess {
-        #if ZWEI_PCC
-            .entitled
-        #else
-            .missingEntitlement
-        #endif
-    }
-
-    /// The OpenRouter models, most preferred first, as set in Settings.
-    static var openRouterModels: [String] {
-        parseOpenRouterModels(UserDefaults.standard.string(forKey: openRouterModelsKey) ?? "")
-    }
-
-    static func parseOpenRouterModels(_ text: String) -> [String] {
-        let models = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        return models.isEmpty ? ["anthropic/claude-sonnet-4.5"] : models
+    /// This device's id on the Source entries it writes: made once and kept in UserDefaults, which is per device.
+    static var deviceID: DeviceID {
+        let key = "sourceDeviceID"
+        if let saved = UserDefaults.standard.string(forKey: key) { return DeviceID(saved) }
+        let made = UUID().uuidString
+        UserDefaults.standard.set(made, forKey: key)
+        return DeviceID(made)
     }
 
     static let docsURL = URL(string: "https://tejas-kale.github.io/Zwei/")!
-    static let modelsDocsURL = URL(string: "https://tejas-kale.github.io/Zwei/models/")!
     static let connectionsDocsURL = URL(string: "https://tejas-kale.github.io/Zwei/connections/")!
-
-    static let openRouterModelsKey = "openRouterModels"
-    static let lmStudioAddressKey = "lmStudioAddress"
-    static let lmStudioModelKey = "lmStudioModel"
-
-    /// Default LM Studio address: local LM Studio on Mac (including iOS-on-Mac), empty on iPhone/iPad until a
-    /// Tailscale address is entered.
-    static var defaultLMStudioAddress: String {
-        LMStudio.defaultAllowLoopback ? LMStudio.localDefaultAddress : ""
-    }
-
-    /// The configured Mac LM Studio provider, or `nil` when either address or model is not set.
-    static var lmStudioConfiguration: LMStudio? {
-        let address = UserDefaults.standard.string(forKey: lmStudioAddressKey) ?? defaultLMStudioAddress
-        let model = UserDefaults.standard.string(forKey: lmStudioModelKey) ?? ""
-        return lmStudioConfiguration(address: address, model: model)
-    }
-
-    static func lmStudioConfiguration(address: String, model: String) -> LMStudio? {
-        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedModel.isEmpty, let url = LMStudio.normalizedBaseURL(from: address) else { return nil }
-        return LMStudio(baseURL: url, model: trimmedModel)
-    }
+    static let geminiKeyURL = URL(string: "https://aistudio.google.com/apikey")!
 
     nonisolated static let xClientIDKey = "xClientID"
     nonisolated static let xPostsReadCapKey = "xPostsReadCap"
-    nonisolated static let p2ModelOrderKey = "zwei.p2ModelOrder"
+    nonisolated static let monthlyBudgetUSDKey = "monthlyBudgetUSD"
+    nonisolated static let corePlacementKey = "corePlacement"
+    nonisolated static let cacheIdleMinutesKey = "cacheIdleMinutes"
 
-    nonisolated static func loadP2ModelOrder(from defaults: UserDefaults = .standard) -> [P2RouteStep] {
-        guard let raw = defaults.stringArray(forKey: p2ModelOrderKey) else { return P2RouteStep.defaultOrder }
-        var steps = raw.compactMap(P2RouteStep.init(rawValue:))
-        for fallback in P2RouteStep.defaultOrder where !steps.contains(fallback) {
-            steps.append(fallback)
-        }
-        return steps
+    /// "Memory in prompt" as set in Settings; B (Core in the "memory updated" entry) by default.
+    nonisolated static var savedCorePlacement: CorePlacement {
+        UserDefaults.standard.string(forKey: corePlacementKey).flatMap(CorePlacement.init(rawValue:)) ?? .default
     }
 
-    nonisolated static func saveP2ModelOrder(_ order: [P2RouteStep], to defaults: UserDefaults = .standard) {
-        defaults.set(order.map(\.rawValue), forKey: p2ModelOrderKey)
+    /// The cache-idle threshold in minutes as set in Settings; 60 by default.
+    nonisolated static var savedCacheIdleMinutes: Int {
+        let saved = UserDefaults.standard.integer(forKey: cacheIdleMinutesKey)
+        return saved > 0 ? saved : Int(WorkingContextPolicy.defaultCacheIdleThreshold / 60)
+    }
+
+    /// The working context policy, reading both settings at each Turn.
+    nonisolated static var workingContextPolicy: WorkingContextPolicy {
+        WorkingContextPolicy(
+            cacheIdleThreshold: { TimeInterval(AppModel.savedCacheIdleMinutes * 60) },
+            corePlacement: { AppModel.savedCorePlacement })
     }
     nonisolated static let xRedirectURI = URL(string: "zwei://oauth/x")!
+
+    /// Monthly Budget in USD as entered in Settings → Spend, or `nil` if unset.
+    nonisolated static var monthlyBudgetUSD: Double? {
+        let saved = UserDefaults.standard.double(forKey: monthlyBudgetUSDKey)
+        return saved > 0 ? saved : nil
+    }
+
+    private static func formatBudgetInput(_ value: Double) -> String {
+        value.rounded() == value ? String(Int(value)) : String(format: "%.2f", value)
+    }
 
     /// Maximum X posts read per user request, as set in Settings. Takes effect immediately.
     nonisolated static var xPostsReadCap: Int {
@@ -913,18 +1183,108 @@ extension AppModel {
         (UserDefaults.standard.string(forKey: gmailClientIDKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// A model on a scripted fake, for previews.
-    static func preview() -> AppModel {
-        let model = AppModel()
-        let apple = ScriptedProvider(id: "apple", models: ["on-device", "private-cloud-compute"], tokensPerSecond: 30)
-        apple.script(.text("Here is a streamed answer from the fake Private Cloud Compute model."))
-        Task {
-            await model.start {
-                ChatEngine.Configuration(
-                    store: InMemoryChatStore(), workingState: .inMemory, providers: .scripted([apple]),
-                    routing: .byTier(privateCloudCompute: .entitled))
+    /// What every iOS `BGProcessingTask` opens: the Gemini key, Source, the memory cloud, notes and Activity.
+    struct BackgroundSetup {
+        let key: String
+        let source: SourceStore
+        let cloud: any MemoryCloudDatabase
+        let notes: MemoryNoteStore
+        let activity: ActivityStore?
+
+        /// Nil without a saved Gemini key or when Source cannot open: then there is nothing to do.
+        static func open() async -> BackgroundSetup? {
+            guard let key = try? await KeychainGeminiKeyStore().load(),
+                let source = try? await MainActor.run(body: { try liveSource() })
+            else { return nil }
+            let cloud = makeMemoryCloud(source: source)
+            return BackgroundSetup(
+                key: key, source: source, cloud: cloud, notes: MemoryNoteStore(cloud: cloud, source: source),
+                activity: try? ActivityStore.open(at: source.url, device: source.device))
+        }
+    }
+
+    /// Runs the memory Writer once from an iOS `BGProcessingTask`.
+    nonisolated static func runBackgroundMemoryWriter() async -> Bool {
+        guard let setup = await BackgroundSetup.open() else { return true }
+        defer { setup.source.close() }
+        let writer = MemoryWriter(
+            MemoryWriter.Configuration(
+                source: setup.source,
+                notes: setup.notes,
+                cloud: setup.cloud,
+                providers: .gemini(apiKey: setup.key),
+                activity: setup.activity,
+                monthlyBudgetUSD: { AppModel.monthlyBudgetUSD },
+                corePlacement: { AppModel.savedCorePlacement }
+            )
+        )
+        let outcome = await writer.runNow(reason: .backgroundTask)
+        switch outcome {
+        case .completed, .skipped: return true
+        case .failed: return false
+        }
+    }
+
+    /// Runs overdue Workflow Runs once from the iPhone's `BGProcessingTask`, then books it for the next due time.
+    nonisolated static func runBackgroundWorkflows() async -> Bool {
+        guard let setup = await BackgroundSetup.open() else { return true }
+        defer { setup.source.close() }
+        let chat = await MainActor.run {
+            AppModel().liveConfiguration(source: setup.source, geminiKey: setup.key)
+        }
+        let runner = WorkflowRunner(
+            workflowRunnerConfiguration(
+                source: setup.source, notes: setup.notes, cloud: setup.cloud, activity: setup.activity, chat: chat))
+        #if ZWEI_CLOUDKIT
+            let existingSync = await MainActor.run { AppModel.runningModel?.sync }
+            let backgroundSync: SourceSync?
+            if existingSync == nil, setup.source.url != nil {
+                let sync = SourceSync(source: setup.source, engineFactory: CloudKitSyncEngine.factory(),
+                                      phonePushEnabled: PostAlerts.phonePushEnabled(for:),
+                                      suppressMacAlert: PostAlerts.shouldSuppressMacAlert(for:))
+                try? await sync.start()
+                backgroundSync = sync
+            } else { backgroundSync = nil }
+        #endif
+        let outcomes = await runner.runDue()
+        for outcome in outcomes {
+            let postID: EntryID?
+            switch outcome {
+            case .posted(let id), .gaveUp(let id): postID = id
+            default: postID = nil
             }
-            if let chat = await model.newChat() { model.send("Hello, Zwei", label: .p1, in: chat) }
+            if let postID, let post = try? setup.source.entry(postID) { await PostAlerts.show(post) }
+        }
+        if let entries = try? setup.source.entries(after: nil) {
+            await PostAlerts.updateBadgeAndClearAcknowledged(entries: entries)
+        }
+        #if ZWEI_CLOUDKIT
+            try? await (existingSync ?? backgroundSync)?.syncNow()
+            await backgroundSync?.stop()
+        #endif
+        BackgroundProcessingTask.workflows.schedule(notBefore: runner.nextDueTime(after: Date()))
+        return !outcomes.contains { if case .failed = $0 { true } else { false } }
+    }
+
+    nonisolated static func makeMemoryCloud(source: SourceStore) -> any MemoryCloudDatabase {
+        #if ZWEI_CLOUDKIT
+            if source.url != nil {
+                return CloudKitMemoryDatabase()
+            }
+        #endif
+        return InMemoryMemoryCloudDatabase()
+    }
+
+    /// A model on in-memory Source and a scripted fake Gemini, for previews.
+    static func preview() -> AppModel {
+        let model = AppModel(geminiKeyStore: InMemoryGeminiKeyStore(initial: "preview"))
+        let gemini = ScriptedProvider(id: Brain.provider, models: Brain.allCases.map(\.modelID), tokensPerSecond: 30)
+        gemini.script(.text("Here is a streamed answer from the fake Hydrogen."))
+        Task {
+            await model.start(
+                source: { try SourceStore.open(at: nil, device: DeviceID("preview")) },
+                configuration: { source, _ in TurnRunner.Configuration(source: source, providers: .scripted([gemini])) })
+            model.send("Hello, Zwei")
         }
         return model
     }
