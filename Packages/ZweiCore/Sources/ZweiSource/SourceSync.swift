@@ -29,6 +29,7 @@ public actor SourceSync {
 
     private let source: SourceStore
     private let engineFactory: SyncEngineFactory
+    private let phonePushEnabled: @Sendable (SourceEntry) -> Bool
     private var engine: (any SyncEngineDriver)?
     private var changeWatcher: Task<Void, Never>?
     /// Entry IDs currently being inserted from remote CloudKit changes, so the local change watcher skips them.
@@ -36,9 +37,22 @@ public actor SourceSync {
     /// Entry IDs already enqueued in this session, avoiding duplicate pending saves.
     private var enqueuedInSession: Set<EntryID> = []
 
-    public init(source: SourceStore, engineFactory: @escaping SyncEngineFactory) {
+    public init(
+        source: SourceStore, engineFactory: @escaping SyncEngineFactory,
+        phonePushEnabled: @escaping @Sendable (SourceEntry) -> Bool = { _ in false }
+    ) {
         self.source = source
         self.engineFactory = engineFactory
+        self.phonePushEnabled = phonePushEnabled
+    }
+
+    private func pushDecision(for entry: SourceEntry) -> Bool {
+        guard entry.kind == .post else { return false }
+        let key = "sync.phonePush.\(entry.id)"
+        if let saved = try? source.localValue(for: key), let byte = saved.first { return byte == 1 }
+        let enabled = phonePushEnabled(entry)
+        try? source.setLocalValue(Data([enabled ? 1 : 0]), for: key)
+        return enabled
     }
 
     /// Starts syncing: restores persisted engine state, schedules the `"Source"` zone and one-off v1 `"Chats"` zone
@@ -269,7 +283,7 @@ public actor SourceSync {
                     id.type == SourceSyncSchema.entryRecordType,
                     let uuid = UUID(uuidString: id.name),
                     let entry = try? source.entry(EntryID(uuid)),
-                    let record = try? SourceSyncSchema.record(for: entry)
+                    let record = try? SourceSyncSchema.record(for: entry, phonePushEnabled: pushDecision(for: entry))
                 else {
                     staleChanges.append(change)
                     continue

@@ -63,6 +63,19 @@ import ZweiSource
         #expect(try SourceSyncSchema.entry(from: record) == post)
     }
 
+    @Test func aLocallyWrittenPostKeepsItsPhonePushDecisionInCloudKit() async throws {
+        let server = FakeSyncServer()
+        let source = try openStore(device: mac)
+        let sync = SourceSync(source: source, engineFactory: server.engineFactory(), phonePushEnabled: { _ in true })
+        try await sync.start()
+        let post = try source.append(NewEntry(kind: .post, text: "Private", post: PostPayload(workflowName: "Brief")))
+        try await sync.syncNow()
+        let records = await server.records(inZone: SourceSyncSchema.zoneName)
+        let record = try #require(records.first(where: { $0.id.name == post.id.description }))
+        #expect(record[plain: .phonePushEnabled] == .int(1))
+        await sync.stop()
+    }
+
     // MARK: State persistence across restart
 
     @Test func syncEngineStateIsPersistedAndRestoredAcrossRestart() async throws {
