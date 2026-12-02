@@ -92,6 +92,7 @@ its seam rather than reaching across.
   `SourceStore.entries(ofKinds:)` reads entries by kind. The Mac app (`AppModel.startWorkflowRunner`) calls
   `runDue()` every minute, keeps a `MenuBarExtra`, and registers `SMAppService.mainApp` (`MainAppLoginItem`) while
   any Workflow exists; Settings → Workflows shows its status.
+- **Watch Workflows (#64)**: `WatchSpec`, `WatchState` and `WatchPending` in ZweiDomain represent a service filter, completed progress and a pending batch. `WatchPoller` in ZweiConnectors previews filters and reads Gmail history, Calendar sync tokens and GitHub notifications. Gmail and Calendar search separately with the service filter; GitHub accepts `all:true` or `all:false`. `WorkflowRunner.pollWatches()` holds and renews the per-Workflow claim, stages the batch before its Run, and settles the cursor and handled versions after it finishes. The Mac polls every five minutes while awake; the iPhone checks on open when the Mac's last poll is stale. Filter edits reset progress. Watch draft cards show the filter and preview; poll Calls go to Activity.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;
