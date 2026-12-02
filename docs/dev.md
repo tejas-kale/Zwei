@@ -23,6 +23,7 @@ audit log; #49 built the walking skeleton: one Chat on Source, Turns on Hydrogen
   opens Settings. Settings groups Connectors, Workflows, Gemini, Spend, Memory, working context and Help. Memory
   reuses `LibraryView` (Core, Topic notes and their sources). There is no tab bar on either device. Setup links
   live in Help; cache idle uses a numeric minutes field; each view labels Spend estimates once.
+- `NotificationService/`: iOS notification service extension, fetching the encrypted Post first line when CloudKit is available and retaining the fallback on failure. Its CloudKit diagnostics omit Post content.
 - `project.yml`: the xcodegen spec. `Zwei.xcodeproj` is generated and git-ignored.
 
 ### Module seams
@@ -94,6 +95,15 @@ its seam rather than reaching across.
   `SourceStore.entries(ofKinds:)` reads entries by kind. The Mac app (`AppModel.startWorkflowRunner`) calls
   `runDue()` every minute, keeps a `MenuBarExtra`, and registers `SMAppService.mainApp` (`MainAppLoginItem`) while
   any Workflow exists; Settings → Workflows shows its status.
+- **Post Alerts (#66)**: `AlertPolicy` owns routing, fallback text and Needs-you count. Source Post records have plain
+  `phonePushEnabled`, `suppressMacAlert`, `workflowName` and `alertTitle` fields; Post content stays encrypted. The
+  iPhone registers a visible `CKQuerySubscription` for `kind == post AND phonePushEnabled == 1`, separate from the
+  sync engine. `MacActivity` in the Source zone carries the most recent Mac input time; an awake Mac refreshes it
+  every 30 seconds, and an iPhone checks it before showing a locally written Post. Sync persists each Post's routing
+  decision. The notification extension fetches the encrypted first line and logs success or fallback without content.
+  Alert registration and extension diagnostics use the `com.tejaskale.zwei` subsystem. CloudKit schema must index
+  `SourceEntry.kind` and `SourceEntry.phonePushEnabled` for query subscription predicates; subscription delivery,
+  filtering, activity timing and extension decryption require the real-device checks in #67.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;

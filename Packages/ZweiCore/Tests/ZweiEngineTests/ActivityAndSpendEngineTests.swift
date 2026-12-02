@@ -104,7 +104,7 @@ import ZweiSource
         #expect(postsAfter[0].post?.workflowID == nil)
         #expect(postsAfter[0].post?.noticeKind == .budgetWarning)
         #expect(postsAfter[0].post?.needsAttention == true)
-        #expect(postsAfter[0].text.contains("est."))
+        #expect(postsAfter[0].text.hasPrefix("Estimated Gemini spend"))
 
         // Even over 100% of Budget, Zwei never pauses, steps down or refuses work.
         let router = ScriptedRouter()

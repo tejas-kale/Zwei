@@ -442,7 +442,8 @@ public actor WorkflowRunner {
                     post: PostPayload(
                         workflowID: workflow.id, workflowName: workflow.name, runID: runID, dueAt: due,
                         supersedes: earlier.isEmpty ? nil : earlier.map(\.id), wasLate: wasLate ? true : nil,
-                        attempt: claim.attempts, coveredDueTimes: covered > 1 ? covered : nil),
+                        attempt: claim.attempts, coveredDueTimes: covered > 1 ? covered : nil,
+                        hasProposal: staged.isEmpty ? nil : true),
                     id: postID)
                 let proposal =
                     staged.isEmpty
