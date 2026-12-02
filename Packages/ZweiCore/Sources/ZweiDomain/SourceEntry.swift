@@ -32,6 +32,8 @@ public struct EntryKind: RawRepresentable, Hashable, Codable, Sendable, CustomSt
     public static let item = EntryKind(rawValue: "item")
     /// A Post started by Zwei: a Workflow Run result, a failed Run notice, or Zwei's notice about itself.
     public static let post = EntryKind(rawValue: "post")
+    /// Appended silently after a Writer run, holding Recent and the Topic notes list for working context.
+    public static let memoryUpdated = EntryKind(rawValue: "memoryUpdated")
 }
 
 /// Why a reply has no (complete) answer.

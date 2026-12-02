@@ -59,7 +59,7 @@ public struct RecentView: Hashable, Sendable {
         let rawEntries = clampedEntries > 0 ? try source.newest(clampedEntries * 2) : []
         let entries = rawEntries
             .reversed()
-            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .filter { $0.kind != .memoryUpdated && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .prefix(clampedEntries)
             .map { entry in
                 EntrySummary(

@@ -4,6 +4,7 @@ import Observation
 import ZweiConnectors
 import ZweiDomain
 import ZweiEngine
+import ZweiMemory
 import ZweiSource
 
 /// The views' state: a window of Source plus the Turn runner's events folded onto it. Views read it and call its
@@ -34,6 +35,8 @@ final class AppModel {
     private(set) var isXConnected = false
     /// Whether a GitHub Personal Access Token is currently stored in the Keychain.
     private(set) var isGitHubConnected = false
+    /// Current memory Writer status (shown at the foot of the Library screen).
+    private(set) var writerStatus = WriterStatus()
 
     /// Settings state owned by `AppModel` and persisted to `UserDefaults`.
     private(set) var gmailClientIDText: String
@@ -47,6 +50,9 @@ final class AppModel {
     private var activity: ActivityStore?
     private var sync: SourceSync?
     private var activitySync: ActivitySync?
+    private var memoryCloud: (any MemoryCloudDatabase)?
+    private var memoryNotes: MemoryNoteStore?
+    private var memoryWriter: MemoryWriter?
     private var sourceListener: Task<Void, Never>?
     private var activityListener: Task<Void, Never>?
     private var engine: TurnRunner?
@@ -95,6 +101,10 @@ final class AppModel {
             let activity = try ActivityStore.open(at: source.url, device: source.device)
             _ = try? activity.pruneCallsOlderThan(days: ActivityStore.retentionDays)
             self.activity = activity
+            writerStatus = WriterStatus.load(from: source)
+            let cloud = Self.makeMemoryCloud(source: source)
+            self.memoryCloud = cloud
+            self.memoryNotes = MemoryNoteStore(cloud: cloud, source: source)
             makeConfiguration = configuration
             window = try source.newest(Self.pageSize)
             hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
@@ -140,6 +150,9 @@ final class AppModel {
         hasGeminiKey = true
         do {
             var configuration = makeConfiguration(source, key)
+            if configuration.notes is EmptyNoteStore, let memoryNotes {
+                configuration.notes = memoryNotes
+            }
             configuration.connections = TurnRunner.ConnectionStatus(
                 gmailConnected: isGmailConnected, xConnected: isXConnected)
             if configuration.activity == nil {
@@ -151,6 +164,19 @@ final class AppModel {
             let engine = try await TurnRunner.open(configuration)
             self.engine = engine
             missingSetup = engine.missingSetup
+            if let memoryNotes, let memoryCloud {
+                let writer = MemoryWriter(
+                    MemoryWriter.Configuration(
+                        source: source,
+                        notes: memoryNotes,
+                        cloud: memoryCloud,
+                        providers: configuration.providers
+                    )
+                )
+                self.memoryWriter = writer
+                await writer.startMonitoring()
+                writerStatus = await writer.status
+            }
             let events = await engine.events()
             listener = Task { [weak self] in
                 for await event in events { self?.apply(event) }
@@ -287,6 +313,8 @@ final class AppModel {
                 await openEngine()
             } else if let engine {
                 // The runner keeps the key it opened with; closing it means no Turn runs without a key.
+                await memoryWriter?.stopMonitoring()
+                memoryWriter = nil
                 try? await engine.close()
                 self.engine = nil
                 listener?.cancel()
@@ -569,6 +597,38 @@ extension AppModel {
     /// The Google OAuth Client ID (public native-app identifier; not a secret), as set in Settings.
     static var gmailClientID: String {
         (UserDefaults.standard.string(forKey: gmailClientIDKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Runs the memory Writer once from an iOS `BGProcessingTask`.
+    nonisolated static func runBackgroundMemoryWriter() async -> Bool {
+        guard let key = try? await KeychainGeminiKeyStore().load(),
+            let source = try? await MainActor.run(body: { try liveSource() })
+        else { return true }
+        defer { source.close() }
+        let cloud = makeMemoryCloud(source: source)
+        let notes = MemoryNoteStore(cloud: cloud, source: source)
+        let writer = MemoryWriter(
+            MemoryWriter.Configuration(
+                source: source,
+                notes: notes,
+                cloud: cloud,
+                providers: .gemini(apiKey: key)
+            )
+        )
+        let outcome = await writer.runNow(reason: .backgroundTask)
+        switch outcome {
+        case .completed, .skipped: return true
+        case .failed: return false
+        }
+    }
+
+    nonisolated static func makeMemoryCloud(source: SourceStore) -> any MemoryCloudDatabase {
+        #if ZWEI_CLOUDKIT
+            if source.url != nil {
+                return CloudKitMemoryDatabase()
+            }
+        #endif
+        return InMemoryMemoryCloudDatabase()
     }
 
     /// A model on in-memory Source and a scripted fake Gemini, for previews.

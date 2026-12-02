@@ -157,6 +157,9 @@ extension TurnRunner {
                     content: [.text(entry.text)], provider: ProviderID(entry.author?.provider ?? ""),
                     model: entry.author?.model ?? "", timestamp: entry.writtenAt)
                 drafts.append(PiDurableKit.EntryDraft(kind: .assistant, model: [.assistant(assistant)]))
+            case .memoryUpdated:
+                let note = UserMessage(content: [.text("[Memory updated]\n\(entry.text)")], timestamp: entry.writtenAt)
+                drafts.append(PiDurableKit.EntryDraft(kind: .user, model: [.user(note)]))
             default:
                 continue
             }
