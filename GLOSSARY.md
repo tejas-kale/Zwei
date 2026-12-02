@@ -46,7 +46,7 @@ _Avoid_: Deletion, tombstone
 ## Workflows
 
 **Workflow**:
-A stored prompt, a Schedule and the connectors it may use, which Zwei runs on its own. Every message Zwei starts itself comes from a Workflow.
+A stored prompt, a Schedule and the connectors it may use, which Zwei runs on its own.
 _Avoid_: Job, task, automation, routine
 
 **Schedule**:
@@ -58,11 +58,11 @@ One execution of a Workflow. It works out of sight, starting from Core, the Work
 _Avoid_: Execution, job
 
 **Post**:
-A message in the Chat that Zwei starts itself: the result of a Run, or a notice that a Run failed.
+A message in the Chat that Zwei starts itself: the result of a Run, a notice that a Run failed, or a notice Zwei makes about itself, such as nearing the Budget. A notice about itself belongs to no Workflow.
 _Avoid_: Notification, proactive message, workflow message
 
 **Acknowledge**:
-Your act of marking a Post as dealt with: reacting to it with any emoji, or sending a message that relates to it straight after. A Post you have not acknowledged is folded into the next Run of its Workflow.
+Your act of marking a Post as dealt with: reacting to it with any emoji, or sending a message that relates to it straight after. A Post you have not acknowledged is folded into the next Run of its Workflow, if it has one.
 _Avoid_: Read, dismiss, seen
 
 **Superseded**:
@@ -71,6 +71,16 @@ A Post whose content a later Post of the same Workflow has folded in. Acknowledg
 **Reaction**:
 An emoji you attach to a message in the Chat.
 _Avoid_: Like, tapback
+
+## Spending
+
+**Spend**:
+Zwei's own estimate of what it has cost on Gemini this month, worked out from the tokens each call used. It is an estimate, not the bill.
+_Avoid_: Cost, usage, bill
+
+**Budget**:
+The monthly figure you give Zwei to measure Spend against, set to match the spending cap you set at Google. Zwei warns against it but never stops at it.
+_Avoid_: Cap, limit, quota
 
 ## Turns and brains
 
