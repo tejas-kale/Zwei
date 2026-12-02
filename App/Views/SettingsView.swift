@@ -3,9 +3,10 @@ import ZweiConnectors
 import ZweiDomain
 import ZweiEngine
 
-/// Settings, one of Zwei's three places: the Gemini key and Connections for now.
+/// Settings groups Connections, Workflows, Gemini, Spend, Memory and Help on both devices.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    var openMemory: () -> Void = {}
     @State private var isConnectingX = false
     @State private var githubToken = ""
     @State private var geminiKey = ""
@@ -32,85 +33,71 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        Form {
+            connectionsSection
+            Section("Workflows") {
+                NavigationLink {
+                    Form { WorkflowsSettingsSection() }
+                        .formStyle(.grouped)
+                        .navigationTitle("Workflows")
+                } label: { Label("Workflows", systemImage: "clock.arrow.circlepath") }
+            }
+            geminiSection
+            spendSection
+            Section("Memory") {
+                Button(action: openMemory) {
+                    HStack {
+                        Label("Core & Topic notes", systemImage: "books.vertical")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            workingContextSection
+            helpSection
+        }
+        .formStyle(.grouped)
         #if os(macOS)
-            Form {
-                spendSection
-                WorkflowsSettingsSection()
-                geminiSection
-                workingContextSection
-                gmailSection
-                xSection
-                githubSection
-            }
-            .formStyle(.grouped)
-            .frame(maxWidth: 620)
+            .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
-            .navigationTitle("Settings")
-        #else
-            Form {
-                spendSection
-                WorkflowsSettingsSection()
-                geminiSection
-                workingContextSection
-                Section {
-                    NavigationLink {
-                        Form { gmailSection }
-                            .navigationTitle("Google")
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        LabeledContent {
-                            connectionStatusText(model.isGmailConnected)
-                        } label: {
-                            Label("Gmail & Calendar", systemImage: "envelope")
-                        }
-                    }
-
-                    NavigationLink {
-                        Form { xSection }
-                            .navigationTitle("X")
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        LabeledContent {
-                            connectionStatusText(model.isXConnected)
-                        } label: {
-                            Label("X", systemImage: "bubble.left.and.text.bubble.right")
-                        }
-                    }
-
-                    NavigationLink {
-                        Form { githubSection }
-                            .navigationTitle("GitHub")
-                            .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        LabeledContent {
-                            connectionStatusText(model.isGitHubConnected)
-                        } label: {
-                            Label("GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
-                        }
-                    }
-                } header: {
-                    Text("Connections")
-                } footer: {
-                    Link("Connections setup guide ↗", destination: AppModel.connectionsDocsURL)
-                }
-            }
-            .navigationTitle("Settings")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Link(destination: AppModel.docsURL) {
-                        Label("Docs", systemImage: "book")
-                    }
-                }
-            }
         #endif
+        .navigationTitle("Settings")
     }
 
-    #if os(iOS)
-        private func connectionStatusText(_ connected: Bool) -> some View {
-            Text(connected ? "Connected" : "Off")
-                .foregroundStyle(connected ? ZweiTheme.green : .secondary)
+    private var connectionsSection: some View {
+        Section("Connectors") {
+            NavigationLink {
+                Form { gmailSection }.formStyle(.grouped).navigationTitle("Gmail & Calendar")
+            } label: {
+                LabeledContent {
+                    Text(model.isGmailConnected ? "Connected" : "Off").foregroundStyle(.secondary)
+                } label: { Label("Gmail & Calendar", systemImage: "envelope") }
+            }
+            NavigationLink {
+                Form { xSection }.formStyle(.grouped).navigationTitle("X")
+            } label: {
+                LabeledContent {
+                    Text(model.isXConnected ? "Connected" : "Off").foregroundStyle(.secondary)
+                } label: { Label("X", systemImage: "bubble.left.and.text.bubble.right") }
+            }
+            NavigationLink {
+                Form { githubSection }.formStyle(.grouped).navigationTitle("GitHub")
+            } label: {
+                LabeledContent {
+                    Text(model.isGitHubConnected ? "Connected" : "Off").foregroundStyle(.secondary)
+                } label: { Label("GitHub", systemImage: "chevron.left.forwardslash.chevron.right") }
+            }
         }
-    #endif
+    }
+
+    private var helpSection: some View {
+        Section("Help") {
+            Link("Zwei guide", destination: AppModel.docsURL)
+            Link("Connectors setup", destination: AppModel.connectionsDocsURL)
+            Link("Get a Gemini key in AI Studio", destination: AppModel.geminiKeyURL)
+        }
+    }
 
     // MARK: Spend & Activity
 
@@ -131,6 +118,8 @@ struct SettingsView: View {
             }
         } header: {
             Text("Spend")
+        } footer: {
+            Text("Spend values are estimates, based on Gemini token counts and list prices.")
         }
     }
 
@@ -145,13 +134,15 @@ struct SettingsView: View {
                 Text("In the memory updated entry").tag(CorePlacement.memoryUpdatedEntry)
                 Text("In the system text").tag(CorePlacement.systemText)
             }
-            Stepper(
-                value: Binding(get: { model.cacheIdleMinutes }, set: { model.updateCacheIdleMinutes($0) }),
-                in: 1...1440, step: 5
-            ) {
-                LabeledContent("Cache idle after") {
-                    Text("\(model.cacheIdleMinutes) min").monospacedDigit()
-                }
+            LabeledContent("Cache idle after (minutes)") {
+                TextField("60", value: Binding(get: { model.cacheIdleMinutes },
+                    set: { model.updateCacheIdleMinutes($0) }), format: .number.grouping(.never))
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .frame(width: 80)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
             }
         } header: {
             Text("Working context")
@@ -200,7 +191,6 @@ struct SettingsView: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text("A paid AI Studio key runs every Turn. It stays in your iCloud Keychain.")
-                Link("Get a key in AI Studio ↗", destination: AppModel.geminiKeyURL)
             }
         }
     }
@@ -361,7 +351,6 @@ struct SettingsView: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Personal Access Token synced through your iCloud Keychain. Zwei only performs read-only requests.")
-                Link("Connections setup guide ↗", destination: AppModel.connectionsDocsURL)
             }
         }
     }

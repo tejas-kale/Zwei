@@ -90,14 +90,19 @@ These two decisions from 0002 still hold:
 
 1. **No caps of Zwei's own.** The AI Studio monthly project spend cap, backed by the $250 Tier 1 cap, is the only hard stop. Zwei never pauses, steps down or refuses work for spending ([Research: Gemini spend and rate limits on AI Studio][37]; [What caps keep Gemini spending in check?][42]).
 2. **Budget:** one monthly figure you enter to match the AI Studio cap. One Post at 80% ([What caps keep Gemini spending in check?][42]).
-3. **Spend:** estimated from each Call's tokens × list prices, labelled an estimate everywhere. No API reports cost to an API key ([Research: Gemini spend and rate limits on AI Studio][37]).
+3. **Spend:** estimated from each Call's tokens × list prices. Each screen labels its Spend values as estimates once;
+   individual amounts use plain currency, without repeated "est." prefixes (user refinement, 2026-12-02).
+   No API reports cost to an API key ([Research: Gemini spend and rate limits on AI Studio][37]).
 4. **When AI Studio stops calls** (402, or a 429 that won't clear): your message fails with Retry and one Post goes to "Needs you"; Runs due meanwhile are marked missed, not caught up; the Writer catches up later. The $10-per-10-minutes spend-rate 429 is handled by backoff, unseen ([What caps keep Gemini spending in check?][42]).
 5. **Activity:** one Call per Gemini and connector call, Watch polls included, with no content: Brain or service and operation, the Turn, Run or Watch, tokens or quota cost, estimated cost, latency, outcome. Synced by `CKSyncEngine` in encrypted fields; Calls kept 90 days, monthly per-Brain totals forever. Forget leaves it alone ([What replaces the audit log?][45]).
 6. **Where you see it:** a Spend page in Settings (the month against the Budget, split by Chat, Workflows, Writer and Routing, and by Brain), with an Activity list under it filterable by Brain, connector, Workflow and failures. A reply's Brain pop-up shows that Turn's tokens and cost and "show calls"; so does a Run's Post ([What caps keep Gemini spending in check?][42]; [What replaces the audit log?][45]).
 
 ## 8. UI on iPhone and Mac
 
-Three places: **Chat**, **Library** (the memory screen) and **Settings** ([Which existing code does the pivot remove, keep or rewrite?][46]).
+**Navigation refinement, decided by the user on 2026-12-02:** Chat is the main screen, with Settings at the top
+left on iPhone and Mac and no bottom tab bar. Memory (the Library) is a group inside Settings; "Show in Memory"
+from a Chat entry still opens it directly. Returning from a source to the Chat, or opening a Post from an Alert,
+returns to Chat. This supersedes the earlier three-tab navigation from [the code survey][46].
 
 ### Chat
 
@@ -110,7 +115,7 @@ Three places: **Chat**, **Library** (the memory screen) and **Settings** ([Which
 7. **Palette:** "Search or go to date ⌘K" in the Mac title bar; 🔍 in the iPhone header. It takes free words (FTS5 over Source), a date in plain words ("14 sep", "yesterday", "last friday", going to the nearest day with entries), `brain:lite|hydrogen|neon` and `from:"Workflow name"`. Terms combine with AND, and the palette suggests as you type. Enter jumps to the result, loading a window around it. *Syntax settled in this spec.*
 8. **Composer:** the Force chip ([How do Decision-1 routing and the per-message override work?][31]).
 
-### Library
+### Memory (Library)
 
 1. **Mac:** three columns. Sidebar with search, Core pinned, then Topic notes with line counts and last update. The note as a document with numbered citations and `[[Note]]` links; its header gives update time, lines, messages it rests on and backlinks. A sources pane with the note's Source entries (or the selected line's), each with "Show in Chat" and "Forget this message" ([Prototype: the memory screen][36]).
 2. **iPhone:** list (Core card, then notes) → note → line sheet with the line, Edit, Forget line and its sources; a "Sources" button lists all ([Prototype: the memory screen][36]).
@@ -119,7 +124,10 @@ Three places: **Chat**, **Library** (the memory screen) and **Settings** ([Which
 
 ### Settings
 
-Connections and iCloud (kept from v1), Budget and the Spend page with Activity, "Memory in prompt" and the cache-idle threshold, the Mac login-item status and "Wake Mac for Workflows" guide.
+Grouped in this order on both devices: **Connectors**, **Workflows**, **Gemini**, **Spend**, then **Memory**,
+working context and **Help** (user refinement, 2026-12-02). Workflows contains the Mac login-item status and
+"Wake Mac for Workflows" guide. Cache idle is a numeric minutes field with no stepper. Setup and documentation
+links, including the AI Studio key page, live together in Help.
 
 ## 9. What the build starts from
 
@@ -140,7 +148,8 @@ Connections and iCloud (kept from v1), Budget and the Spend page with Activity, 
 ## Not settled here
 
 - None. The user decided on 2026-12-02 that the Workflows screen sits inside **Settings → Workflows**, beside
-  the login-item status and the "Wake Mac for Workflows" guide. Chat, Library and Settings remain the three places.
+  the login-item status and the "Wake Mac for Workflows" guide. Later refinements to navigation, grouped Settings
+  and Spend presentation are recorded in §7 and §8.
 
 [map]: https://github.com/tejas-kale/Zwei/issues/24
 [25]: https://github.com/tejas-kale/Zwei/issues/25 "Research: Gemini models and Decision-1 on AI Studio"

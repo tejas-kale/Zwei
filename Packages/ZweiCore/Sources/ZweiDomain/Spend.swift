@@ -213,20 +213,20 @@ public struct SpendSummary: Hashable, Sendable {
     }
 }
 
-/// Formatting helpers that keep Spend consistently labelled as an estimate everywhere.
+/// Currency formatting for Spend. The containing view labels the values as estimates once.
 public enum SpendFormatter {
-    /// Formats a USD amount with an explicit `"est."` label (for example `"est. $1.24"`, `"est. <$0.01"`).
+    /// Formats an estimated USD amount without repeating the view's estimate label.
     public static func estimatedUSD(_ amount: Double) -> String {
         if amount <= 0 {
-            return "est. $0.00"
+            return "$0.00"
         }
         if amount < 0.0001 {
-            return "est. <$0.0001"
+            return "<$0.0001"
         }
         if amount < 0.01 {
-            return String(format: "est. $%.4f", amount)
+            return String(format: "$%.4f", amount)
         }
-        return String(format: "est. $%.2f", amount)
+        return String(format: "$%.2f", amount)
     }
 
     /// Formats a Budget amount in USD (for example `"$50.00"`).

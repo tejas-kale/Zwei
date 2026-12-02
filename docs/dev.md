@@ -19,8 +19,10 @@ audit log; #49 built the walking skeleton: one Chat on Source, Turns on Hydrogen
   ```
 
 - `App/`: the SwiftUI app. `AppModel` opens Source, keeps a window of it (newest 100 entries, older pages on scroll
-  up) and folds `TurnEvent`s onto it; views render it and send intents. Three places in a `TabView`: Chat, Library
-  (Core, Topic notes and their sources) and Settings (Connections, Spend, working context and Workflows).
+  up) and folds `TurnEvent`s onto it; views render it and send intents. Chat is the main screen; its top-left gear
+  opens Settings. Settings groups Connectors, Workflows, Gemini, Spend, Memory, working context and Help. Memory
+  reuses `LibraryView` (Core, Topic notes and their sources). There is no tab bar on either device. Setup links
+  live in Help; cache idle uses a numeric minutes field; each view labels Spend estimates once.
 - `project.yml`: the xcodegen spec. `Zwei.xcodeproj` is generated and git-ignored.
 
 ### Module seams

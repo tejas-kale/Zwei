@@ -18,12 +18,11 @@ import ZweiDomain
         #expect(abs(neonCost - (0.125 + 1.00)) < 0.000001)
     }
 
-    @Test func spendFormatterAlwaysLabelsEstimate() {
-        #expect(SpendFormatter.estimatedUSD(0).contains("est."))
-        #expect(SpendFormatter.estimatedUSD(0.00001).contains("est."))
-        #expect(SpendFormatter.estimatedUSD(0.0042).contains("est."))
-        #expect(SpendFormatter.estimatedUSD(12.34).contains("est."))
-        #expect(SpendFormatter.estimatedUSD(12.34) == "est. $12.34")
+    @Test func spendAmountsUsePlainCurrencyWhenTheViewLabelsTheEstimate() {
+        #expect(SpendFormatter.estimatedUSD(0) == "$0.00")
+        #expect(SpendFormatter.estimatedUSD(0.00001) == "<$0.0001")
+        #expect(SpendFormatter.estimatedUSD(0.0042) == "$0.0042")
+        #expect(SpendFormatter.estimatedUSD(12.34) == "$12.34")
     }
 
     @Test func spendSummaryWarningThresholdAtEightyPercent() {
