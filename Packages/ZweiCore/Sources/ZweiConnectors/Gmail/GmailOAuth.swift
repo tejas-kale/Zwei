@@ -7,19 +7,27 @@ import Security
 public struct GmailOAuthConfiguration: Hashable, Sendable {
     public var clientID: String
     public var redirectURI: String
+    public var scopes: [String]
     public var authorizationEndpoint: URL
     public var tokenEndpoint: URL
 
     public init(
         clientID: String,
         redirectURI: String? = nil,
+        scopes: [String] = GmailOAuth.defaultScopes,
         authorizationEndpoint: URL = URL(string: "https://accounts.google.com/o/oauth2/v2/auth")!,
         tokenEndpoint: URL = URL(string: "https://oauth2.googleapis.com/token")!
     ) {
         self.clientID = clientID
         self.redirectURI = redirectURI ?? Self.defaultRedirectURI(for: clientID)
+        self.scopes = scopes
         self.authorizationEndpoint = authorizationEndpoint
         self.tokenEndpoint = tokenEndpoint
+    }
+
+    /// Space-delimited OAuth scope string for authorisation requests.
+    public var scopeString: String {
+        scopes.joined(separator: " ")
     }
 
     /// The custom URL scheme for `ASWebAuthenticationSession` (the reversed Google client ID).
@@ -55,36 +63,46 @@ public struct GmailPKCE: Hashable, Sendable {
     }
 }
 
-/// Pure OAuth 2.0 + PKCE helpers for Gmail. Always requests `gmail.readonly` only.
+/// Pure OAuth 2.0 + PKCE helpers for Google (Gmail and Calendar) with parameterised scopes.
 public enum GmailOAuth {
-    /// The only OAuth scope Zwei ever requests for Gmail.
-    public static let readOnlyScope = "https://www.googleapis.com/auth/gmail.readonly"
+    /// Read-only Gmail scope.
+    public static let gmailReadOnlyScope = "https://www.googleapis.com/auth/gmail.readonly"
+    /// Backwards-compatible alias for ``gmailReadOnlyScope``.
+    public static let readOnlyScope = gmailReadOnlyScope
+    /// Google Calendar events scope (shared through the Personal-mode Google Cloud project).
+    public static let calendarEventsScope = "https://www.googleapis.com/auth/calendar.events"
+    /// Default scopes requested when connecting Google: Gmail read-only plus Calendar events.
+    public static let defaultScopes: [String] = [gmailReadOnlyScope, calendarEventsScope]
 
     public struct AuthorizationRequest: Hashable, Sendable {
         public let url: URL
         public let state: String
         public let pkce: GmailPKCE
+        public let scopes: [String]
     }
 
-    /// Builds an OAuth 2.0 + PKCE authorisation URL requesting only `gmail.readonly` and offline access.
+    /// Builds an OAuth 2.0 + PKCE authorisation URL requesting `scopes` (defaulting to `configuration.scopes`) and
+    /// offline access.
     public static func makeAuthorizationRequest(
         configuration: GmailOAuthConfiguration,
+        scopes: [String]? = nil,
         pkce: GmailPKCE = GmailPKCE(),
         state: String = randomURLSafeString(byteCount: 16)
     ) -> AuthorizationRequest {
+        let requestedScopes = scopes ?? configuration.scopes
         var components = URLComponents(url: configuration.authorizationEndpoint, resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "client_id", value: configuration.clientID),
             URLQueryItem(name: "redirect_uri", value: configuration.redirectURI),
             URLQueryItem(name: "response_type", value: "code"),
-            URLQueryItem(name: "scope", value: readOnlyScope),
+            URLQueryItem(name: "scope", value: requestedScopes.joined(separator: " ")),
             URLQueryItem(name: "access_type", value: "offline"),
             URLQueryItem(name: "prompt", value: "consent"),
             URLQueryItem(name: "code_challenge", value: pkce.codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: pkce.method),
             URLQueryItem(name: "state", value: state),
         ]
-        return AuthorizationRequest(url: components.url!, state: state, pkce: pkce)
+        return AuthorizationRequest(url: components.url!, state: state, pkce: pkce, scopes: requestedScopes)
     }
 
     /// Validates an OAuth redirect callback URL against `expectedState` and extracts the authorisation code.
@@ -143,6 +161,23 @@ public struct GmailTokens: Hashable, Codable, Sendable {
     /// Whether the access token is expired or within `leeway` seconds of expiring.
     public func isExpired(at now: Date = Date(), leeway: TimeInterval = 60) -> Bool {
         now.addingTimeInterval(leeway) >= expiresAt
+    }
+
+    /// Individual scopes parsed from the space-delimited ``scope`` string.
+    public var grantedScopes: Set<String> {
+        Set(scope.split(whereSeparator: \.isWhitespace).map(String.init))
+    }
+
+    /// Whether every scope in `required` has been granted.
+    public func hasScopes(_ required: [String]) -> Bool {
+        let granted = grantedScopes
+        return required.allSatisfy { granted.contains($0) }
+    }
+
+    /// Any scopes from `required` that are missing from ``grantedScopes``, preserving order.
+    public func missingScopes(from required: [String]) -> [String] {
+        let granted = grantedScopes
+        return required.filter { !granted.contains($0) }
     }
 }
 
@@ -253,6 +288,30 @@ public actor GmailOAuthClient {
         try await tokenStore.load() != nil
     }
 
+    /// Stored client ID if one was synced alongside the tokens in the Keychain.
+    public func storedClientID() async throws -> String? {
+        try await tokenStore.load()?.clientID
+    }
+
+    /// Any configured scopes missing from the stored tokens (or all configured scopes when not connected).
+    public func missingScopes() async throws -> [String] {
+        guard let tokens = try await tokenStore.load() else { return configuration.scopes }
+        return tokens.missingScopes(from: configuration.scopes)
+    }
+
+    /// Whether the user is already connected (e.g. Gmail-only) and needs a one-off re-consent to grant newly added
+    /// scopes such as Google Calendar.
+    public func needsReconsent() async throws -> Bool {
+        guard let tokens = try await tokenStore.load() else { return false }
+        return !tokens.hasScopes(configuration.scopes)
+    }
+
+    /// Whether the stored tokens include `scope`.
+    public func hasScope(_ scope: String) async throws -> Bool {
+        guard let tokens = try await tokenStore.load() else { return false }
+        return tokens.grantedScopes.contains(scope)
+    }
+
     /// Exchanges the authorisation code from `url` for tokens and saves them in the token store.
     public func handleCallback(
         url: URL,
@@ -271,11 +330,12 @@ public actor GmailOAuthClient {
         guard (200..<300).contains(status) else { throw GmailError.tokenExchangeFailed(status) }
         let payload = try JSONDecoder().decode(TokenResponse.self, from: data)
         let trimmedClientID = configuration.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackScope = request.scopes.isEmpty ? configuration.scopeString : request.scopes.joined(separator: " ")
         let tokens = GmailTokens(
             accessToken: payload.accessToken,
             refreshToken: payload.refreshToken,
             expiresAt: now.addingTimeInterval(TimeInterval(payload.expiresIn ?? 3600)),
-            scope: payload.scope ?? GmailOAuth.readOnlyScope,
+            scope: payload.scope ?? fallbackScope,
             clientID: trimmedClientID.isEmpty ? nil : trimmedClientID)
         try await tokenStore.save(tokens)
         return tokens
@@ -283,7 +343,16 @@ public actor GmailOAuthClient {
 
     /// Returns a valid access token, refreshing automatically when the stored one is expired.
     public func validAccessToken(now: Date = Date()) async throws -> String {
+        try await validAccessToken(requiring: nil, now: now)
+    }
+
+    /// Returns a valid access token that carries `requiredScope`, refreshing automatically when expired.
+    /// Throws ``GmailError/missingScope(_:)`` if the user has not yet consented to `requiredScope`.
+    public func validAccessToken(requiring requiredScope: String?, now: Date = Date()) async throws -> String {
         guard let tokens = try await tokenStore.load() else { throw GmailError.notConnected }
+        if let requiredScope, !tokens.grantedScopes.contains(requiredScope) {
+            throw GmailError.missingScope(requiredScope)
+        }
         if !tokens.isExpired(at: now) { return tokens.accessToken }
         guard let refreshToken = tokens.refreshToken, !refreshToken.isEmpty else {
             throw GmailError.sessionExpired
@@ -308,6 +377,9 @@ public actor GmailOAuthClient {
             scope: payload.scope ?? tokens.scope,
             clientID: effectiveClientID.isEmpty ? nil : effectiveClientID)
         try await tokenStore.save(refreshed)
+        if let requiredScope, !refreshed.grantedScopes.contains(requiredScope) {
+            throw GmailError.missingScope(requiredScope)
+        }
         return refreshed.accessToken
     }
 

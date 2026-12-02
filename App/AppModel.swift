@@ -48,11 +48,15 @@ final class AppModel {
     private var listener: Task<Void, Never>?
     private let geminiKeyStore: any GeminiKeyStore
     private let webAuthSession = WebAuthSession()
-    /// Gmail OAuth client (tokens kept only in the Keychain, synced through iCloud Keychain).
+    /// Google OAuth client (Gmail + Calendar; tokens kept only in the Keychain, synced through iCloud Keychain).
     private let gmailOAuth: GmailOAuthClient
     /// Read-only Gmail client used by the Gmail tools.
     private let gmailClient: any GmailClient
+    /// Google Calendar REST API v3 client sharing the Gmail connector's OAuth project (no EventKit).
+    private let calendarClient: any CalendarClient
     private(set) var isGmailConnected = false
+    private(set) var isCalendarConnected = false
+    private(set) var needsGoogleReconsent = false
     private(set) var isConnectingGmail = false
 
     init(geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore()) {
@@ -68,6 +72,7 @@ final class AppModel {
             tokenStore: KeychainGmailTokenStore(service: "com.tejaskale.zwei.gmail", synchronizable: true))
         self.gmailOAuth = oauth
         self.gmailClient = HTTPGmailClient(oauth: oauth)
+        self.calendarClient = HTTPCalendarClient(oauth: oauth)
     }
 
     /// Opens Source, shows its newest page, and opens the runner if a Gemini key is saved.
@@ -95,7 +100,7 @@ final class AppModel {
                 }
             #endif
             await backfillSyncedClientIDs()
-            isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
+            await refreshGoogleConnectionStatus()
             isXConnected = (try? await KeychainXTokenStore().load()) != nil
             isGitHubConnected = (try? await KeychainGitHubTokenStore().load()) != nil
             await openEngine()
@@ -314,7 +319,13 @@ final class AppModel {
         }
     }
 
-    /// Connects Gmail via Google Sign-In / OAuth 2.0 with PKCE (`gmail.readonly` only).
+    private func refreshGoogleConnectionStatus() async {
+        isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
+        isCalendarConnected = (try? await gmailOAuth.hasScope(GmailOAuth.calendarEventsScope)) ?? false
+        needsGoogleReconsent = (try? await gmailOAuth.needsReconsent()) ?? false
+    }
+
+    /// Connects Google (Gmail + Calendar) via OAuth 2.0 with PKCE using the parameterised default scopes.
     func connectGmail(clientID: String) async {
         let trimmed = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -332,7 +343,7 @@ final class AppModel {
             let callbackURL = try await webAuthSession.authenticate(
                 url: authRequest.url, callbackScheme: config.callbackScheme)
             _ = try await gmailOAuth.handleCallback(url: callbackURL, matching: authRequest)
-            isGmailConnected = true
+            await refreshGoogleConnectionStatus()
             await syncConnectionStatusToEngine()
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
             // User dismissed the sign-in sheet; no alert needed.
@@ -343,6 +354,18 @@ final class AppModel {
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    /// One-off re-consent for existing Gmail-only users to grant Google Calendar access.
+    func reconsentGoogle() async {
+        let localID = gmailClientIDText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveID: String
+        if !localID.isEmpty {
+            effectiveID = localID
+        } else {
+            effectiveID = (try? await gmailOAuth.storedClientID()) ?? ""
+        }
+        await connectGmail(clientID: effectiveID)
     }
 
     /// Saves a GitHub Personal Access Token to the iCloud-synced Keychain, or removes it when empty.
@@ -366,11 +389,11 @@ final class AppModel {
         await setGitHubToken("")
     }
 
-    /// Disconnects Gmail and removes its tokens from the Keychain.
+    /// Disconnects Google (Gmail and Calendar) and removes its tokens from the Keychain.
     func disconnectGmail() async {
         do {
             try await gmailOAuth.disconnect()
-            isGmailConnected = false
+            await refreshGoogleConnectionStatus()
             await syncConnectionStatusToEngine()
         } catch {
             lastError = error.localizedDescription
@@ -411,6 +434,7 @@ extension AppModel {
             source: source,
             providers: .gemini(apiKey: geminiKey),
             tools: GmailTools.tools(client: gmailClient)
+                + CalendarTools.tools(client: calendarClient)
                 + XTools.make(
                     client: LiveXClient(oauthProvider: { AppModel.xOAuth }),
                     postsReadCap: { AppModel.xPostsReadCap }
