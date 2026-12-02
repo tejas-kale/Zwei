@@ -48,7 +48,7 @@ struct ZweiApp: App {
                         model.bookWorkflowBackgroundTask()
                     } else if newPhase == .active {
                         Task { await PostAlerts.register() }
-                        model.catchUpWorkflows()
+                        model.catchUpWorkflows(checkWatches: true)
                     }
                 }
         }
