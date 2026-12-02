@@ -19,6 +19,16 @@ public struct WatchPoller: Sendable {
         case "gmail":
             guard let gmail else { throw GmailError.notConnected }
             return try await gmail.pollWatch(query: watch.filter, cursor: cursor)
+        case "calendar":
+            guard let calendar else { throw CalendarError.notConnected }
+            let page = try await calendar.syncEvents(syncToken: cursor)
+            guard let next = page.nextSyncToken, !next.isEmpty else { throw CalendarError.apiError(0, "Missing sync token") }
+            let matches = Set(try await calendar.searchWatchEvents(query: watch.filter).map(\.id))
+            let items = page.events.filter { $0.status != "cancelled" && matches.contains($0.id) }.map {
+                ItemDraft(service: .calendar, kind: .event, serviceID: $0.id, title: $0.summary, subtitle: $0.start,
+                    fullText: "\($0.summary)\n\($0.start) – \($0.end)\n\($0.location)\n\($0.description)\n\($0.updated)", url: $0.htmlLink)
+            }
+            return WatchPollBatch(items: items, cursor: next)
         case "github":
             guard let github else { throw GitHubClientError.notConnected }
             let raw = watch.filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

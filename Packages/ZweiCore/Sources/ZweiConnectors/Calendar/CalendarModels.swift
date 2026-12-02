@@ -147,9 +147,13 @@ public protocol CalendarClient: Sendable {
     /// If the server rejects an expired token with HTTP 410 Gone, implementations recover with a full re-sync
     /// (`didFullSync == true`) and return a fresh `nextSyncToken`.
     func syncEvents(calendarID: String, syncToken: String?) async throws -> CalendarSyncPage
+    func searchWatchEvents(query: String) async throws -> [CalendarEvent]
 }
 
 public extension CalendarClient {
+    func searchWatchEvents(query: String) async throws -> [CalendarEvent] {
+        try await listEvents(calendarID: "primary", timeMin: nil, timeMax: nil, query: query, maxResults: Int.max)
+    }
     func listEvents(
         timeMin: Date? = nil,
         timeMax: Date? = nil,
