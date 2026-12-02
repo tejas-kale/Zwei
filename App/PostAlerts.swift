@@ -16,6 +16,7 @@ import ZweiDomain
 
 /// The platform boundary for Post alerts. Content stays encrypted except for the agreed fallback title.
 enum PostAlerts {
+    static let openMainWindow = Notification.Name("Zwei.openMainWindowForPost")
     private static let phoneForeground = Mutex(false)
     static func setPhoneForeground(_ value: Bool) { phoneForeground.withLock { $0 = value } }
     static func shouldSuppressMacAlert(for entry: SourceEntry) -> Bool {
@@ -131,9 +132,15 @@ enum PostAlerts {
                 info.shouldSendMutableContent = true
                 info.soundName = "default"
                 subscription.notificationInfo = info
-                logger.info("Registering visible Post subscription: kind = post, phonePushEnabled = 1")
-                _ = try await CKContainer(identifier: SourceSyncSchema.containerIdentifier).privateCloudDatabase.save(subscription)
-                logger.info("Visible Post subscription registered")
+                let db = CKContainer(identifier: SourceSyncSchema.containerIdentifier).privateCloudDatabase
+                logger.info("Visible Post subscription predicate: kind = post, phonePushEnabled = 1")
+                do {
+                    _ = try await db.subscription(for: "post-alerts-v1")
+                    logger.info("Visible Post subscription already registered")
+                } catch let error as CKError where error.code == .unknownItem {
+                    _ = try await db.save(subscription)
+                    logger.info("Visible Post subscription registered")
+                }
             #endif
         } catch {
             logger.error("Alert registration failed: \(error.localizedDescription, privacy: .public)")
@@ -143,7 +150,16 @@ enum PostAlerts {
 
 /// Only opens the Post; Alerts never offer write or acknowledgement actions.
 @MainActor final class PostAlertDelegate: NSObject, UNUserNotificationCenterDelegate {
-    var onTap: ((EntryID) -> Void)?
+    static let shared = PostAlertDelegate()
+    private var pendingTap: EntryID?
+    var onTap: ((EntryID) -> Void)? {
+        didSet {
+            if let pendingTap, let onTap {
+                self.pendingTap = nil
+                onTap(pendingTap)
+            }
+        }
+    }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
@@ -154,6 +170,9 @@ enum PostAlerts {
                query.subscriptionID == "post-alerts-v1" { name = query.recordID?.recordName }
         #endif
         guard let name, let uuid = UUID(uuidString: name) else { return }
-        await MainActor.run { onTap?(EntryID(uuid)) }
+        await MainActor.run {
+            let id = EntryID(uuid)
+            if let onTap { onTap(id) } else { pendingTap = id }
+        }
     }
 }

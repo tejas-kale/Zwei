@@ -73,7 +73,7 @@ final class AppModel {
     /// Number of Posts and Proposals in the Needs you tray.
     private(set) var needsYouCount = 0
 
-    private let alertDelegate = PostAlertDelegate()
+    private let alertDelegate = PostAlertDelegate.shared
     private var source: SourceStore?
     private var activity: ActivityStore?
     private var sync: SourceSync?
@@ -161,7 +161,10 @@ final class AppModel {
                         #else
                             let shouldAlert = entry.kind == .post && entry.device == source.device
                         #endif
-                        if shouldAlert { await PostAlerts.show(entry) }
+                        if shouldAlert, let all = try? source.entries(after: nil),
+                           ChatTimeline(all).isUnacknowledgedPost(entry) {
+                            await PostAlerts.show(entry)
+                        }
                     }
                     if WorkflowTools.catalogKinds.contains(entry.kind) {
                         self?.refreshWorkflows()
@@ -201,7 +204,7 @@ final class AppModel {
                 Task { @MainActor in
                     #if os(macOS)
                         NSApp.activate()
-                        NSApp.windows.first?.makeKeyAndOrderFront(nil)
+                        NotificationCenter.default.post(name: PostAlerts.openMainWindow, object: nil)
                     #endif
                     try? await self?.sync?.fetchChanges()
                     self?.jump(to: id)

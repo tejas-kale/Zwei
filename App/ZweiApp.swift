@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 #if os(macOS)
     import AppKit
@@ -19,6 +20,7 @@ struct ZweiApp: App {
     #endif
 
     init() {
+        UNUserNotificationCenter.current().delegate = PostAlertDelegate.shared
         BackgroundProcessingTask.memoryWriter.register {
             await AppModel.runBackgroundMemoryWriter()
         }
@@ -66,6 +68,9 @@ struct ZweiApp: App {
                 } icon: {
                     Image(systemName: "bubble.left.and.text.bubble.right")
                 }
+                    .onReceive(NotificationCenter.default.publisher(for: PostAlerts.openMainWindow)) { _ in
+                        openWindow(id: Self.mainWindowID)
+                    }
                     .task {
                         await model.start(
                             source: { try AppModel.liveSource() },
