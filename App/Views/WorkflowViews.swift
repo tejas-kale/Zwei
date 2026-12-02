@@ -25,7 +25,7 @@ struct WorkflowDraftCard: View {
                 }
                 .foregroundStyle(ZweiTheme.accent)
                 Text(payload.workflow.name).font(.headline)
-                Text(payload.workflow.schedule.summary).font(.subheadline)
+                Text(payload.workflow.triggerSummary).font(.subheadline)
                 if !payload.isDeletion {
                     Text(payload.workflow.prompt).font(.callout).foregroundStyle(.secondary)
                     Text(details(payload.workflow)).font(.caption).foregroundStyle(.secondary)
@@ -69,7 +69,7 @@ struct WorkflowsSettingsSection: View {
             } else {
                 ForEach(model.workflows) { workflow in
                     LabeledContent(workflow.name) {
-                        Text(workflow.isPaused ? "Paused" : workflow.schedule.summary).foregroundStyle(.secondary)
+                        Text(workflow.isPaused ? "Paused" : workflow.triggerSummary).foregroundStyle(.secondary)
                     }
                 }
             }

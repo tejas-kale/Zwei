@@ -126,7 +126,7 @@ public actor WorkflowRunner {
     /// next find work (§5.12).
     public nonisolated func nextDueTime(after date: Date) -> Date? {
         workflows().filter { !$0.isPaused }
-            .compactMap { $0.schedule.nextDue(after: date, calendar: configuration.calendar) }
+            .compactMap { $0.schedule?.nextDue(after: date, calendar: configuration.calendar) }
             .min()
     }
 
@@ -258,8 +258,8 @@ public actor WorkflowRunner {
         // One late Run covers every Schedule time since the last settled one (or since the Workflow began).
         let coveredSince = [claim.previousDueAt, workflow.activeSince].compactMap { $0 }.max()
         let covered =
-            coveredSince.map {
-                workflow.schedule.dueTimes(after: $0, through: due, calendar: configuration.calendar).count
+            coveredSince.flatMap {
+                workflow.schedule?.dueTimes(after: $0, through: due, calendar: configuration.calendar).count
             } ?? 1
         let runID = postID.description
         let earlier = ChatTimeline(
@@ -462,7 +462,7 @@ public actor WorkflowRunner {
         if let core, !core.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             sections.append("## Core\n\(core.body)")
         }
-        sections.append("## Workflow: \(workflow.name) (\(workflow.schedule.summary))\n\(workflow.prompt)")
+        sections.append("## Workflow: \(workflow.name) (\(workflow.triggerSummary))\n\(workflow.prompt)")
         if !earlier.isEmpty {
             let list = earlier.map { "### Post of \(time.string(from: $0.writtenAt))\n\($0.text)" }
             sections.append(
