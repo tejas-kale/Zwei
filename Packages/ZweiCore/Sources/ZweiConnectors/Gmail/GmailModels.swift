@@ -144,3 +144,13 @@ public extension GmailClient {
         try await searchMessages(query: "", maxResults: maxResults)
     }
 }
+
+/// All message IDs changed since a Gmail history cursor and the resulting cursor.
+public struct GmailHistoryPage: Hashable, Sendable {
+    public var messageIDs: [String]
+    public var cursor: String
+    public init(messageIDs: [String], cursor: String) {
+        self.messageIDs = messageIDs
+        self.cursor = cursor
+    }
+}
