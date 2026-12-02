@@ -97,7 +97,7 @@ import ZweiMemory
         let staged = try await claims.stageWatch(claim, pending: pending)
         _ = try await claims.fail(staged, now: now, policy: WorkflowRetryPolicy(delays: [60]))
         let retry = now.addingTimeInterval(60)
-        guard case .claimed(let next) = try await claims.tryClaim(workflowID: "watch", due: retry, by: DeviceID("iphone"), now: retry) else { Issue.record("Retry failed"); return }
+        guard case .claimed(let next) = try await claims.tryClaim(workflowID: "watch", due: retry, by: DeviceID("iphone"), now: retry, preserveUnfinished: true) else { Issue.record("Retry failed"); return }
         #expect(next.watchPending == pending)
         #expect(next.watchState == nil)
     }
@@ -109,7 +109,7 @@ import ZweiMemory
         guard case .claimed(let claim) = try await claims.tryClaim(workflowID: "watch", due: now, by: DeviceID("mac"), now: now) else { Issue.record("Claim failed"); return }
         _ = try await claims.fail(claim, now: now, policy: WorkflowRetryPolicy(delays: [300]))
         let later = now.addingTimeInterval(60)
-        #expect(try await claims.tryClaim(workflowID: "watch", due: later, by: DeviceID("iphone"), now: later) == .waitingForRetry(until: now.addingTimeInterval(300)))
+        #expect(try await claims.tryClaim(workflowID: "watch", due: later, by: DeviceID("iphone"), now: later, preserveUnfinished: true) == .waitingForRetry(until: now.addingTimeInterval(300)))
     }
 
     @Test func cursorAndHandledVersionsAdvanceOnlyOnFinishAndSurviveNextClaim() async throws {

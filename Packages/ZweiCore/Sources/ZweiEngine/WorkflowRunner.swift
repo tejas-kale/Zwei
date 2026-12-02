@@ -198,7 +198,7 @@ public actor WorkflowRunner {
             let claim: WorkflowClaim
             do {
                 guard case .claimed(let held) = try await claims.tryClaim(workflowID: workflow.id, due: now,
-                    by: configuration.source.device, now: now, duration: configuration.claimDuration) else { continue }
+                    by: configuration.source.device, now: now, duration: configuration.claimDuration, preserveUnfinished: true) else { continue }
                 claim = held
             } catch { continue }
             let active = Mutex(claim)

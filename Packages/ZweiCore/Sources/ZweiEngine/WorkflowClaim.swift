@@ -93,16 +93,19 @@ public struct WorkflowClaimManager: Sendable {
     /// Claims the Run for `due`, if nobody holds it, it is not waiting to retry and it is not settled.
     public func tryClaim(
         workflowID: String, due: Date, by device: DeviceID, now: Date,
-        duration: TimeInterval = WorkflowClaim.defaultDuration
+        duration: TimeInterval = WorkflowClaim.defaultDuration, preserveUnfinished: Bool = false
     ) async throws -> ClaimResult {
         let existing = try await fetch(workflowID: workflowID)
         var desired: WorkflowClaim
-        if let existing, !existing.finished {
+        if let existing, existing.dueAt == due || (preserveUnfinished && !existing.finished) {
+            if existing.finished { return .alreadyDone }
             if existing.expiresAt > now { return .heldByOther(existing.holder) }
             if let retryAt = existing.nextRetryAt, retryAt > now { return .waitingForRetry(until: retryAt) }
             desired = existing
             desired.attempts += 1
-        } else if let existing, existing.dueAt >= due {
+        } else if let existing, !existing.finished, existing.expiresAt > now {
+            return .heldByOther(existing.holder)
+        } else if let existing, existing.dueAt > due {
             return .alreadyDone
         } else {
             desired = WorkflowClaim(
