@@ -16,6 +16,9 @@ public struct WatchPoller: Sendable {
     /// Reads changes without mutating the caller's stored progress.
     public func poll(_ watch: WatchSpec, cursor: String?) async throws -> WatchPollBatch {
         switch watch.service {
+        case "gmail":
+            guard let gmail else { throw GmailError.notConnected }
+            return try await gmail.pollWatch(query: watch.filter, cursor: cursor)
         case "github":
             guard let github else { throw GitHubClientError.notConnected }
             let raw = watch.filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
