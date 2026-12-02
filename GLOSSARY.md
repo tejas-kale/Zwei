@@ -46,15 +46,19 @@ _Avoid_: Deletion, tombstone
 ## Workflows
 
 **Workflow**:
-A stored prompt, a Schedule and the connectors it may use, which Zwei runs on its own.
+A stored prompt, either a Schedule or a Watch, and the connectors it may use, which Zwei runs on its own.
 _Avoid_: Job, task, automation, routine
 
 **Schedule**:
 When a Workflow runs: a recurring time, such as every day at 08:00.
 _Avoid_: Trigger, cron
 
+**Watch**:
+When a Workflow runs in place of a Schedule: whenever new Items, or new versions of Items, that match a filter appear in Gmail, Calendar or GitHub. The filter is the service's own, and you see it when the Workflow is made.
+_Avoid_: Trigger, event, hook
+
 **Run**:
-One execution of a Workflow. It works out of sight, starting from Core, the Workflow's prompt and its unacknowledged earlier Posts, and recalls more as the Reader does. It ends in at most one Post, and never writes through a connector: it may only propose a write in its Post.
+One execution of a Workflow. It works out of sight, starting from Core, the Workflow's prompt, its unacknowledged earlier Posts and, for a Watch, the Items matched since its last Run, and recalls more as the Reader does. It ends in at most one Post, and never writes through a connector: it may only propose a write in its Post.
 _Avoid_: Execution, job
 
 **Post**:
