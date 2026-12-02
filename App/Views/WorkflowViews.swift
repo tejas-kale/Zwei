@@ -1,5 +1,9 @@
 import SwiftUI
 import ZweiDomain
+
+#if os(macOS)
+    import AppKit
+#endif
 import ZweiEngine
 
 /// A Workflow Zwei drafted in the Chat (§5.2): what it will do and when, with Confirm until confirmed.
@@ -73,8 +77,72 @@ struct WorkflowsSettingsSection: View {
             Text("Workflows")
         } footer: {
             Text(
-                "Workflows run on your Mac, which opens at login and stays in the menu bar with its window closed. Each Run ends in at most one Post in the Chat."
+                "Workflows run on your Mac, which opens at login and stays in the menu bar with its window closed. Each Run ends in at most one Post in the Chat. A Run due while the Mac sleeps happens when it wakes, and its Post says it was late; your iPhone also catches up on overdue Runs when you open Zwei."
             )
+        }
+        #if os(macOS)
+            WakeMacGuideSection()
+        #endif
+    }
+}
+
+/// Settings → Workflows → "Wake Mac for Workflows" (§5.8): the `pmset repeat` command that wakes the Mac two
+/// minutes before the earliest daily Run, flagged when it no longer matches the Workflows.
+struct WakeMacGuideSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let guide = model.wakeMacGuide
+        let status = guide.status(applied: model.appliedWakeCommand)
+        Section {
+            switch status {
+            case .nothingToWake:
+                Text("No Workflows to wake the Mac for.").foregroundStyle(.secondary)
+            case .noLongerNeeded:
+                Label(
+                    "No Workflow needs the wake any more. Run this in Terminal to remove it:",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .foregroundStyle(.orange)
+                commandRow("sudo pmset repeat cancel")
+                Button("I've removed it") { model.markWakeCommandApplied(nil) }
+            case .notSetUp, .matches, .outdated:
+                if status == .outdated {
+                    Label(
+                        "Your Workflows changed: the wake you set up no longer matches. Run the new command.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .foregroundStyle(.orange)
+                } else if status == .matches {
+                    Label("Set up: the Mac wakes before your earliest Run.", systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary)
+                }
+                if let needed = guide.command {
+                    commandRow(needed)
+                    if status != .matches {
+                        Button("I've run this") { model.markWakeCommandApplied(needed) }
+                    }
+                }
+            }
+        } header: {
+            Text("Wake Mac for Workflows")
+        } footer: {
+            Text(
+                "Optional. Without it, a Run due while the Mac sleeps waits for the next wake. Paste the command into Terminal and enter your Mac password there; Zwei never runs it for you."
+            )
+        }
+    }
+
+    private func commandRow(_ text: String) -> some View {
+        HStack {
+            Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            Spacer()
+            #if os(macOS)
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+            #endif
         }
     }
 }

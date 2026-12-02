@@ -184,7 +184,7 @@ extension TurnRunner {
     /// summaries with Item IDs so follow-up Turns can call `read_item`), and replies that answered (a stopped reply
     /// only if it has text). Entries of other kinds are left out until their tickets say how they read.
     static func history(_ entries: [SourceEntry]) -> [PiDurableKit.EntryDraft] {
-        let entries = entries.filter { !$0.isForgotten }
+        let entries = RunLeftovers.removed(from: entries.filter { !$0.isForgotten })
         var itemsByToolCall: [SourceEntryID: [SourceEntry]] = [:]
         var turnsWithToolCalls: Set<SourceEntryID> = []
         for entry in entries {

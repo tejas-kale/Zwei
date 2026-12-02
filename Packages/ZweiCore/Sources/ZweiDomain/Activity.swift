@@ -256,6 +256,11 @@ public struct PostPayload: Hashable, Codable, Sendable {
     public var supersedes: [EntryID]?
     /// Run Posts only: true when the Run happened well after its due time (the Mac was asleep or off).
     public var wasLate: Bool?
+    /// Run Posts only: the claim attempt that wrote it. Tool calls of other attempts (Runs that died or failed) are
+    /// not shown beside it.
+    public var attempt: Int?
+    /// Run Posts only: how many Schedule times this late Run covers (§5.11); nil when it covers just its own.
+    public var coveredDueTimes: Int?
 
     public init(
         workflowID: String? = nil,
@@ -267,7 +272,9 @@ public struct PostPayload: Hashable, Codable, Sendable {
         runID: String? = nil,
         dueAt: Date? = nil,
         supersedes: [EntryID]? = nil,
-        wasLate: Bool? = nil
+        wasLate: Bool? = nil,
+        attempt: Int? = nil,
+        coveredDueTimes: Int? = nil
     ) {
         self.workflowID = workflowID
         self.workflowName = workflowName
@@ -279,6 +286,8 @@ public struct PostPayload: Hashable, Codable, Sendable {
         self.dueAt = dueAt
         self.supersedes = supersedes
         self.wasLate = wasLate
+        self.attempt = attempt
+        self.coveredDueTimes = coveredDueTimes
     }
 
     /// True when this Post belongs to no Workflow (Zwei's notice about itself).

@@ -40,6 +40,17 @@ import ZweiDomain
         #expect(WorkflowSchedule(hour: 7, minute: 5).summary == "Every day at 07:05")
     }
 
+    @Test func oneLateRunCoversEveryDueTimeMissedSinceTheLast() {
+        let weekdays = WorkflowSchedule(hour: 8, minute: 0, weekdays: WorkflowSchedule.Weekday.workdays)
+        // Last ran Thursday 3 December; asleep until Monday 7 December at 10:00: Friday and Monday were missed.
+        #expect(weekdays.dueTimes(after: at(3, 8), through: at(7, 10), calendar: calendar) == [at(4, 8), at(7, 8)])
+        #expect(weekdays.dueTimes(after: at(7, 8), through: at(7, 10), calendar: calendar).isEmpty)
+        // A long sleep is counted in full, not just the last two weeks.
+        let daily = WorkflowSchedule(hour: 8, minute: 0)
+        let start = calendar.date(from: DateComponents(year: 2026, month: 10, day: 1, hour: 9))!
+        #expect(daily.dueTimes(after: start, through: at(1, 9), calendar: calendar).count == 61)
+    }
+
     // MARK: Catalog
 
     func entry(

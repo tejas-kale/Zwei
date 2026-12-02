@@ -70,11 +70,15 @@ public struct ToolCallPayload: Hashable, Codable, Sendable {
     public var toolName: String
     public var arguments: [String: String]
     public var summary: String?
+    /// Set on a Workflow Run's tool calls: the claim attempt that made it. It shows only once a Post of that attempt
+    /// exists, so a Run that dies or fails leaves nothing in the Chat (§5.9).
+    public var runAttempt: Int?
 
-    public init(toolName: String, arguments: [String: String] = [:], summary: String? = nil) {
+    public init(toolName: String, arguments: [String: String] = [:], summary: String? = nil, runAttempt: Int? = nil) {
         self.toolName = toolName
         self.arguments = arguments
         self.summary = summary
+        self.runAttempt = runAttempt
     }
 }
 

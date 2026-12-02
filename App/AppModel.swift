@@ -275,28 +275,78 @@ final class AppModel {
     }
 
     /// On the Mac, runs due Workflows every minute while the app is open (in the menu bar, window closed or not),
-    /// in this process beside the Chat's runner (§5.7). The iPhone leaves Runs to the Mac.
+    /// in this process beside the Chat's runner (§5.7). The iPhone only catches up: overdue Runs run when you open
+    /// the app and from its `BGProcessingTask` (§5.12); claims keep either from posting twice.
     private func startWorkflowRunner(configuration: TurnRunner.Configuration) {
+        guard workflowRunner == nil, let source, let memoryCloud else { return }
+        let runner = WorkflowRunner(
+            Self.workflowRunnerConfiguration(
+                source: source, notes: configuration.notes, cloud: memoryCloud, activity: activity,
+                chat: configuration))
+        workflowRunner = runner
         #if os(macOS)
-            guard workflowRunner == nil, let source, let memoryCloud else { return }
-            let runner = WorkflowRunner(
-                WorkflowRunner.Configuration(
-                    source: source,
-                    notes: configuration.notes,
-                    cloud: memoryCloud,
-                    providers: configuration.providers,
-                    tools: configuration.tools,
-                    writeRegistry: configuration.writeRegistry,
-                    activity: activity))
-            workflowRunner = runner
             workflowLoop = Task {
                 while !Task.isCancelled {
                     await runner.runDue()
                     try? await Task.sleep(for: .seconds(60))
                 }
             }
+        #else
+            catchUpWorkflows()
         #endif
     }
+
+    /// The iPhone: runs overdue Workflow Runs now (on opening the app) and books the background task for the next
+    /// due time.
+    func catchUpWorkflows() {
+        #if os(iOS)
+            guard let runner = workflowRunner, workflowLoop == nil else { return }
+            workflowLoop = Task { [weak self] in
+                await runner.runDue()
+                BackgroundProcessingTask.workflows.schedule(notBefore: runner.nextDueTime(after: Date()))
+                self?.workflowLoop = nil
+            }
+        #endif
+    }
+
+    /// The iPhone: books the Workflows' `BGProcessingTask` for the next due time (cancelled when none is left).
+    func bookWorkflowBackgroundTask() {
+        #if os(iOS)
+            guard let runner = workflowRunner else { return }
+            BackgroundProcessingTask.workflows.schedule(notBefore: runner.nextDueTime(after: Date()))
+        #endif
+    }
+
+    /// How long a Run must be overdue before the iPhone runs it, leaving the Mac its first go (§5.12).
+    nonisolated static let iPhoneOverdueAfter: TimeInterval = 5 * 60
+
+    nonisolated static func workflowRunnerConfiguration(
+        source: SourceStore, notes: any NoteStore, cloud: any MemoryCloudDatabase, activity: ActivityStore?,
+        chat: TurnRunner.Configuration
+    ) -> WorkflowRunner.Configuration {
+        #if os(macOS)
+            let overdueAfter: TimeInterval = 0
+        #else
+            let overdueAfter = iPhoneOverdueAfter
+        #endif
+        return WorkflowRunner.Configuration(
+            source: source, notes: notes, cloud: cloud, providers: chat.providers, tools: chat.tools,
+            writeRegistry: chat.writeRegistry, activity: activity, overdueAfter: overdueAfter)
+    }
+
+    /// The Mac's "Wake Mac for Workflows" guide (§5.8) for the Workflows in force.
+    var wakeMacGuide: WakeMacGuide { WakeMacGuide(workflows: workflows) }
+
+    /// The `pmset` command you said you ran, kept per device.
+    private(set) var appliedWakeCommand: String? = UserDefaults.standard.string(forKey: AppModel.appliedWakeCommandKey)
+
+    /// Records that you ran the guide's command (or, with nil, cancelled it).
+    func markWakeCommandApplied(_ command: String?) {
+        appliedWakeCommand = command
+        UserDefaults.standard.set(command, forKey: Self.appliedWakeCommandKey)
+    }
+
+    nonisolated static let appliedWakeCommandKey = "appliedWakeCommand"
 
     func apply(_ event: TurnEvent) {
         switch event {
@@ -985,22 +1035,37 @@ extension AppModel {
         (UserDefaults.standard.string(forKey: gmailClientIDKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// What every iOS `BGProcessingTask` opens: the Gemini key, Source, the memory cloud, notes and Activity.
+    struct BackgroundSetup {
+        let key: String
+        let source: SourceStore
+        let cloud: any MemoryCloudDatabase
+        let notes: MemoryNoteStore
+        let activity: ActivityStore?
+
+        /// Nil without a saved Gemini key or when Source cannot open: then there is nothing to do.
+        static func open() async -> BackgroundSetup? {
+            guard let key = try? await KeychainGeminiKeyStore().load(),
+                let source = try? await MainActor.run(body: { try liveSource() })
+            else { return nil }
+            let cloud = makeMemoryCloud(source: source)
+            return BackgroundSetup(
+                key: key, source: source, cloud: cloud, notes: MemoryNoteStore(cloud: cloud, source: source),
+                activity: try? ActivityStore.open(at: source.url, device: source.device))
+        }
+    }
+
     /// Runs the memory Writer once from an iOS `BGProcessingTask`.
     nonisolated static func runBackgroundMemoryWriter() async -> Bool {
-        guard let key = try? await KeychainGeminiKeyStore().load(),
-            let source = try? await MainActor.run(body: { try liveSource() })
-        else { return true }
-        defer { source.close() }
-        let cloud = makeMemoryCloud(source: source)
-        let notes = MemoryNoteStore(cloud: cloud, source: source)
-        let activity = try? ActivityStore.open(at: source.url, device: source.device)
+        guard let setup = await BackgroundSetup.open() else { return true }
+        defer { setup.source.close() }
         let writer = MemoryWriter(
             MemoryWriter.Configuration(
-                source: source,
-                notes: notes,
-                cloud: cloud,
-                providers: .gemini(apiKey: key),
-                activity: activity,
+                source: setup.source,
+                notes: setup.notes,
+                cloud: setup.cloud,
+                providers: .gemini(apiKey: setup.key),
+                activity: setup.activity,
                 monthlyBudgetUSD: { AppModel.monthlyBudgetUSD },
                 corePlacement: { AppModel.savedCorePlacement }
             )
@@ -1010,6 +1075,21 @@ extension AppModel {
         case .completed, .skipped: return true
         case .failed: return false
         }
+    }
+
+    /// Runs overdue Workflow Runs once from the iPhone's `BGProcessingTask`, then books it for the next due time.
+    nonisolated static func runBackgroundWorkflows() async -> Bool {
+        guard let setup = await BackgroundSetup.open() else { return true }
+        defer { setup.source.close() }
+        let chat = await MainActor.run {
+            AppModel().liveConfiguration(source: setup.source, geminiKey: setup.key)
+        }
+        let runner = WorkflowRunner(
+            workflowRunnerConfiguration(
+                source: setup.source, notes: setup.notes, cloud: setup.cloud, activity: setup.activity, chat: chat))
+        let outcomes = await runner.runDue()
+        BackgroundProcessingTask.workflows.schedule(notBefore: runner.nextDueTime(after: Date()))
+        return !outcomes.contains { if case .failed = $0 { true } else { false } }
     }
 
     nonisolated static func makeMemoryCloud(source: SourceStore) -> any MemoryCloudDatabase {

@@ -59,6 +59,20 @@ public struct WorkflowSchedule: Hashable, Codable, Sendable {
         return nil
     }
 
+    /// Every due time strictly after `start` and at or before `end`, oldest first: the times one late Run covers
+    /// (§5.11).
+    public func dueTimes(after start: Date, through end: Date, calendar: Calendar = .current) -> [Date] {
+        guard start < end else { return [] }
+        var times: [Date] = []
+        var day = calendar.startOfDay(for: start)
+        while day <= end {
+            if let due = dueTime(on: day, calendar: calendar), due > start, due <= end { times.append(due) }
+            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+            day = next
+        }
+        return times
+    }
+
     private func dueTime(on day: Date, calendar: Calendar) -> Date? {
         if let weekdays {
             guard let weekday = Weekday(rawValue: calendar.component(.weekday, from: day)), weekdays.contains(weekday)
@@ -183,4 +197,26 @@ public enum PostState: Hashable, Sendable {
     case acknowledged
     /// Folded into a later Post of the same Workflow.
     case superseded(by: EntryID)
+}
+
+/// What a Run left in Source before it died or failed: its tool calls and their Items reach Source as the Run goes,
+/// but only an attempt that posted shows them. A Run that dies leaves no Post and is redone from scratch (§5.9).
+public enum RunLeftovers {
+    /// `entries` without the tool calls (and their Items) of Run attempts that have no Post among `entries`.
+    public static func removed(from entries: [SourceEntry]) -> [SourceEntry] {
+        guard entries.contains(where: { $0.toolCall?.runAttempt != nil }) else { return entries }
+        var postAttempts: [EntryID: Int] = [:]
+        for entry in entries where entry.kind == .post {
+            if let attempt = entry.post?.attempt { postAttempts[entry.id] = attempt }
+        }
+        var abandoned: Set<EntryID> = []
+        for entry in entries where entry.kind == .toolCall {
+            guard let attempt = entry.toolCall?.runAttempt else { continue }
+            if entry.target.flatMap({ postAttempts[$0] }) != attempt { abandoned.insert(entry.id) }
+        }
+        guard !abandoned.isEmpty else { return entries }
+        return entries.filter { entry in
+            !abandoned.contains(entry.id) && !(entry.kind == .item && entry.target.map(abandoned.contains) == true)
+        }
+    }
 }
