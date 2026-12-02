@@ -193,7 +193,8 @@ public actor WorkflowRunner {
             let now = configuration.clock()
             if configuration.watchDevice == .iPhone,
                let existing = try? await claims.fetch(workflowID: workflow.id),
-               let last = existing.watchState?.lastMacPollAt, now.timeIntervalSince(last) < 300 { continue }
+               let state = existing.watchState, state.service == watch.service, state.filter == watch.filter,
+               let last = state.lastMacPollAt, now.timeIntervalSince(last) < 300 { continue }
             let claim: WorkflowClaim
             do {
                 guard case .claimed(let held) = try await claims.tryClaim(workflowID: workflow.id, due: now,
@@ -216,13 +217,21 @@ public actor WorkflowRunner {
             let prior = claim.watchState.flatMap { state in
                 state.service == watch.service && state.filter == watch.filter ? state : nil
             }
+            let pending = claim.watchPending.flatMap { saved in
+                saved.spec.service == watch.service && saved.spec.filter == watch.filter ? saved : nil
+            }
             let batch: WatchPollBatch
             do {
-                batch = try await poller.poll(watch, cursor: prior?.cursor)
+                if let pending {
+                    batch = WatchPollBatch(items: pending.items, cursor: pending.cursor)
+                } else {
+                    batch = try await poller.poll(watch, cursor: prior?.cursor)
+
                 _ = try? configuration.activity?.record(ActivityCall(startedAt: now, device: configuration.source.device,
                     kind: .connector(service: watch.service, operation: "poll"),
                     source: .watch(workflowID: workflow.id, workflowName: workflow.name), reference: .watch(workflow.id),
                     latencyMs: Int(configuration.clock().timeIntervalSince(now) * 1000)))
+                }
             } catch {
                 renewer.cancel()
                 await renewer.value
@@ -239,24 +248,42 @@ public actor WorkflowRunner {
                 return (item, WatchHandled(key: "\(item.service.rawValue):\(item.serviceID)", version: version))
             }.filter { !state.handled.contains($0.1) }
             state.cursor = batch.cursor
-            if configuration.watchDevice == .mac { state.lastMacPollAt = now }
+            if configuration.watchDevice == .mac && pending == nil { state.lastMacPollAt = now }
             guard !fresh.isEmpty else {
                 renewer.cancel()
                 await renewer.value
                 try? await claims.finish(active.withLock { $0 }, now: configuration.clock(), watchState: state)
                 continue
             }
+            renewer.cancel()
+            await renewer.value
+            if pending == nil {
+                do {
+                    let staged = try await claims.stageWatch(active.withLock { $0 }, pending: WatchPending(spec: watch, cursor: batch.cursor, items: batch.items))
+                    active.withLock { $0 = staged }
+                } catch { continue }
+            }
+            let runRenewer = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: configuration.renewalInterval)
+                    if Task.isCancelled { break }
+                    let current = active.withLock { $0 }
+                    if let renewed = try? await claims.renew(current, now: configuration.clock(), duration: configuration.claimDuration) {
+                        active.withLock { $0 = renewed }
+                    }
+                }
+            }
             let postID = Self.postID(workflowID: workflow.id, batch: fresh.map(\.1))
             if (try? configuration.source.entry(postID)) != nil {
-                renewer.cancel()
-                await renewer.value
+                runRenewer.cancel()
+                await runRenewer.value
                 for (_, handled) in fresh { state.handled.removeAll { $0.key == handled.key }; state.handled.append(handled) }
                 try? await claims.finish(active.withLock { $0 }, now: configuration.clock(), watchState: state)
                 continue
             }
             let result = await execute(workflow, claim: claim, postID: postID, matched: fresh.map(\.0))
-            renewer.cancel()
-            await renewer.value
+            runRenewer.cancel()
+            await runRenewer.value
             let held = active.withLock { $0 }
             switch result {
             case .post(let draft, let proposal):

@@ -22,12 +22,13 @@ public struct WorkflowClaim: Hashable, Sendable {
     /// The due time settled before this one, if any: a late Run covers every Schedule time after it (§5.11).
     public var previousDueAt: Date?
     public var watchState: WatchState?
+    public var watchPending: WatchPending?
     public var changeTag: String?
     public var systemFields: Data?
 
     public init(
         workflowID: String, dueAt: Date, holder: DeviceID, expiresAt: Date, attempts: Int, nextRetryAt: Date? = nil,
-        finished: Bool = false, previousDueAt: Date? = nil, watchState: WatchState? = nil, changeTag: String? = nil, systemFields: Data? = nil
+        finished: Bool = false, previousDueAt: Date? = nil, watchState: WatchState? = nil, watchPending: WatchPending? = nil, changeTag: String? = nil, systemFields: Data? = nil
     ) {
         self.workflowID = workflowID
         self.dueAt = dueAt
@@ -38,6 +39,7 @@ public struct WorkflowClaim: Hashable, Sendable {
         self.finished = finished
         self.previousDueAt = previousDueAt
         self.watchState = watchState
+        self.watchPending = watchPending
         self.changeTag = changeTag
         self.systemFields = systemFields
     }
@@ -105,7 +107,7 @@ public struct WorkflowClaimManager: Sendable {
         } else {
             desired = WorkflowClaim(
                 workflowID: workflowID, dueAt: due, holder: device, expiresAt: now, attempts: 1,
-                previousDueAt: existing?.dueAt, watchState: existing?.watchState, changeTag: existing?.changeTag, systemFields: existing?.systemFields)
+                previousDueAt: existing?.dueAt, watchState: existing?.watchState, watchPending: existing?.watchPending, changeTag: existing?.changeTag, systemFields: existing?.systemFields)
         }
         desired.holder = device
         desired.expiresAt = now.addingTimeInterval(duration)
@@ -129,11 +131,19 @@ public struct WorkflowClaimManager: Sendable {
         return Self.decode(saved, workflowID: claim.workflowID) ?? updated
     }
 
+    /// Saves a poll batch under the claim before its Run, without advancing completed progress.
+    public func stageWatch(_ claim: WorkflowClaim, pending: WatchPending) async throws -> WorkflowClaim {
+        var updated = claim
+        updated.watchPending = pending
+        let saved = try await cloud.saveIfUnchanged(Self.encode(updated))
+        return Self.decode(saved, workflowID: claim.workflowID) ?? updated
+    }
+
     /// Settles the due time: the Run posted, ended quiet, or gave up after its notice.
     public func finish(_ claim: WorkflowClaim, now: Date, watchState: WatchState? = nil) async throws {
         var updated = claim
         updated.finished = true
-        if let watchState { updated.watchState = watchState }
+        if let watchState { updated.watchState = watchState; updated.watchPending = nil }
         updated.expiresAt = now
         updated.nextRetryAt = nil
         _ = try await cloud.saveIfUnchanged(Self.encode(updated))
@@ -171,10 +181,14 @@ public struct WorkflowClaimManager: Sendable {
         if let nextRetryAt = claim.nextRetryAt { plain["nextRetryAt"] = .date(nextRetryAt) }
         if let previousDueAt = claim.previousDueAt { plain["previousDueAt"] = .date(previousDueAt) }
         let state = claim.watchState.flatMap { try? JSONEncoder().encode($0) }
+        let pending = claim.watchPending.flatMap { try? JSONEncoder().encode($0) }
+        var encrypted: [String: CloudValue] = [:]
+        if let state { encrypted["watchState"] = .data(state) }
+        if let pending { encrypted["watchPending"] = .data(pending) }
         return MemoryCloudRecord(
             recordType: recordType, id: recordID(for: claim.workflowID), changeTag: claim.changeTag,
             systemFields: claim.systemFields, plain: plain,
-            encrypted: state.map { ["watchState": .data($0)] } ?? [:])
+            encrypted: encrypted)
     }
 
     static func decode(_ record: MemoryCloudRecord, workflowID: String) -> WorkflowClaim? {
@@ -188,6 +202,7 @@ public struct WorkflowClaimManager: Sendable {
             attempts: record.plain["attempts"]?.int ?? 0, nextRetryAt: record.plain["nextRetryAt"]?.date,
             finished: (record.plain["finished"]?.int ?? 0) != 0, previousDueAt: record.plain["previousDueAt"]?.date,
             watchState: record.encrypted["watchState"]?.data.flatMap { try? JSONDecoder().decode(WatchState.self, from: $0) },
+            watchPending: record.encrypted["watchPending"]?.data.flatMap { try? JSONDecoder().decode(WatchPending.self, from: $0) },
             changeTag: record.changeTag,
             systemFields: record.systemFields)
     }

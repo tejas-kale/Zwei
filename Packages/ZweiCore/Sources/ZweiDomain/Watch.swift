@@ -42,3 +42,15 @@ public struct WatchState: Hashable, Codable, Sendable {
         self.filter = filter
     }
 }
+
+/// A poll awaiting its Run. It is separate from the committed cursor and handled versions.
+public struct WatchPending: Hashable, Codable, Sendable {
+    public var spec: WatchSpec
+    public var cursor: String
+    public var items: [ItemDraft]
+    public init(spec: WatchSpec, cursor: String, items: [ItemDraft]) {
+        self.spec = spec
+        self.cursor = cursor
+        self.items = items
+    }
+}

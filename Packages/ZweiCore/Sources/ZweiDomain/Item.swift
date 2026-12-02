@@ -130,7 +130,7 @@ public struct ItemPayload: Hashable, Codable, Sendable {
 }
 
 /// An Item produced by a connector tool before it is persisted into Source.
-public struct ItemDraft: Hashable, Sendable {
+public struct ItemDraft: Hashable, Codable, Sendable {
     public var service: ItemService
     public var kind: ItemKind
     public var serviceID: String
