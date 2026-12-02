@@ -58,3 +58,22 @@ DEFINE SCHEMA
         GRANT CREATE TO "_icloud",
         GRANT READ TO "_world"
     );
+
+    // Single-chat Source and the alert activity signal. Export the current container schema before importing:
+    // this file predates other single-chat record types and is not a complete export of the live container.
+    RECORD TYPE SourceEntry (
+        kind STRING QUERYABLE,
+        writtenAt TIMESTAMP,
+        device STRING,
+        target STRING,
+        phonePushEnabled INT64 QUERYABLE,
+        suppressMacAlert INT64,
+        workflowName STRING,
+        alertTitle STRING,
+        text ENCRYPTED STRING,
+        payload ENCRYPTED BYTES
+    );
+
+    RECORD TYPE MacActivity (
+        lastUsed TIMESTAMP
+    );
