@@ -274,6 +274,46 @@ final class AppModel {
         }
     }
 
+    func setWorkflowPaused(_ paused: Bool, id: String) {
+        guard let source else { return }
+        do {
+            try WorkflowManagement.setPaused(paused, id: id, in: source)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+        } catch { lastError = error.localizedDescription }
+    }
+
+    @discardableResult
+    func saveWorkflow(_ workflow: Workflow) -> Bool {
+        guard let source else { return false }
+        do {
+            guard try WorkflowTools.catalog(source).workflow(id: workflow.id) != nil else {
+                throw WorkflowManagement.Failure.missingWorkflow
+            }
+            try WorkflowManagement.save(workflow, in: source)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    func deleteWorkflow(id: String) {
+        guard let source else { return }
+        do {
+            try WorkflowManagement.delete(id: id, in: source)
+            refreshWorkflows()
+            bookWorkflowBackgroundTask()
+        } catch { lastError = error.localizedDescription }
+    }
+
+    func recentWorkflowRuns(id: String) -> [WorkflowManagement.RecentRun] {
+        guard let source else { return [] }
+        return (try? WorkflowManagement.recentRuns(id: id, in: source, activity: activity)) ?? []
+    }
+
     /// On the Mac, runs due Workflows every minute while the app is open (in the menu bar, window closed or not),
     /// in this process beside the Chat's runner (§5.7). The iPhone only catches up: overdue Runs run when you open
     /// the app and from its `BGProcessingTask` (§5.12); claims keep either from posting twice.

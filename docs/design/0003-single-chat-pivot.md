@@ -139,7 +139,8 @@ Connections and iCloud (kept from v1), Budget and the Spend page with Activity, 
 
 ## Not settled here
 
-- Where the Workflows screen sits in navigation (Chat, Library and Settings are the three places).
+- None. The user decided on 2026-12-02 that the Workflows screen sits inside **Settings → Workflows**, beside
+  the login-item status and the "Wake Mac for Workflows" guide. Chat, Library and Settings remain the three places.
 
 [map]: https://github.com/tejas-kale/Zwei/issues/24
 [25]: https://github.com/tejas-kale/Zwei/issues/25 "Research: Gemini models and Decision-1 on AI Studio"

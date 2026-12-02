@@ -20,7 +20,7 @@ audit log; #49 built the walking skeleton: one Chat on Source, Turns on Hydrogen
 
 - `App/`: the SwiftUI app. `AppModel` opens Source, keeps a window of it (newest 100 entries, older pages on scroll
   up) and folds `TurnEvent`s onto it; views render it and send intents. Three places in a `TabView`: Chat, Library
-  (empty) and Settings (the Gemini key and Connections).
+  (Core, Topic notes and their sources) and Settings (Connections, Spend, working context and Workflows).
 - `project.yml`: the xcodegen spec. `Zwei.xcodeproj` is generated and git-ignored.
 
 ### Module seams
@@ -102,6 +102,11 @@ its seam rather than reaching across.
   network, shares `AppModel.BackgroundSetup` with the Writer's task); the iPhone also runs overdue Runs when the app
   opens or comes to the front. `WakeMacGuide` (ZweiDomain) makes the `pmset repeat` command for Settings → Workflows →
   "Wake Mac for Workflows" (Mac only) and flags when the command you marked as run no longer matches.
+- **Workflows screen (#65)**: Settings → Workflows lists the Workflows in force, with pause/resume, edit, delete
+  and recent Runs. `WorkflowManagement` applies explicit Settings actions as confirmed Source revisions, using
+  the same `WorkflowCatalog` fold as Chat drafts; these sync on both devices. Recent Runs combines Posts with
+  Activity's Calls, so a Run without a Post still appears during Activity's 90-day retention. "No Post" does not
+  claim a Run has finished: it may be quiet or still running. The login-item status and Mac wake guide stay here.
 
 ## Core tests (about 10 s cold, under 2 s warm)
 
@@ -147,7 +152,6 @@ the runner opens once it is there. Connector tokens likewise live only in the Ke
 
 Signed builds carry the iCloud entitlement (container `iCloud.com.tejaskale.zwei`). Unsigned builds
 (`CODE_SIGNING_ALLOWED=NO`) lack it, and CloudKit crashes an app without it, so `project.yml` sets `ZWEI_CLOUDKIT`
-only when code signing is allowed. Nothing syncs at the moment; the condition and entitlements stay for the
-`CKSyncEngine` rebuild (#50). v1's hand-rolled CloudKit module (`ZweiCloud`: `CloudRecord` with its plain/encrypted
-field split, `CloudKitDatabase`, `InMemoryCloudDatabase`) was removed in #49 to keep to the five modules; recover it
-with `git show 24916c7:Packages/ZweiCore/Sources/ZweiCloud/CloudRecord.swift`.
+only when code signing is allowed. Signed builds sync Source and Activity through `CKSyncEngine` (#50/#52) and
+save notes, leases and Workflow claims through the private CloudKit database. Unsigned builds use local/in-memory
+substitutes, so passing an unsigned build does not verify cross-device CloudKit behaviour.
