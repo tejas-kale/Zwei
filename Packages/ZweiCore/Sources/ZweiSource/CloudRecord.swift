@@ -45,6 +45,7 @@ public enum PlainField: String, Sendable, Hashable, CaseIterable, Codable {
     /// Post metadata explicitly permitted for visible notification routing and fallback text.
     case phonePushEnabled
     case workflowName
+    case alertTitle
 }
 
 /// The fields CloudKit stores end-to-end encrypted (`CKRecord.encryptedValues`), whether or not Advanced Data
@@ -106,6 +107,8 @@ public enum SourceSyncSchema {
         }
         if entry.kind == .post {
             record[plain: .phonePushEnabled] = .int(phonePushEnabled ? 1 : 0)
+            record[plain: .alertTitle] = .string(AlertPolicy.title(
+                workflowName: entry.post?.workflowName, isFailure: entry.post?.isFailure ?? false, hasProposal: entry.post?.hasProposal ?? false))
             if let name = entry.post?.workflowName { record[plain: .workflowName] = .string(name) }
         }
         record[encrypted: .text] = .string(entry.text)

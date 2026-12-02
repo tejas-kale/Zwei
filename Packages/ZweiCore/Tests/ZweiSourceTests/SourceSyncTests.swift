@@ -59,8 +59,16 @@ import ZweiSource
         let record = try SourceSyncSchema.record(for: post, phonePushEnabled: true)
         #expect(record[plain: .phonePushEnabled] == .int(1))
         #expect(record[plain: .workflowName] == .string("Morning brief"))
+        #expect(record[plain: .alertTitle] == .string("Morning brief posted"))
         #expect(record[encrypted: .text] == .string("Private first line"))
         #expect(try SourceSyncSchema.entry(from: record) == post)
+    }
+
+    @Test func aRunProposalUsesTheProposalFallbackText() throws {
+        let post = SourceEntry(kind: .post, writtenAt: Date(), device: mac, text: "Private",
+                               post: PostPayload(workflowName: "Brief", hasProposal: true))
+        let record = try SourceSyncSchema.record(for: post, phonePushEnabled: true)
+        #expect(record[plain: .alertTitle] == .string("Brief: Proposal waiting"))
     }
 
     @Test func aLocallyWrittenPostKeepsItsPhonePushDecisionInCloudKit() async throws {

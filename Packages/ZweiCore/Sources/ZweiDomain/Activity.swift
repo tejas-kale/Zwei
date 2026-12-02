@@ -259,6 +259,8 @@ public struct PostPayload: Hashable, Codable, Sendable {
     /// Run Posts only: the claim attempt that wrote it. Tool calls of other attempts (Runs that died or failed) are
     /// not shown beside it.
     public var attempt: Int?
+    /// True when this Run created a Proposal, used for the Alert fallback.
+    public var hasProposal: Bool?
     /// Run Posts only: how many Schedule times this late Run covers (§5.11); nil when it covers just its own.
     public var coveredDueTimes: Int?
 
@@ -274,7 +276,8 @@ public struct PostPayload: Hashable, Codable, Sendable {
         supersedes: [EntryID]? = nil,
         wasLate: Bool? = nil,
         attempt: Int? = nil,
-        coveredDueTimes: Int? = nil
+        coveredDueTimes: Int? = nil,
+        hasProposal: Bool? = nil
     ) {
         self.workflowID = workflowID
         self.workflowName = workflowName
@@ -288,6 +291,7 @@ public struct PostPayload: Hashable, Codable, Sendable {
         self.wasLate = wasLate
         self.attempt = attempt
         self.coveredDueTimes = coveredDueTimes
+        self.hasProposal = hasProposal
     }
 
     /// True when this Post belongs to no Workflow (Zwei's notice about itself).
