@@ -34,17 +34,44 @@ import ZweiSource
         #expect(decoded == call)
     }
 
+    @Test func expiredCloudCallIsCountedOnceAndRemovedFromCloud() async throws {
+        let server = FakeSyncServer()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let call = ActivityCall(startedAt: now.addingTimeInterval(-100 * 86_400),
+            device: DeviceID("phone"), kind: .gemini(brain: .neon), source: .chat,
+            estimatedCostUSD: 1, latencyMs: 1, outcome: .succeeded)
+        await server.seed(zone: ActivitySyncSchema.zoneName, records: [try ActivitySyncSchema.record(for: call)])
+        let store = try ActivityStore.open(at: nil, device: DeviceID("mac"), clock: { now })
+        let sync = ActivitySync(activity: store, engineFactory: server.engineFactory())
+        try await sync.start()
+        try await sync.fetchChanges()
+        try await sync.sendChanges()
+        #expect(try store.call(call.id) == nil)
+        #expect(try store.monthlyTotals().first?.estimatedCostUSD == 1)
+        #expect(await server.records(inZone: ActivitySyncSchema.zoneName).allSatisfy { $0.id.type != ActivitySyncSchema.callRecordType })
+        let lateStore = try ActivityStore.open(at: nil, device: DeviceID("late"), clock: { now })
+        let lateSync = ActivitySync(activity: lateStore, engineFactory: server.engineFactory())
+        try await lateSync.start()
+        try await lateSync.fetchChanges()
+        #expect(try lateStore.call(call.id) == nil)
+        #expect(try lateStore.monthlyTotals().first?.estimatedCostUSD == 1)
+        try await lateSync.fetchChanges()
+        #expect(try lateStore.monthlyTotals().first?.callCount == 1)
+        await lateSync.stop()
+        await sync.stop()
+    }
+
     @Test func callsSyncBetweenTwoDevicesInBothDirectionsThroughCKSyncEngine() async throws {
         let server = FakeSyncServer()
-        let macStore = try ActivityStore.open(at: nil, device: DeviceID("mac"))
-        let phoneStore = try ActivityStore.open(at: nil, device: DeviceID("iphone"))
+        let now = Date(timeIntervalSince1970: 1_764_676_800)
+        let macStore = try ActivityStore.open(at: nil, device: DeviceID("mac"), clock: { now })
+        let phoneStore = try ActivityStore.open(at: nil, device: DeviceID("iphone"), clock: { now })
 
         let macSync = ActivitySync(activity: macStore, engineFactory: server.engineFactory())
         let phoneSync = ActivitySync(activity: phoneStore, engineFactory: server.engineFactory())
         try await macSync.start()
         try await phoneSync.start()
 
-        let now = Date(timeIntervalSince1970: 1_764_676_800)
         let macCall = ActivityCall(
             startedAt: now, device: DeviceID("mac"), kind: .gemini(brain: .hydrogen), source: .chat,
             inputTokens: 100_000, outputTokens: 20_000, estimatedCostUSD: 0.11, latencyMs: 500, outcome: .succeeded)

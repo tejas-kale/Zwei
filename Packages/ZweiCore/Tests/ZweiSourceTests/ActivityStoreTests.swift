@@ -101,6 +101,28 @@ import ZweiSource
         #expect(abs((janSummary.byBrain[.neon] ?? 0) - 0.625) < 0.0001)
     }
 
+    @Test func replayingPrunedCallDoesNotCountItAgain() throws {
+        let store = try ActivityStore.open(at: nil, device: DeviceID("mac"), calendar: Self.utc)
+        let call = ActivityCall(startedAt: date(2026, 1, 10), device: DeviceID("mac"),
+            kind: .gemini(brain: .neon), source: .chat, estimatedCostUSD: 1,
+            latencyMs: 1, outcome: .succeeded)
+        try store.record(call)
+        try store.pruneCallsOlderThan(now: date(2026, 12, 2))
+        #expect(try store.insert(call) == false)
+        #expect(try store.call(call.id) == nil)
+        #expect(try store.monthlyTotals(for: YearMonth(year: 2026, month: 1)).first?.estimatedCostUSD == 1)
+    }
+
+    @Test func spendSummaryIncludesPrunedCallsFromPartiallyRetainedMonth() throws {
+        let store = try ActivityStore.open(at: nil, device: DeviceID("mac"), calendar: Self.utc)
+        for (day, cost) in [(1, 1.0), (25, 2.0)] {
+            try store.record(ActivityCall(startedAt: date(2026, 1, day), device: DeviceID("mac"),
+                kind: .gemini(brain: .neon), source: .chat, estimatedCostUSD: cost, latencyMs: 1, outcome: .succeeded))
+        }
+        try store.pruneCallsOlderThan(now: date(2026, 4, 15))
+        #expect(try store.spendSummary(for: YearMonth(year: 2026, month: 1), budgetUSD: nil).totalEstimatedUSD == 3)
+    }
+
     @Test func activityPersistsAcrossReopenInSharedSQLiteFile() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

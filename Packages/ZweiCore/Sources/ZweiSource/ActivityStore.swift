@@ -3,6 +3,26 @@ import SQLite3
 import Synchronization
 import ZweiDomain
 
+struct ActivityContribution: Codable, Sendable {
+    let id: UUID
+    let month: YearMonth
+    let bucket: ModelBucket?
+    let input: Int
+    let output: Int
+    let cached: Int
+    let cost: Double
+
+    init(call: ActivityCall, calendar: Calendar) {
+        id = call.id
+        month = YearMonth.from(call.startedAt, calendar: calendar)
+        bucket = call.modelBucket
+        input = call.inputTokens ?? 0
+        output = call.outputTokens ?? 0
+        cached = call.cachedTokens ?? 0
+        cost = call.estimatedCostUSD
+    }
+}
+
 /// Activity on this device: every Gemini and connector Call (no content), kept for 90 days, plus monthly per-Brain
 /// totals kept forever.
 ///
@@ -79,73 +99,90 @@ public final class ActivityStore: Sendable {
         let body = try JSONEncoder().encode(call)
         let subscribers = try state.withLock { state -> [AsyncStream<ActivityCall>.Continuation]? in
             let db = try state.open()
-            let exists = try db.query("SELECT 1 FROM activity_calls WHERE id = ?", [.text(call.id.uuidString)]) {
+            let exists = try db.query("SELECT 1 FROM activity_calls WHERE id = ? UNION ALL SELECT 1 FROM activity_expired_calls WHERE id = ?", [.text(call.id.uuidString), .text(call.id.uuidString)]) {
                 _ in true
             }
             guard exists.isEmpty else { return nil }
 
-            try db.run(
-                """
-                INSERT INTO activity_calls (id, started_ms, month_key, device, body)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                [
-                    .text(call.id.uuidString),
-                    .int(millis),
-                    .text(monthKey),
-                    .text(call.device.rawValue),
-                    .blob(body),
-                ])
-
-            if let bucket = call.modelBucket {
-                let existing = try db.query(
-                    """
-                    SELECT call_count, input_tokens, output_tokens, cached_tokens, estimated_cost_usd
-                    FROM monthly_brain_totals WHERE month = ? AND bucket = ?
-                    """,
-                    [.text(monthKey), .text(bucket.rawValue)]
-                ) { row in
-                    (
-                        Int(row.int64(0)),
-                        Int(row.int64(1)),
-                        Int(row.int64(2)),
-                        Int(row.int64(3)),
-                        Self.double(from: row.text(4))
-                    )
-                }.first
-
-                let count = (existing?.0 ?? 0) + 1
-                let input = (existing?.1 ?? 0) + (call.inputTokens ?? 0)
-                let output = (existing?.2 ?? 0) + (call.outputTokens ?? 0)
-                let cached = (existing?.3 ?? 0) + (call.cachedTokens ?? 0)
-                let cost = (existing?.4 ?? 0) + call.estimatedCostUSD
-
+            try db.run("BEGIN IMMEDIATE", [])
+            do {
                 try db.run(
                     """
-                    INSERT INTO monthly_brain_totals (month, bucket, call_count, input_tokens, output_tokens, cached_tokens, estimated_cost_usd)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(month, bucket) DO UPDATE SET
-                        call_count = excluded.call_count,
-                        input_tokens = excluded.input_tokens,
-                        output_tokens = excluded.output_tokens,
-                        cached_tokens = excluded.cached_tokens,
-                        estimated_cost_usd = excluded.estimated_cost_usd
+                    INSERT INTO activity_calls (id, started_ms, month_key, device, body)
+                    VALUES (?, ?, ?, ?, ?)
                     """,
                     [
+                        .text(call.id.uuidString),
+                        .int(millis),
                         .text(monthKey),
-                        .text(bucket.rawValue),
-                        .int(Int64(count)),
-                        .int(Int64(input)),
-                        .int(Int64(output)),
-                        .int(Int64(cached)),
-                        .text(String(cost)),
+                        .text(call.device.rawValue),
+                        .blob(body),
                     ])
-            }
+
+                try Self.addTotal(ActivityContribution(call: call, calendar: calendar), db: db)
+                try db.run("COMMIT", [])
+            } catch { try? db.run("ROLLBACK", []); throw error }
             return Array(state.subscribers.values)
         }
         guard let subscribers else { return false }
         for subscriber in subscribers { subscriber.yield(call) }
         return true
+    }
+
+    private static func addTotal(_ contribution: ActivityContribution, db: Connection) throws {
+        guard let bucket = contribution.bucket else { return }
+        let existing = try db.query(
+            "SELECT call_count, input_tokens, output_tokens, cached_tokens, estimated_cost_usd FROM monthly_brain_totals WHERE month = ? AND bucket = ?",
+            [.text(contribution.month.key), .text(bucket.rawValue)]
+        ) { row in (Int(row.int64(0)), Int(row.int64(1)), Int(row.int64(2)), Int(row.int64(3)), Self.double(from: row.text(4))) }.first
+        try db.run("""
+            INSERT INTO monthly_brain_totals (month, bucket, call_count, input_tokens, output_tokens, cached_tokens, estimated_cost_usd)
+            VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(month, bucket) DO UPDATE SET
+            call_count = excluded.call_count, input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
+            cached_tokens = excluded.cached_tokens, estimated_cost_usd = excluded.estimated_cost_usd
+            """, [.text(contribution.month.key), .text(bucket.rawValue), .int(Int64((existing?.0 ?? 0) + 1)),
+                  .int(Int64((existing?.1 ?? 0) + contribution.input)), .int(Int64((existing?.2 ?? 0) + contribution.output)),
+                  .int(Int64((existing?.3 ?? 0) + contribution.cached)), .text(String((existing?.4 ?? 0) + contribution.cost))])
+    }
+
+    func insertContribution(_ contribution: ActivityContribution) throws {
+        try state.withLock { state in
+            let db = try state.open()
+            let id = contribution.id.uuidString
+            let exists = try db.query("SELECT 1 FROM activity_calls WHERE id = ? UNION ALL SELECT 1 FROM activity_expired_calls WHERE id = ?", [.text(id), .text(id)]) { _ in true }
+            guard exists.isEmpty else { return }
+            try db.run("BEGIN IMMEDIATE", [])
+            do {
+                try Self.addTotal(contribution, db: db)
+                try db.run("INSERT INTO activity_expired_calls (id, body, uploaded) VALUES (?, ?, 1)", [.text(id), .blob(try JSONEncoder().encode(contribution))])
+                try db.run("COMMIT", [])
+            } catch { try? db.run("ROLLBACK", []); throw error }
+        }
+    }
+
+    func pendingContributions() throws -> [ActivityContribution] {
+        let bodies = try state.withLock { state in
+            try state.open().query("SELECT body FROM activity_expired_calls WHERE uploaded = 0", []) { $0.blob(0) ?? Data() }
+        }
+        return try bodies.map { try JSONDecoder().decode(ActivityContribution.self, from: $0) }
+    }
+
+    func markContributionUploaded(_ id: UUID) throws {
+        try state.withLock { state in
+            try state.open().run("UPDATE activity_expired_calls SET uploaded = 1 WHERE id = ?", [.text(id.uuidString)])
+        }
+    }
+
+    func expiredCallIDs() throws -> [UUID] {
+        try state.withLock { state in
+            try state.open().query("SELECT id FROM activity_expired_calls WHERE uploaded = 1 AND deleted = 0", []) { UUID(uuidString: $0.text(0) ?? "") }.compactMap { $0 }
+        }
+    }
+
+    func markCloudCallDeleted(_ id: UUID) throws {
+        try state.withLock { state in
+            try state.open().run("UPDATE activity_expired_calls SET deleted = 1 WHERE id = ?", [.text(id.uuidString)])
+        }
     }
 
     // MARK: Reading
@@ -221,7 +258,8 @@ public final class ActivityStore: Sendable {
     }
 
     /// Computes estimated Spend for `month` against `budgetUSD`, split by category (Chat, Workflows, Writer, Routing)
-    /// and by Brain. Falls back to permanent monthly totals when individual Calls have been pruned after 90 days.
+    /// and by Brain. Permanent monthly totals preserve overall and Brain figures after Calls are pruned; category
+    /// figures describe the retained Calls.
     public func spendSummary(for month: YearMonth, budgetUSD: Double?) throws -> SpendSummary {
         let monthCalls = try calls(in: month)
         var byCategory: [SpendCategory: Double] = [:]
@@ -231,31 +269,19 @@ public final class ActivityStore: Sendable {
         var routingTotal: Double = 0
         var grandTotal: Double = 0
 
-        if !monthCalls.isEmpty {
-            for call in monthCalls {
-                let cost = call.estimatedCostUSD
-                guard cost > 0 else { continue }
-                grandTotal += cost
-                byCategory[call.source.spendCategory, default: 0] += cost
-                switch call.kind {
-                case .gemini(let brain):
-                    byBrain[brain, default: 0] += cost
-                case .routing:
-                    routingTotal += cost
-                case .connector:
-                    break
-                }
-            }
-        } else {
-            let totals = try monthlyTotals(for: month)
-            for total in totals {
-                grandTotal += total.estimatedCostUSD
-                if let brain = total.bucket.brain {
-                    byBrain[brain, default: 0] += total.estimatedCostUSD
-                } else {
-                    routingTotal += total.estimatedCostUSD
-                    byCategory[.routing, default: 0] += total.estimatedCostUSD
-                }
+        for call in monthCalls {
+            let cost = call.estimatedCostUSD
+            guard cost > 0 else { continue }
+            byCategory[call.source.spendCategory, default: 0] += cost
+            if case .connector = call.kind { grandTotal += cost }
+        }
+        for total in try monthlyTotals(for: month) {
+            grandTotal += total.estimatedCostUSD
+            if let brain = total.bucket.brain {
+                byBrain[brain, default: 0] += total.estimatedCostUSD
+            } else {
+                routingTotal += total.estimatedCostUSD
+                byCategory[.routing] = total.estimatedCostUSD
             }
         }
 
@@ -284,7 +310,21 @@ public final class ActivityStore: Sendable {
                 "SELECT COUNT(*) FROM activity_calls WHERE started_ms < ?", [.int(cutoffMillis)]
             ) { Int($0.int64(0)) }.first ?? 0
             if count > 0 {
-                try db.run("DELETE FROM activity_calls WHERE started_ms < ?", [.int(cutoffMillis)])
+                try db.run("BEGIN IMMEDIATE", [])
+                do {
+                    let bodies = try db.query("SELECT body FROM activity_calls WHERE started_ms < ?", [.int(cutoffMillis)]) { $0.blob(0) ?? Data() }
+                    for body in bodies {
+                        let call = try JSONDecoder().decode(ActivityCall.self, from: body)
+                        let contribution = ActivityContribution(call: call, calendar: calendar)
+                        try db.run("INSERT OR IGNORE INTO activity_expired_calls (id, body) VALUES (?, ?)",
+                                   [.text(call.id.uuidString), .blob(try JSONEncoder().encode(contribution))])
+                    }
+                    try db.run("DELETE FROM activity_calls WHERE started_ms < ?", [.int(cutoffMillis)])
+                    try db.run("COMMIT", [])
+                } catch {
+                    try? db.run("ROLLBACK", [])
+                    throw error
+                }
             }
             return count
         }
@@ -353,6 +393,7 @@ public final class ActivityStore: Sendable {
         );
         CREATE INDEX IF NOT EXISTS activity_calls_started ON activity_calls (started_ms DESC, id DESC);
         CREATE INDEX IF NOT EXISTS activity_calls_month ON activity_calls (month_key);
+        CREATE TABLE IF NOT EXISTS activity_expired_calls (id TEXT PRIMARY KEY, body BLOB NOT NULL, uploaded INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS monthly_brain_totals (
             month TEXT NOT NULL,
             bucket TEXT NOT NULL,
