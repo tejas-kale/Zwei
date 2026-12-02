@@ -332,13 +332,15 @@ final class AppModel {
     ) -> WorkflowRunner.Configuration {
         #if os(macOS)
             let overdueAfter: TimeInterval = 0
+            let watchDevice = WorkflowRunner.WatchDevice.mac
         #else
             let overdueAfter = iPhoneOverdueAfter
+            let watchDevice = WorkflowRunner.WatchDevice.iPhone
         #endif
         return WorkflowRunner.Configuration(
             source: source, notes: notes, cloud: cloud, providers: chat.providers, tools: chat.tools,
             writeRegistry: chat.writeRegistry, activity: activity, overdueAfter: overdueAfter, watchPoller: watchPoller,
-            watchDevice: overdueAfter == 0 ? .mac : .iPhone)
+            watchDevice: watchDevice)
     }
 
     /// The Mac's "Wake Mac for Workflows" guide (§5.8) for the Workflows in force.

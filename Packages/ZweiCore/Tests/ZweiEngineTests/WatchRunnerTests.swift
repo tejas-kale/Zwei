@@ -8,6 +8,33 @@ import ZweiMemory
 import ZweiSource
 
 @Suite struct WatchRunnerTests {
+    @Test func aNewItemVersionFiresAgainButTheSameVersionDoesNot() async throws {
+        let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
+        let workflow = Workflow(id: "watch", name: "Notifications", prompt: "Summarise", watch: WatchSpec(service: "github", sentence: "Unread", filter: "all:false"))
+        let draft = try source.append(NewEntry(kind: .workflowDraft, text: "draft", workflow: WorkflowDraftPayload(workflow: workflow)))
+        try source.append(NewEntry(kind: .workflowConfirm, target: draft.id, text: "Confirmed"))
+        let clock = Mutex(Date(timeIntervalSince1970: 1_800_000_000))
+        let updated = Mutex("2026-01-01T00:00:00Z")
+        let github = LiveGitHubClient(tokenStore: InMemoryGitHubTokenStore(initial: "test")) { request in
+            let version = updated.withLock { $0 }
+            let json = """
+                [{"id":"1","reason":"mention","unread":true,"updated_at":"\(version)","subject":{"title":"Review","type":"Issue","url":null},"repository":{"full_name":"owner/repo","html_url":"https://github.com/owner/repo"}}]
+                """
+            return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Last-Modified": "Tue, 02 Dec 2025 00:00:00 GMT"])!)
+        }
+        let model = ScriptedProvider.gemini()
+        model.script(.text("First"), .text("Updated"))
+        let runner = WorkflowRunner(.init(source: source, cloud: InMemoryMemoryCloudDatabase(), providers: .scripted([model]), clock: { clock.withLock { $0 } }, watchPoller: WatchPoller(github: github)))
+        await runner.pollWatches()
+        clock.withLock { $0 = $0.addingTimeInterval(300) }
+        await runner.pollWatches()
+        #expect(try source.entries(ofKinds: [.post]).count == 1)
+        updated.withLock { $0 = "2026-01-02T00:00:00Z" }
+        clock.withLock { $0 = $0.addingTimeInterval(300) }
+        await runner.pollWatches()
+        #expect(try source.entries(ofKinds: [.post]).map(\.text) == ["First", "Updated"])
+    }
+
     @Test func failedRunRetriesTheSameBatchWithoutAdvancingCursor() async throws {
         let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
         let workflow = Workflow(id: "watch", name: "Notifications", prompt: "Summarise", watch: WatchSpec(service: "github", sentence: "Unread", filter: "all:false"))
