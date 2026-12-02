@@ -79,6 +79,8 @@ its seam rather than reaching across.
   (`WritePermissionEvaluator`), the per-Turn staging (`TurnWriteCoordinator`), plain-yes detection and the CloudKit
   claim (`ProposalClaimManager`); `TurnRunner+Proposals.swift` holds `confirmProposal`, `retryProposal`,
   `cancelProposal` and `undoWrite`. `Configuration` gains `writeRegistry`, `proposalCloud` and `clock`.
+  A finished claim returns `.completedElsewhere` before its result syncs; `AppModel` projects that as Done and
+  removes the Proposal from Needs you. The real Source result takes precedence once it arrives.
 - **Workflows (#62)**: domain types in `ZweiDomain/Workflow.swift`: `Workflow` (prompt, `WorkflowSchedule`,
   connectors, optional pinned Brain, paused, `activeSince`), `WorkflowDraftPayload`, `WorkflowCatalog` (folds
   confirmed `.workflowDraft` entries, each confirmed by a `.workflowConfirm` entry, so Workflows live and sync in
@@ -130,6 +132,16 @@ xcodebuild build -project Zwei.xcodeproj -scheme Zwei -destination 'generic/plat
   -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO -quiet
 
 open build/dd/Build/Products/Debug/Zwei.app   # run the Mac build
+```
+
+The macOS app-model tests compile `AppModel` and its platform adapters directly into a non-hosted test bundle,
+without launching the app. They drive the same `start`, `confirmProposal`, `proposalState` and `openProposals`
+interfaces as the Chat; the Proposal regression uses two in-memory Sources and a shared fake CloudKit database
+while withholding Source sync.
+
+```sh
+xcodebuild test -project Zwei.xcodeproj -scheme ZweiAppTests -destination 'platform=macOS' \
+  -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO -quiet
 ```
 
 To run on a simulator, open `Zwei.xcodeproj` in Xcode and pick an iPhone simulator. Signed builds use team

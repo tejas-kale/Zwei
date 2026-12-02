@@ -36,6 +36,8 @@ extension TurnRunner {
             return .alreadyClaimed(by: by)
         case .completed(let resultEntry):
             return .completed(resultEntry)
+        case .completedElsewhere(let device):
+            return .completedElsewhere(by: device)
         case .partiallyFailed(let resultEntry):
             return .partiallyFailed(resultEntry)
         case .failed(let resultEntry):
@@ -52,8 +54,8 @@ extension TurnRunner {
             switch try await claimManager.tryClaim(proposalID: proposalID, by: source.device, at: now) {
             case .claimed(let claim):
                 activeClaim = claim
-            case .alreadyClaimed(let holder, _):
-                return .alreadyClaimed(by: holder)
+            case .alreadyClaimed(let holder, let status):
+                return status == "done" ? .completedElsewhere(by: holder) : .alreadyClaimed(by: holder)
             }
         }
 
@@ -139,8 +141,8 @@ extension TurnRunner {
             {
             case .claimed(let claim):
                 activeClaim = claim
-            case .alreadyClaimed(let holder, _):
-                return .alreadyClaimed(by: holder)
+            case .alreadyClaimed(let holder, let status):
+                return status == "done" ? .completedElsewhere(by: holder) : .alreadyClaimed(by: holder)
             }
         }
 

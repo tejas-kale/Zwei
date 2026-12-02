@@ -37,8 +37,8 @@ final class AppModel {
     private(set) var inFlight: InFlightReply?
     /// The last intent that failed, for an alert.
     var lastError: String?
-    /// Proposals another device claimed first, shown as confirmed here before its Source entries arrive.
-    private(set) var proposalsClaimedElsewhere: [EntryID: DeviceID] = [:]
+    /// Claim state shown before the other device's Confirm and result entries reach Source.
+    private(set) var proposalsClaimedElsewhere: [EntryID: ProposalState] = [:]
     /// Whether Source is open (the Chat can show).
     private(set) var isReady = false
     /// Whether a Gemini key is saved. Without one the Chat cannot send.
@@ -551,8 +551,14 @@ final class AppModel {
 
     func confirmProposal(_ proposalID: EntryID) {
         Task {
-            if case .alreadyClaimed(let device) = await perform({ try await $0.confirmProposal(proposalID) }) {
-                proposalsClaimedElsewhere[proposalID] = device
+            let outcome = await perform { try await $0.confirmProposal(proposalID) }
+            switch outcome {
+            case .alreadyClaimed(let device):
+                proposalsClaimedElsewhere[proposalID] = .confirmed(by: device, at: Date())
+            case .completedElsewhere(let device):
+                proposalsClaimedElsewhere[proposalID] = .completedElsewhere(by: device)
+            default:
+                break
             }
         }
     }
@@ -560,10 +566,15 @@ final class AppModel {
     /// A Proposal's state in the Chat: from Source, or confirmed elsewhere when another device won the claim.
     func proposalState(_ proposalID: EntryID, in timeline: ChatTimeline) -> ProposalState {
         let state = timeline.proposalState(for: proposalID)
-        if state.isOpen, let device = proposalsClaimedElsewhere[proposalID] {
-            return .confirmed(by: device, at: Date())
+        if state.isOpen, let claimed = proposalsClaimedElsewhere[proposalID] {
+            return claimed
         }
         return state
+    }
+
+    /// Open Proposal cards shown by the Chat's Needs you tray.
+    func openProposals(in timeline: ChatTimeline) -> [SourceEntry] {
+        timeline.openProposals.filter { proposalState($0.id, in: timeline).isOpen }
     }
 
     func cancelProposal(_ proposalID: EntryID) {

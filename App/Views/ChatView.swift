@@ -139,7 +139,7 @@ struct ChatView: View {
                     }
                 }
 
-                let openProposals = timeline.openProposals
+                let openProposals = model.openProposals(in: timeline)
                 let attentionPosts = needsAttentionPosts(in: timeline)
                 if !openProposals.isEmpty || !attentionPosts.isEmpty {
                     NeedsYouTray(proposals: openProposals, posts: attentionPosts) { targetID in

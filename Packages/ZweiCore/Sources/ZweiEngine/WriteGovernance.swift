@@ -348,6 +348,8 @@ public enum ProposalConfirmOutcome: Hashable, Sendable {
     case failed(SourceEntry)
     case targetChanged(freshProposal: SourceEntry)
     case alreadyClaimed(by: DeviceID)
+    /// The other device has finished; its result has not reached this Source yet.
+    case completedElsewhere(by: DeviceID)
 }
 
 /// Errors thrown by Proposal Confirm, Cancel, Retry and Undo operations.

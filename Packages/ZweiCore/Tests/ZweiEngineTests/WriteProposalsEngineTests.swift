@@ -286,7 +286,7 @@ import ZweiSource
 
         // Device B attempts to Confirm before Source syncs -> blocked by CloudKit claim!
         let outcomeB = try await runnerB.confirmProposal(proposal.id)
-        #expect(outcomeB == .alreadyClaimed(by: DeviceID("mac")))
+        #expect(outcomeB == .completedElsewhere(by: DeviceID("mac")))
         #expect(gmailWrite.labelChanges.count == 1)
 
         // Once Device A's Source entries sync to Device B, Device B shows the Proposal done.

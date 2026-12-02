@@ -198,6 +198,8 @@ public enum ProposalState: Hashable, Sendable {
     case open
     case confirmed(by: DeviceID, at: Date)
     case completed(resultEntry: SourceEntry)
+    /// A completed CloudKit claim, before this device receives its result through Source sync.
+    case completedElsewhere(by: DeviceID)
     case partiallyFailed(resultEntry: SourceEntry)
     case failed(resultEntry: SourceEntry)
     case cancelled(by: DeviceID, at: Date)
