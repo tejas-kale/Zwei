@@ -104,7 +104,7 @@ public struct ChatTimeline: Hashable, Sendable {
             }
         }
         let folded = window.filter { entry in
-            if entry.kind == .memoryUpdated {
+            if entry.kind == .memoryUpdated || entry.kind == .aiStudioStopped || entry.kind == .aiStudioResumed {
                 return false
             }
             if entry.kind == .reply, let target = entry.target {

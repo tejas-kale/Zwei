@@ -31,11 +31,8 @@ public struct WatchPoller: Sendable {
             return WatchPollBatch(items: items, cursor: next)
         case "github":
             guard let github else { throw GitHubClientError.notConnected }
-            let raw = watch.filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard raw.isEmpty || raw == "all:true" || raw == "all:false" else {
-                throw WatchPollError.invalidFilter("GitHub supports all:true or all:false")
-            }
-            let page = try await github.pollNotifications(lastModified: cursor, includeRead: raw == "all:true")
+            let filter = try GitHubNotificationFilter(watch.filter)
+            let page = try await github.pollNotifications(lastModified: cursor, includeRead: filter.all, participating: filter.participating)
             let items = page.notifications.map {
                 ItemDraft(service: .github, kind: .notification, serviceID: $0.id, title: $0.subjectTitle,
                     subtitle: $0.repository, fullText: "\($0.subjectTitle)\n\($0.repository)\n\($0.reason)\n\($0.subjectType)\n\($0.updatedAt ?? "")", url: $0.htmlURL)
@@ -64,11 +61,8 @@ public struct WatchPoller: Sendable {
             }
         case "github":
             guard let github else { throw GitHubClientError.notConnected }
-            let raw = watch.filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard raw.isEmpty || raw == "all:true" || raw == "all:false" else {
-                throw WatchPollError.invalidFilter("GitHub supports all:true or all:false")
-            }
-            return try await github.listNotifications(includeRead: raw == "all:true", limit: max(1, limit)).map {
+            let filter = try GitHubNotificationFilter(watch.filter)
+            return try await github.listNotifications(includeRead: filter.all, participating: filter.participating, limit: max(1, limit)).map {
                 ItemDraft(service: .github, kind: .notification, serviceID: $0.id, title: $0.subjectTitle,
                           subtitle: $0.repository, fullText: "\($0.reason) · \($0.subjectType)", url: $0.htmlURL)
             }
@@ -94,4 +88,23 @@ public struct WatchPollBatch: Sendable {
     public let items: [ItemDraft]
     public let cursor: String
     public init(items: [ItemDraft], cursor: String) { self.items = items; self.cursor = cursor }
+}
+
+/// The boolean filters supported by GitHub's notifications endpoint. Unknown or repeated fields are errors.
+private struct GitHubNotificationFilter {
+    var all = false
+    var participating = false
+
+    init(_ raw: String) throws {
+        var seen = Set<String>()
+        for field in raw.lowercased().split(whereSeparator: \.isWhitespace) {
+            let pair = field.split(separator: ":", omittingEmptySubsequences: false)
+            guard pair.count == 2, ["all", "participating"].contains(String(pair[0])),
+                  ["true", "false"].contains(String(pair[1])), seen.insert(String(pair[0])).inserted else {
+                throw WatchPollError.invalidFilter("GitHub supports all:true or all:false and participating:true or participating:false.")
+            }
+            if pair[0] == "all" { all = pair[1] == "true" }
+            else { participating = pair[1] == "true" }
+        }
+    }
 }

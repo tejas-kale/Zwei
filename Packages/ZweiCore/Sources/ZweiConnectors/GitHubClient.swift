@@ -270,9 +270,21 @@ public protocol GitHubClient: Sendable {
     func getIssue(owner: String, repo: String, number: Int) async throws -> GitHubIssue
     func listNotifications(includeRead: Bool, limit: Int) async throws -> [GitHubNotification]
     func pollNotifications(lastModified: String?, includeRead: Bool) async throws -> GitHubNotificationsPage
+    func listNotifications(includeRead: Bool, participating: Bool, limit: Int) async throws -> [GitHubNotification]
+    func pollNotifications(lastModified: String?, includeRead: Bool, participating: Bool) async throws -> GitHubNotificationsPage
 }
 
 public extension GitHubClient {
+    func listNotifications(includeRead: Bool, participating: Bool, limit: Int) async throws -> [GitHubNotification] {
+        guard !participating else { throw GitHubClientError.invalidResponse }
+        return try await listNotifications(includeRead: includeRead, limit: limit)
+    }
+
+    func pollNotifications(lastModified: String?, includeRead: Bool, participating: Bool) async throws -> GitHubNotificationsPage {
+        guard !participating else { throw GitHubClientError.invalidResponse }
+        return try await pollNotifications(lastModified: lastModified, includeRead: includeRead)
+    }
+
     func pollNotifications(lastModified: String?, includeRead: Bool) async throws -> GitHubNotificationsPage {
         throw GitHubClientError.invalidResponse
     }
@@ -373,11 +385,16 @@ public struct LiveGitHubClient: GitHubClient, Sendable {
     }
 
     public func listNotifications(includeRead: Bool, limit: Int) async throws -> [GitHubNotification] {
+        try await listNotifications(includeRead: includeRead, participating: false, limit: limit)
+    }
+
+    public func listNotifications(includeRead: Bool, participating: Bool, limit: Int) async throws -> [GitHubNotification] {
         let count = min(max(limit, 1), 30)
         let items: [APINotification] = try await get(
             path: "notifications",
             queryItems: [
                 URLQueryItem(name: "all", value: includeRead ? "true" : "false"),
+                URLQueryItem(name: "participating", value: participating ? "true" : "false"),
                 URLQueryItem(name: "per_page", value: String(count)),
             ]
         )
@@ -397,9 +414,13 @@ public struct LiveGitHubClient: GitHubClient, Sendable {
 
     /// Reads notifications conditionally, keeping the previous cursor when GitHub returns 304.
     public func pollNotifications(lastModified: String?, includeRead: Bool) async throws -> GitHubNotificationsPage {
+        try await pollNotifications(lastModified: lastModified, includeRead: includeRead, participating: false)
+    }
+
+    public func pollNotifications(lastModified: String?, includeRead: Bool, participating: Bool) async throws -> GitHubNotificationsPage {
         guard let token = try await tokenStore.load(), !token.isEmpty else { throw GitHubClientError.notConnected }
         var components = URLComponents(url: Self.baseURL.appendingPathComponent("notifications"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "all", value: includeRead ? "true" : "false"), URLQueryItem(name: "per_page", value: "100")]
+        components.queryItems = [URLQueryItem(name: "all", value: includeRead ? "true" : "false"), URLQueryItem(name: "participating", value: participating ? "true" : "false"), URLQueryItem(name: "per_page", value: "100")]
         var request = URLRequest(url: components.url!)
         request.httpMethod = "GET"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
