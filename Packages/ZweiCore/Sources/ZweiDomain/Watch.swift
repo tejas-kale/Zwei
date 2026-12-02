@@ -20,3 +20,20 @@ public struct WatchSpec: Hashable, Codable, Sendable {
     public var isSupported: Bool { Self.supportedServices.contains(service) }
 }
 
+
+/// One Item version that a completed Watch Run handled.
+public struct WatchHandled: Hashable, Codable, Sendable {
+    public var key: String
+    public var version: String
+    public init(key: String, version: String) { self.key = key; self.version = version }
+}
+
+/// Progress stored with a Workflow's claim after a successful Run.
+public struct WatchState: Hashable, Codable, Sendable {
+    public var cursor: String?
+    public var handled: [WatchHandled]
+    public init(cursor: String? = nil, handled: [WatchHandled] = []) {
+        self.cursor = cursor
+        self.handled = handled
+    }
+}

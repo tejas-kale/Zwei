@@ -21,12 +21,13 @@ public struct WorkflowClaim: Hashable, Sendable {
     public var finished: Bool
     /// The due time settled before this one, if any: a late Run covers every Schedule time after it (§5.11).
     public var previousDueAt: Date?
+    public var watchState: WatchState?
     public var changeTag: String?
     public var systemFields: Data?
 
     public init(
         workflowID: String, dueAt: Date, holder: DeviceID, expiresAt: Date, attempts: Int, nextRetryAt: Date? = nil,
-        finished: Bool = false, previousDueAt: Date? = nil, changeTag: String? = nil, systemFields: Data? = nil
+        finished: Bool = false, previousDueAt: Date? = nil, watchState: WatchState? = nil, changeTag: String? = nil, systemFields: Data? = nil
     ) {
         self.workflowID = workflowID
         self.dueAt = dueAt
@@ -36,6 +37,7 @@ public struct WorkflowClaim: Hashable, Sendable {
         self.nextRetryAt = nextRetryAt
         self.finished = finished
         self.previousDueAt = previousDueAt
+        self.watchState = watchState
         self.changeTag = changeTag
         self.systemFields = systemFields
     }
@@ -99,12 +101,14 @@ public struct WorkflowClaimManager: Sendable {
             if let retryAt = existing.nextRetryAt, retryAt > now { return .waitingForRetry(until: retryAt) }
             desired = existing
             desired.attempts += 1
+        } else if let existing, !existing.finished, existing.expiresAt > now {
+            return .heldByOther(existing.holder)
         } else if let existing, existing.dueAt > due {
             return .alreadyDone
         } else {
             desired = WorkflowClaim(
                 workflowID: workflowID, dueAt: due, holder: device, expiresAt: now, attempts: 1,
-                previousDueAt: existing?.dueAt, changeTag: existing?.changeTag, systemFields: existing?.systemFields)
+                previousDueAt: existing?.dueAt, watchState: existing?.watchState, changeTag: existing?.changeTag, systemFields: existing?.systemFields)
         }
         desired.holder = device
         desired.expiresAt = now.addingTimeInterval(duration)
@@ -129,9 +133,10 @@ public struct WorkflowClaimManager: Sendable {
     }
 
     /// Settles the due time: the Run posted, ended quiet, or gave up after its notice.
-    public func finish(_ claim: WorkflowClaim, now: Date) async throws {
+    public func finish(_ claim: WorkflowClaim, now: Date, watchState: WatchState? = nil) async throws {
         var updated = claim
         updated.finished = true
+        if let watchState { updated.watchState = watchState }
         updated.expiresAt = now
         updated.nextRetryAt = nil
         _ = try await cloud.saveIfUnchanged(Self.encode(updated))
@@ -168,9 +173,11 @@ public struct WorkflowClaimManager: Sendable {
         ]
         if let nextRetryAt = claim.nextRetryAt { plain["nextRetryAt"] = .date(nextRetryAt) }
         if let previousDueAt = claim.previousDueAt { plain["previousDueAt"] = .date(previousDueAt) }
+        let state = claim.watchState.flatMap { try? JSONEncoder().encode($0) }
         return MemoryCloudRecord(
             recordType: recordType, id: recordID(for: claim.workflowID), changeTag: claim.changeTag,
-            systemFields: claim.systemFields, plain: plain)
+            systemFields: claim.systemFields, plain: plain,
+            encrypted: state.map { ["watchState": .data($0)] } ?? [:])
     }
 
     static func decode(_ record: MemoryCloudRecord, workflowID: String) -> WorkflowClaim? {
@@ -183,6 +190,7 @@ public struct WorkflowClaimManager: Sendable {
             workflowID: workflowID, dueAt: dueAt, holder: DeviceID(holder), expiresAt: expiresAt,
             attempts: record.plain["attempts"]?.int ?? 0, nextRetryAt: record.plain["nextRetryAt"]?.date,
             finished: (record.plain["finished"]?.int ?? 0) != 0, previousDueAt: record.plain["previousDueAt"]?.date,
+            watchState: record.encrypted["watchState"]?.data.flatMap { try? JSONDecoder().decode(WatchState.self, from: $0) },
             changeTag: record.changeTag,
             systemFields: record.systemFields)
     }
