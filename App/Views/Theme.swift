@@ -1,4 +1,5 @@
 import SwiftUI
+import ZweiDomain
 
 /// Claude-inspired warm neutral palette for Zwei across light and dark appearances.
 enum ZweiTheme {
@@ -38,6 +39,26 @@ enum ZweiTheme {
         light: (0.180, 0.490, 0.322),  // #2E7D52
         dark: (0.290, 0.871, 0.502)  // #4ADE80
     )
+    static let brainLite = Color.adaptive(
+        light: (0.180, 0.569, 0.369),  // #2E915E
+        dark: (0.290, 0.871, 0.502)  // #4ADE80
+    )
+    static let brainHydrogen = Color.adaptive(
+        light: (0.216, 0.451, 0.831),  // #3773D4
+        dark: (0.376, 0.647, 0.980)  // #60A5FA
+    )
+    static let brainNeon = Color.adaptive(
+        light: (0.545, 0.310, 0.851),  // #8B4FD9
+        dark: (0.714, 0.525, 0.988)  // #B686FC
+    )
+
+    static func brainColor(_ brain: Brain) -> Color {
+        switch brain {
+        case .lite: brainLite
+        case .hydrogen: brainHydrogen
+        case .neon: brainNeon
+        }
+    }
     static let readingMaxWidth: CGFloat = 720
     static let settingsMaxWidth: CGFloat = 580
 }

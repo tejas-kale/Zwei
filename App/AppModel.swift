@@ -179,8 +179,8 @@ final class AppModel {
 
     // MARK: Intents
 
-    func send(_ text: String) {
-        Task { await perform { try await $0.send(text) } }
+    func send(_ text: String, force: Brain? = nil) {
+        Task { await perform { try await $0.send(text, force: force) } }
     }
 
     func stop() {

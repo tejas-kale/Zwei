@@ -33,22 +33,27 @@ public actor TurnRunner {
         /// Source on this device. The kit's working state goes in the same file, under ``SourceStore/kitTablePrefix``.
         public var source: SourceStore
         public var providers: Providers
-        /// The Brain every Turn runs on until Routing lands (#51).
-        public var brain: Brain
+        /// Chooses which Brain runs each unforced Turn. Defaults to ``Decision1Router`` for `.gemini` providers and
+        /// ``FixedBrainRouter`` (Hydrogen) for `.scripted` providers.
+        public var router: (any BrainRouter)?
         public var callTimeout: CallTimeout
+        /// Backoff before retrying a rate-limited (429) provider call.
+        public var retryDelay: Duration
         /// The tools the model may call.
         public var tools: [ChatTool]
         /// Initial connection state of external read-only tools (Gmail, X), reflected in ``TurnRunner/missingSetup``.
         public var connections: ConnectionStatus
 
         public init(
-            source: SourceStore, providers: Providers, brain: Brain = .hydrogen, callTimeout: CallTimeout = .standard,
+            source: SourceStore, providers: Providers, router: (any BrainRouter)? = nil,
+            callTimeout: CallTimeout = .standard, retryDelay: Duration = .milliseconds(500),
             tools: [ChatTool] = [], connections: ConnectionStatus = ConnectionStatus()
         ) {
             self.source = source
             self.providers = providers
-            self.brain = brain
+            self.router = router
             self.callTimeout = callTimeout
+            self.retryDelay = retryDelay
             self.tools = tools
             self.connections = connections
         }
@@ -72,6 +77,7 @@ public actor TurnRunner {
     public nonisolated let source: SourceStore
     let configuration: Configuration
     let harness: Harness
+    private let router: any BrainRouter
     private let toolCalls: ToolCalls
     private let lockedPath: String?
     private let connectionStatus: Mutex<ConnectionStatus>
@@ -85,9 +91,17 @@ public actor TurnRunner {
 
     private final class Turn: Sendable {
         let message: SourceEntry
+        let forced: Bool
+        let startedAt: ContinuousClock.Instant
         let stopRequested = Mutex(false)
+        let hadOutput = Mutex(false)
+        let hadToolCall = Mutex(false)
         let conversation = Mutex<Conversation?>(nil)
-        init(message: SourceEntry) { self.message = message }
+        init(message: SourceEntry, forced: Bool, startedAt: ContinuousClock.Instant = .now) {
+            self.message = message
+            self.forced = forced
+            self.startedAt = startedAt
+        }
     }
 
     // MARK: Opening and closing
@@ -145,10 +159,29 @@ public actor TurnRunner {
         self.configuration = configuration
         source = configuration.source
         self.harness = harness
+        if let configuredRouter = configuration.router {
+            self.router = configuredRouter
+        } else {
+            switch configuration.providers {
+            case .gemini(let apiKey, let baseURL):
+                self.router = Decision1Router(apiKey: apiKey, baseURL: baseURL)
+            case .scripted:
+                self.router = FixedBrainRouter(.hydrogen)
+            }
+        }
         self.toolCalls = toolCalls
         self.lockedPath = lockedPath
         connectionStatus = Mutex(configuration.connections)
-        toolCalls.setOnToolCalled { [weak self] turn, name in await self?.emit(.toolCalled(turn: turn, name: name)) }
+        toolCalls.setOnToolCalled { [weak self] turn, name in
+            await self?.handleToolCalled(turn: turn, name: name)
+        }
+    }
+
+    private func handleToolCalled(turn turnID: SourceEntryID, name: String) {
+        if turn?.message.id == turnID {
+            turn?.hadToolCall.withLock { $0 = true }
+        }
+        emit(.toolCalled(turn: turnID, name: name))
     }
 
     private func start() throws {
@@ -162,8 +195,7 @@ public actor TurnRunner {
         {
             try append(
                 NewEntry(
-                    kind: .reply, target: message.id, text: "", status: .failed(.interrupted),
-                    author: configuration.brain.model))
+                    kind: .reply, target: message.id, text: "", status: .failed(.interrupted)))
         }
     }
 
@@ -240,12 +272,15 @@ public actor TurnRunner {
     /// Writes your message to Source and starts its Turn. Returns the message once the Turn has started; the reply
     /// streams on ``events()``.
     ///
+    /// - Parameters:
+    ///   - text: The message text.
+    ///   - force: A Brain to Force for this message only, skipping Routing and disabling Step-up.
     /// - Throws: ``TurnError/replyInProgress`` while this device's previous Turn is still running.
     @discardableResult
-    public func send(_ text: String) async throws -> SourceEntry {
+    public func send(_ text: String, force: Brain? = nil) async throws -> SourceEntry {
         guard turn == nil else { throw TurnError.replyInProgress }
         let message = try append(.message(text))
-        await startTurn(for: message, retrying: false)
+        await startTurn(for: message, force: force, retrying: false)
         return message
     }
 
@@ -265,28 +300,35 @@ public actor TurnRunner {
 
     /// Answers this device's last message again, after its reply was stopped or failed.
     ///
+    /// - Parameter force: Optional Brain to Force for this retry.
     /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
-    public func retry() async throws {
+    public func retry(force: Brain? = nil) async throws {
         guard turn == nil else { throw TurnError.replyInProgress }
         guard let message = try source.newest(.message, by: source.device),
             let reply = try source.entries(targeting: message.id).last(where: { $0.kind == .reply }),
             reply.status?.isRetryable == true
         else { throw TurnError.nothingToRetry }
-        await startTurn(for: message, retrying: true)
+        await startTurn(for: message, force: force, retrying: true)
     }
 
     // MARK: Turns
 
-    private func startTurn(for message: SourceEntry, retrying: Bool) async {
-        let turn = Turn(message: message)
+    private func startTurn(for message: SourceEntry, force: Brain?, retrying: Bool) async {
+        let turn = Turn(message: message, forced: force != nil)
         self.turn = turn
-        let author = configuration.brain.model
-        let reply = InFlightReply(message: message.id, author: author, text: "")
+        let initialBrain: Brain
+        if let force {
+            initialBrain = force
+        } else {
+            let recent = (try? source.page(before: message.id, limit: Decision1Router.defaultRecentEntriesLimit)) ?? []
+            initialBrain = (try? await router.route(message: message.text, recentEntries: recent)) ?? .hydrogen
+        }
+        let reply = InFlightReply(message: message.id, author: initialBrain.model, text: "")
         inFlight = reply
         emit(.replyStarted(reply))
-        // The call is submitted before this returns; the reply then streams, and the Turn ends, in the background.
-        let call = await call(author, for: turn, retrying: retrying)
-        Task { await self.finish(turn, call: call) }
+        // The first call is submitted before this returns; streaming, retries and Step-up run in the background.
+        let firstCall = await call(initialBrain.model, for: turn, retrying: retrying)
+        Task { await self.finish(turn, initialBrain: initialBrain, firstCall: firstCall) }
     }
 
     /// One model call for a Turn: submitted, or failed before anything was sent.
@@ -308,25 +350,96 @@ public actor TurnRunner {
         }
     }
 
-    /// Streams the Turn's call until it settles, then ends the Turn.
-    private func finish(_ turn: Turn, call: Call) async {
-        let outcome: Outcome
-        var fed: SourceEntryID?
-        switch call {
-        case .settled(let settled):
-            outcome = settled
-        case .submitted(let submission, let events, let fedThrough):
-            fed = fedThrough
-            let message = turn.message.id
-            outcome = await Self.drive(
-                submission, events: events, harness: harness, timeout: configuration.callTimeout
-            ) { text in await self.showProgress(text, of: message) }
+    /// Drives the Turn through its retry and Step-up policy, then writes the settled reply to Source.
+    private func finish(_ turn: Turn, initialBrain: Brain, firstCall: Call) async {
+        let chain: [Brain] = turn.forced ? [initialBrain] : initialBrain.stepUpChain
+        var lastBrain = initialBrain
+        var lastOutcome: Outcome = .failed("The reply ended without an answer")
+        var lastFed: SourceEntryID?
+
+        brainLoop: for (brainIndex, brain) in chain.enumerated() {
+            lastBrain = brain
+            if brainIndex > 0 {
+                let steppedReply = InFlightReply(message: turn.message.id, author: brain.model, text: "")
+                inFlight = steppedReply
+                emit(.replyStarted(steppedReply))
+            }
+
+            for attempt in 0...1 {
+                if turn.stopRequested.withLock({ $0 }) { break brainLoop }
+
+                let currentCall: Call
+                if brainIndex == 0 && attempt == 0 {
+                    currentCall = firstCall
+                } else {
+                    if let current = inFlight, !current.text.isEmpty {
+                        inFlight?.text = ""
+                        emit(.replyRewritten(message: turn.message.id, ""))
+                    }
+                    currentCall = await call(brain.model, for: turn, retrying: true)
+                }
+
+                let outcome: Outcome
+                var fed: SourceEntryID?
+                switch currentCall {
+                case .settled(let settled):
+                    outcome = settled
+                case .submitted(let submission, let events, let fedThrough):
+                    fed = fedThrough
+                    let message = turn.message.id
+                    outcome = await Self.drive(
+                        submission, events: events, harness: harness, timeout: configuration.callTimeout
+                    ) { text in await self.showProgress(text, of: message) }
+                }
+                lastOutcome = outcome
+                lastFed = fed
+
+                if turn.stopRequested.withLock({ $0 }) { break brainLoop }
+
+                switch outcome {
+                case .answered:
+                    break brainLoop
+                case .timedOut:
+                    if let conversation = turn.conversation.withLock({ $0 }) {
+                        Task { try? await conversation.abort() }
+                    }
+                    let afterWork = turn.hadOutput.withLock({ $0 }) || turn.hadToolCall.withLock({ $0 })
+                    if attempt == 0 { continue }
+                    if afterWork { break brainLoop }
+                    continue brainLoop
+                case .failed(let detail):
+                    let kind = GeminiErrorClassifier.classify(detail)
+                    guard kind.isRetryable else { break brainLoop }
+                    let afterWork = turn.hadOutput.withLock({ $0 }) || turn.hadToolCall.withLock({ $0 })
+                    let willRetry = attempt == 0
+                    let willStepUp = attempt == 1 && !afterWork && kind.allowsStepUp && brainIndex + 1 < chain.count
+                    guard willRetry || willStepUp else { break brainLoop }
+                    if kind == .rateLimited, configuration.retryDelay > .zero {
+                        try? await Task.sleep(for: configuration.retryDelay)
+                        if turn.stopRequested.withLock({ $0 }) { break brainLoop }
+                    }
+                    if willRetry { continue }
+                    continue brainLoop
+                }
+            }
         }
-        await end(turn, outcome: outcome, fedBefore: fed)
+
+        let origin: TurnMetadata.Origin =
+            if turn.forced {
+                .forced
+            } else if lastBrain != initialBrain {
+                .steppedUp(from: initialBrain)
+            } else {
+                .routed
+            }
+        await end(turn, brain: lastBrain, origin: origin, outcome: lastOutcome, fedBefore: lastFed)
     }
 
     /// Shows the reply's text so far: a delta when it only grew, else the whole text.
     private func showProgress(_ text: String, of message: SourceEntryID) {
+        if !text.isEmpty, turn?.message.id == message {
+            turn?.hadOutput.withLock { $0 = true }
+        }
         guard var reply = inFlight, reply.message == message, reply.text != text else { return }
         let previous = reply.text
         reply.text = text
@@ -339,7 +452,9 @@ public actor TurnRunner {
     }
 
     /// Ends the Turn: writes its reply to Source and records how far the kit conversation now holds Source.
-    private func end(_ turn: Turn, outcome: Outcome, fedBefore: SourceEntryID?) async {
+    private func end(
+        _ turn: Turn, brain: Brain, origin: TurnMetadata.Origin, outcome: Outcome, fedBefore: SourceEntryID?
+    ) async {
         let stopped = turn.stopRequested.withLock { $0 }
         let conversation = turn.conversation.withLock { $0 }
         if case .timedOut = outcome, let conversation {
@@ -347,13 +462,23 @@ public actor TurnRunner {
             // conversation if this one is still busy.
             Task { try? await conversation.abort() }
         }
+        let elapsed = ContinuousClock.now - turn.startedAt
+        let elapsedMs = max(
+            0, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
+        var metadata = TurnMetadata(origin: origin, durationMs: elapsedMs)
         var draft = NewEntry(
-            kind: .reply, target: turn.message.id, text: inFlight?.text ?? "", author: configuration.brain.model)
+            kind: .reply, target: turn.message.id, text: inFlight?.text ?? "", author: brain.model, turn: metadata)
         switch outcome {
-        case .answered(let text, let author):
+        case .answered(let text, let author, let usage):
             draft.text = text
             draft.author = author ?? draft.author
             draft.status = .complete
+            if let usage {
+                metadata.inputTokens = usage.input > 0 ? usage.input : nil
+                metadata.outputTokens = usage.output > 0 ? usage.output : nil
+                metadata.cachedTokens = usage.cacheRead > 0 ? usage.cacheRead : nil
+                draft.turn = metadata
+            }
             if let conversation {
                 let captured = toolCalls.takeResults(conversation.id)
                 draft.toolResults = captured.results
@@ -381,7 +506,7 @@ public actor TurnRunner {
     // MARK: Driving one provider call
 
     enum Outcome: Sendable {
-        case answered(text: String, author: ModelID?)
+        case answered(text: String, author: ModelID?, usage: Usage?)
         case failed(String)
         case timedOut
     }
@@ -483,7 +608,8 @@ public actor TurnRunner {
                 return .failed(message.errorMessage ?? "The model call failed")
             }
             return .answered(
-                text: message.text, author: ModelID(provider: message.provider.rawValue, model: message.model))
+                text: message.text, author: ModelID(provider: message.provider.rawValue, model: message.model),
+                usage: message.usage)
         case .done(_, nil):
             return .failed("The model gave no answer")
         case .unanswered(_, let reason, let detail):

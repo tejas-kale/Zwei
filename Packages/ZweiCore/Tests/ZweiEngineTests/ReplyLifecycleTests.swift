@@ -40,12 +40,14 @@ import ZweiSource
 
     @Test func aFailedReplyCanBeRetriedWithoutRepeatingThePrompt() async throws {
         let gemini = ScriptedProvider.gemini()
-        gemini.script(.text("First answer."), .failure("Rate limit reached: test"), .text("Second answer."))
+        gemini.script(
+            .text("First answer."), .failure("Rate limit reached: test"), .failure("Rate limit reached: test"),
+            .text("Second answer."))
         let harness = try await EngineHarness.make(providers: [gemini])
         try await harness.engine.send("One")
         _ = try await harness.settledReply(number: 1)
 
-        let two = try await harness.engine.send("Two")
+        let two = try await harness.engine.send("Two", force: .hydrogen)
         let failed = try await harness.settledReply(number: 2)
         guard case .failed(.providerError(let detail)) = failed.status else {
             Issue.record("Expected a provider error, got \(String(describing: failed.status))")
@@ -77,18 +79,18 @@ import ZweiSource
 
     @Test func aStalledCallTimesOutAndTheChatKeepsWorking() async throws {
         let gemini = ScriptedProvider.gemini()
-        gemini.script(.stall(for: .seconds(4)), .text("Back again."))
+        gemini.script(.stall(for: .seconds(4)), .stall(for: .seconds(4)), .text("Back again."))
         let harness = try await EngineHarness.make(
             providers: [gemini],
             callTimeout: CallTimeout(idle: .milliseconds(400), total: .seconds(3)))
 
         let started = ContinuousClock.now
-        try await harness.engine.send("Hello?")
+        try await harness.engine.send("Hello?", force: .hydrogen)
         let timedOut = try await harness.settledReply(number: 1)
         #expect(timedOut.status == .failed(.timedOut))
         #expect(ContinuousClock.now - started < .seconds(2))
 
-        // The stalled call is still busy for a few seconds; the retry must not wait for it.
+        // The stalled calls are still busy for a few seconds; the retry must not wait for them.
         try await harness.engine.retry()
         let answered = try await harness.settledReply(number: 2)
         #expect(answered.status == .complete)

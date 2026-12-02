@@ -46,4 +46,66 @@ public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
         case .neon: "Neon"
         }
     }
+
+    /// Maps a Gemini model id (for example `gemini-4-hydrogen`) back to its Brain.
+    public init?(modelID: String) {
+        guard let matched = Self.allCases.first(where: { $0.modelID == modelID }) else { return nil }
+        self = matched
+    }
+
+    /// This Brain followed by the Brains it steps up to when a call fails before any output or tool call:
+    /// Lite → Hydrogen → Neon, Hydrogen → Neon, Neon → Hydrogen.
+    public var stepUpChain: [Brain] {
+        switch self {
+        case .lite: [.lite, .hydrogen, .neon]
+        case .hydrogen: [.hydrogen, .neon]
+        case .neon: [.neon, .hydrogen]
+        }
+    }
+}
+
+/// How a reply's Brain was chosen and what the Turn used, shown in the Brain dot pop-up.
+public struct TurnMetadata: Hashable, Codable, Sendable {
+    /// How the Turn's Brain was picked.
+    public enum Origin: Hashable, Codable, Sendable {
+        /// Chosen by Routing without stepping up.
+        case routed
+        /// Chosen by the user via Force.
+        case forced
+        /// Routed to `from`, then stepped up before any output or tool call.
+        case steppedUp(from: Brain)
+
+        /// The short label shown in the Brain dot pop-up (`nil` when routed without stepping up).
+        public var label: String? {
+            switch self {
+            case .routed: nil
+            case .forced: "forced"
+            case .steppedUp(let brain): "↑ from \(brain.displayName)"
+            }
+        }
+    }
+
+    public var origin: Origin
+    /// Elapsed Turn duration in milliseconds, if measured.
+    public var durationMs: Int?
+    /// Input tokens reported by the provider.
+    public var inputTokens: Int?
+    /// Output tokens reported by the provider.
+    public var outputTokens: Int?
+    /// Cached input tokens reported by the provider.
+    public var cachedTokens: Int?
+
+    public init(
+        origin: Origin = .routed,
+        durationMs: Int? = nil,
+        inputTokens: Int? = nil,
+        outputTokens: Int? = nil,
+        cachedTokens: Int? = nil
+    ) {
+        self.origin = origin
+        self.durationMs = durationMs
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cachedTokens = cachedTokens
+    }
 }
