@@ -254,6 +254,21 @@ public struct ReminderDraft: Hashable, Codable, Sendable {
         self.recurrence = recurrence
         self.listID = listID
     }
+
+    /// A draft that makes `reminder` again with the same contents (title, notes, link, due time, alarms and
+    /// recurrence) in the list `listID`: how the Undo of a delete brings a Reminder back, as a new Reminder.
+    public init(recreating reminder: Reminder, listID: String) {
+        self.init(
+            title: reminder.title,
+            notes: reminder.notes,
+            url: reminder.url,
+            dueDate: reminder.dueDate,
+            dueIncludesTime: reminder.dueIncludesTime,
+            alarms: reminder.alarms,
+            recurrence: reminder.recurrence,
+            listID: listID
+        )
+    }
 }
 
 /// The Reminders connector's settings that Reminders Writes need, as Settings → Connectors → Reminders holds them.
@@ -397,7 +412,7 @@ public enum RemindersError: Error, Hashable, Sendable, LocalizedError {
 /// Access to Apple Reminders. The app implements it on EventKit; ``FakeRemindersClient`` stands in for tests.
 ///
 /// Every read spans all lists unless the query names some. Writes go through ``WriteToolRegistry``, so they are
-/// governed like every other Write; complete, un-complete, reschedule and edit arrive with #79.
+/// governed like every other Write. Each change returns the Reminder as saved, so its Undo can be built from it.
 public protocol RemindersClient: Sendable {
     /// Every Reminders list in every account.
     func lists() async throws -> [RemindersList]
@@ -410,8 +425,19 @@ public protocol RemindersClient: Sendable {
     func ensureList(titled title: String) async throws -> RemindersList
     /// Creates a Reminder and returns it as saved, with its identifiers.
     func createReminder(_ draft: ReminderDraft) async throws -> Reminder
-    /// Deletes a Reminder by its external or local identifier (the Undo of a create).
+    /// Deletes a Reminder by its external or local identifier.
     func deleteReminder(identifier: String) async throws
+    /// Marks a Reminder completed (now) and returns it as saved.
+    func completeReminder(identifier: String) async throws -> Reminder
+    /// Marks a Reminder not completed and returns it as saved.
+    func uncompleteReminder(identifier: String) async throws -> Reminder
+    /// Sets a Reminder's due time (`nil` for none) and its alarms, keeping everything else (its recurrence included),
+    /// and returns it as saved.
+    func rescheduleReminder(
+        identifier: String, dueDate: Date?, dueIncludesTime: Bool, alarms: [ReminderAlarm]
+    ) async throws -> Reminder
+    /// Changes a Reminder's title and notes (`nil` keeps one as it is) and returns it as saved.
+    func editReminder(identifier: String, title: String?, notes: String?) async throws -> Reminder
     /// The Reminder's current ``Reminder/fingerprint``, for Confirm to see whether it changed since its Proposal.
     func fingerprint(identifier: String) async throws -> String
 }

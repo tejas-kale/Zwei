@@ -14,6 +14,10 @@ public final class FakeRemindersClient: RemindersClient, Sendable {
         case ensureList(title: String)
         case createReminder(ReminderDraft)
         case deleteReminder(identifier: String)
+        case completeReminder(identifier: String)
+        case uncompleteReminder(identifier: String)
+        case rescheduleReminder(identifier: String, dueDate: Date?, dueIncludesTime: Bool, alarms: [ReminderAlarm])
+        case editReminder(identifier: String, title: String?, notes: String?)
         case fingerprint(identifier: String)
     }
 
@@ -54,6 +58,17 @@ public final class FakeRemindersClient: RemindersClient, Sendable {
         calls.compactMap { call -> String? in
             if case .deleteReminder(let identifier) = call { return identifier }
             return nil
+        }
+    }
+
+    /// Every change call so far (complete, un-complete, reschedule, edit and delete), in order: the Writes the fake
+    /// made to existing Reminders.
+    public var changes: [Call] {
+        calls.filter { call in
+            switch call {
+            case .completeReminder, .uncompleteReminder, .rescheduleReminder, .editReminder, .deleteReminder: true
+            default: false
+            }
         }
     }
 
@@ -170,6 +185,62 @@ public final class FakeRemindersClient: RemindersClient, Sendable {
                 throw RemindersError.reminderNotFound(identifier)
             }
             s.reminders.remove(at: index)
+        }
+    }
+
+    public func completeReminder(identifier: String) async throws -> Reminder {
+        try change(identifier, call: .completeReminder(identifier: identifier)) { reminder, now in
+            reminder.isCompleted = true
+            reminder.completionDate = now
+        }
+    }
+
+    public func uncompleteReminder(identifier: String) async throws -> Reminder {
+        try change(identifier, call: .uncompleteReminder(identifier: identifier)) { reminder, _ in
+            reminder.isCompleted = false
+            reminder.completionDate = nil
+        }
+    }
+
+    public func rescheduleReminder(
+        identifier: String, dueDate: Date?, dueIncludesTime: Bool, alarms: [ReminderAlarm]
+    ) async throws -> Reminder {
+        let call = Call.rescheduleReminder(
+            identifier: identifier, dueDate: dueDate, dueIncludesTime: dueIncludesTime, alarms: alarms)
+        return try change(identifier, call: call) { reminder, _ in
+            reminder.dueDate = dueDate
+            reminder.dueIncludesTime = dueIncludesTime
+            reminder.alarms = alarms
+        }
+    }
+
+    public func editReminder(identifier: String, title: String?, notes: String?) async throws -> Reminder {
+        try change(identifier, call: .editReminder(identifier: identifier, title: title, notes: notes)) { reminder, _ in
+            if let title { reminder.title = title }
+            if let notes { reminder.notes = notes }
+        }
+    }
+
+    /// Records `call`, then applies `apply` to the Reminder `identifier` names (in a list that allows changes), as
+    /// EventKit would: a new last-modified date, and the Reminder as saved in return.
+    private func change(
+        _ identifier: String, call: Call, apply: (inout Reminder, Date) -> Void
+    ) throws -> Reminder {
+        try state.withLock { s in
+            s.calls.append(call)
+            if let failure = s.failure { throw failure }
+            guard let index = s.reminders.firstIndex(where: { $0.isIdentified(by: identifier) }) else {
+                throw RemindersError.reminderNotFound(identifier)
+            }
+            if let list = s.lists.first(where: { $0.id == s.reminders[index].listID }), !list.allowsModifications {
+                throw RemindersError.listReadOnly(list.title)
+            }
+            let now = Date()
+            apply(&s.reminders[index], now)
+            // Strictly later than before, so a change always gives a new fingerprint and a new Item version.
+            let previous = s.reminders[index].lastModifiedDate ?? .distantPast
+            s.reminders[index].lastModifiedDate = max(now, previous.addingTimeInterval(1))
+            return s.reminders[index]
         }
     }
 

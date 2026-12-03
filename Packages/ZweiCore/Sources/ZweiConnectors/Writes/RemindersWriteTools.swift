@@ -1,18 +1,32 @@
 import Foundation
 import ZweiDomain
 
-/// Reminders Writes on ``WriteToolRegistry``: the `reminders_create` tool and the Undo that deletes what it created.
+/// Reminders Writes on ``WriteToolRegistry``: create, complete, un-complete, reschedule, edit and delete, each with
+/// its Undo.
 ///
-/// Permission goes through the usual ``WriteToolSpec`` contract. The tool's arguments quote the words of the message
-/// that give the date and the time, and those words are the create's material fields, so the existing check decides:
-/// a message with a date (and a time, or none, for the default nudge time) runs at once; a message with no date, or
-/// a time the message did not give, leaves a material field unmatched and the create becomes a Proposal holding
-/// Zwei's suggested date.
+/// Permission goes through the usual ``WriteToolSpec`` contract. A create's (and a reschedule's) arguments quote the
+/// words of the message that give the date and the time, and those words are its material fields, so the existing
+/// check decides: a message with a date (and a time, or none, for the default nudge time) runs at once; a message
+/// with no date, or a time the message did not give, leaves a material field unmatched and the Write becomes a
+/// Proposal holding Zwei's suggested date.
+///
+/// A change to an existing Reminder targets the Reminder read in the same Turn, under ``WriteTargetNaming``: the
+/// message must point at it more clearly than at any other Reminder read, and a Reminder outside the Zwei list must be
+/// named by its whole title or its list. Otherwise the change becomes a Proposal naming the Reminder Zwei means, and
+/// Confirm re-reads it (its fingerprint) first.
 extension WriteToolRegistry {
     static let remindersToolPrefix = "reminders_"
     static let remindersCreateToolName = "reminders_create"
-    /// Deletes a Reminder by its identifier: the Undo of a create. #79 also offers it as a Write tool of its own.
+    static let remindersCompleteToolName = "reminders_complete"
+    static let remindersUncompleteToolName = "reminders_uncomplete"
+    static let remindersRescheduleToolName = "reminders_reschedule"
+    static let remindersEditToolName = "reminders_edit"
+    /// Deletes a Reminder: a Write tool of its own, and the Undo of a create.
     static let remindersDeleteToolName = "reminders_delete"
+    /// Undo only, never offered to the model: puts back a Reminder's earlier due time and alarms.
+    static let remindersRestoreScheduleToolName = "reminders_restore_schedule"
+    /// Undo only, never offered to the model: makes a deleted Reminder again from the copy held at delete time.
+    static let remindersRecreateToolName = "reminders_recreate"
 
     /// Material-field stand-ins that no message contains, so a date Zwei suggested, or a time the message did not
     /// give, always needs a Proposal.
@@ -50,8 +64,178 @@ extension WriteToolRegistry {
                     Self.reminderCreatePreview(args, settings: settings(), now: now())
                 },
                 now: now
-            )
+            ),
+            makeTool(
+                name: Self.remindersCompleteToolName,
+                description:
+                    "Mark a Reminder in Apple Reminders as done (Write). Read it with reminders_list or reminders_get in this Turn first and pass its Reminder ID.",
+                parameters: Self.reminderTargetParameters,
+                spec: WriteToolSpec(
+                    service: .reminders,
+                    kind: .remindersComplete,
+                    actionVerbs: [
+                        "done with", "i'm done with", "i am done with", "i've done", "i have done", "i did",
+                        "complete", "mark done", "mark as done", "tick off", "check off", "i finished",
+                        "i've finished", "i have finished", "finished",
+                    ],
+                    requiresExplicitContent: false
+                ) { args in
+                    Self.reminderChangePreview("Complete Reminder", args, settings: settings())
+                },
+                now: now
+            ),
+            makeTool(
+                name: Self.remindersUncompleteToolName,
+                description:
+                    "Mark a completed Reminder in Apple Reminders as not done again (Write). Read it with reminders_list (status 'completed') or reminders_get in this Turn first and pass its Reminder ID.",
+                parameters: Self.reminderTargetParameters,
+                spec: WriteToolSpec(
+                    service: .reminders,
+                    kind: .remindersUncomplete,
+                    actionVerbs: [
+                        "reopen", "uncomplete", "un-complete", "untick", "uncheck", "mark undone", "mark as undone",
+                        "mark incomplete", "mark as incomplete", "mark open", "mark as open",
+                    ],
+                    requiresExplicitContent: false
+                ) { args in
+                    Self.reminderChangePreview("Reopen Reminder", args, settings: settings())
+                },
+                now: now
+            ),
+            makeTool(
+                name: Self.remindersRescheduleToolName,
+                description:
+                    "Move a Reminder in Apple Reminders to a new due date and time, with its alarm moved to the new due time (Write). Read it with reminders_list or reminders_get in this Turn first and pass its Reminder ID. If the message gives a date but no time, pass due_time '' and the Reminder keeps its time of day. If the message gives no date, still call it with your suggested date and date_words '': it becomes a Proposal.",
+                parameters: Self.reminderTargetParameters.merging([
+                    "due_date": "New due date as YYYY-MM-DD: the message's date, or your suggested date if it gives none",
+                    "due_time": "New due time as HH:mm (24-hour) if the message states one, or '' to keep its time of day",
+                    "date_words":
+                        "The exact words of the message that give the new date (e.g. 'to Monday'), or '' if it gives none",
+                    "time_words":
+                        "The exact words of the message that give the new time (e.g. 'at 4'), or '' if it gives none",
+                ]) { current, _ in current },
+                spec: WriteToolSpec(
+                    service: .reminders,
+                    kind: .remindersReschedule,
+                    actionVerbs: [
+                        "move", "reschedule", "push", "shift", "postpone", "delay", "bump", "snooze",
+                        "change the date", "change the time",
+                    ],
+                    requiresExplicitContent: false
+                ) { args in
+                    Self.reminderReschedulePreview(args, settings: settings(), now: now())
+                },
+                now: now
+            ),
+            makeTool(
+                name: Self.remindersEditToolName,
+                description:
+                    "Rename a Reminder in Apple Reminders or replace its notes (Write). Read it with reminders_list or reminders_get in this Turn first and pass its Reminder ID.",
+                parameters: Self.reminderTargetParameters.merging([
+                    "new_title": "The new title, in the user's words from the message, or '' to keep it",
+                    "new_notes": "The new notes, in the user's words from the message, or '' to keep them",
+                ]) { current, _ in current },
+                spec: WriteToolSpec(
+                    service: .reminders,
+                    kind: .remindersEdit,
+                    actionVerbs: [
+                        "rename", "retitle", "edit", "change the title", "change the name", "change the note",
+                        "change the notes", "update the note", "update the notes", "add a note", "add the note",
+                    ],
+                    requiresExplicitContent: false
+                ) { args in
+                    var preview = Self.reminderChangePreview("Edit Reminder", args, settings: settings())
+                    let newTitle = (args["new_title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let newNotes = (args["new_notes"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !newTitle.isEmpty {
+                        preview.details.append(ItemDetail(label: "New title", value: newTitle))
+                        preview.summary += ", renamed to '\(newTitle)'"
+                    }
+                    if !newNotes.isEmpty {
+                        preview.details.append(ItemDetail(label: "New notes", value: newNotes))
+                    }
+                    // The new words must be the user's own.
+                    preview.materialFields = [newTitle, newNotes].filter { !$0.isEmpty }
+                    if preview.materialFields.isEmpty { preview.materialFields = ["(no change given)"] }
+                    return preview
+                },
+                now: now
+            ),
+            makeTool(
+                name: Self.remindersDeleteToolName,
+                description:
+                    "Delete a Reminder from Apple Reminders (Write; Undo brings it back as a new Reminder). Read it with reminders_list or reminders_get in this Turn first and pass its Reminder ID.",
+                parameters: Self.reminderTargetParameters,
+                spec: WriteToolSpec(
+                    service: .reminders,
+                    kind: .remindersDelete,
+                    actionVerbs: ["delete", "remove", "drop", "get rid of", "bin", "scrap"],
+                    requiresExplicitContent: false
+                ) { args in
+                    Self.reminderChangePreview("Delete Reminder", args, settings: settings())
+                },
+                now: now
+            ),
         ]
+    }
+
+    /// The arguments every change to an existing Reminder takes.
+    static let reminderTargetParameters: [String: String] = [
+        "reminder_id": "The Reminder ID from reminders_list or reminders_get in this Turn",
+        "title": "The Reminder's title as you read it",
+    ]
+
+    /// What a change to an existing Reminder will do, and how the message must name it to run at once.
+    static func reminderChangePreview(
+        _ action: String,
+        _ arguments: [String: String],
+        settings: RemindersWriteSettings
+    ) -> WriteOperationPreview {
+        let identifier = (arguments["reminder_id"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (arguments["title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = title.isEmpty ? identifier : title
+        return WriteOperationPreview(
+            summary: "\(action): \(shown)",
+            details: [ItemDetail(label: "Reminder", value: shown)],
+            targetServiceID: identifier.isEmpty ? nil : identifier,
+            targetNaming: WriteTargetNaming(
+                mustBeUnambiguous: true,
+                scopeLabel: RemindersTools.listDetailLabel,
+                looseScopeValues: [settings.zweiListTitle]
+            )
+        )
+    }
+
+    /// What a `reminders_reschedule` call will do: the change preview, plus the new due time and the date and time
+    /// words it rests on as material fields (as for a create).
+    static func reminderReschedulePreview(
+        _ arguments: [String: String],
+        settings: RemindersWriteSettings,
+        now: Date
+    ) -> WriteOperationPreview {
+        let request = ReminderRescheduleRequest(arguments: arguments)
+        var preview = reminderChangePreview("Move Reminder", arguments, settings: settings)
+        let dueText: String
+        if request.keepsTimeOfDay {
+            dueText =
+                request.day(settings: settings).map { reminderDayText($0, timeZone: settings.timeZone) + ", same time" }
+                ?? "(no date)"
+        } else {
+            dueText = request.due(hour: 0, minute: 0, settings: settings).map {
+                reminderDueText($0, now: now, timeZone: settings.timeZone)
+            } ?? "(no date)"
+        }
+        preview.summary += " to \(dueText)"
+        preview.details.append(ItemDetail(label: "New due", value: dueText))
+        if request.dateWords.isEmpty {
+            preview.details.append(ItemDetail(label: "Date", value: "Suggested by Zwei"))
+        }
+        var material = [request.dateWords.isEmpty ? suggestedDateMarker : request.dateWords]
+        if !request.keepsTimeOfDay {
+            material.append(request.timeWords.isEmpty ? unstatedTimeMarker : request.timeWords)
+        }
+        preview.materialFields = material
+        return preview
     }
 
     /// What a `reminders_create` call will do, and what the message must contain for it to run at once.
@@ -142,11 +326,144 @@ extension WriteToolRegistry {
                 undo: undo
             )
 
+        case Self.remindersCompleteToolName, Self.remindersUncompleteToolName:
+            let identifier = try reminderID(arguments)
+            let completing = toolName == Self.remindersCompleteToolName
+            let saved =
+                completing
+                ? try await reminders.completeReminder(identifier: identifier)
+                : try await reminders.uncompleteReminder(identifier: identifier)
+            // Undo is the opposite change. A recurring Reminder keeps its rule either way (#80 checks what EventKit
+            // does to the series when one is completed).
+            let undo: WriteUndoRecord? =
+                allowUndoGeneration
+                ? WriteUndoRecord(
+                    undoToolName: completing ? Self.remindersUncompleteToolName : Self.remindersCompleteToolName,
+                    undoArguments: ["reminder_id": saved.id, "title": saved.title],
+                    summary: completing ? "Mark '\(saved.title)' not done" : "Mark '\(saved.title)' done again",
+                    expiresAt: expiresAt
+                )
+                : nil
+            return WriteExecutionResult(
+                id: writeID,
+                summary: completing ? "Reminder done: \(saved.title)" : "Reminder reopened: \(saved.title)",
+                url: nil,
+                succeeded: true,
+                undo: undo
+            )
+
+        case Self.remindersRescheduleToolName:
+            let settings = remindersSettings()
+            let identifier = try reminderID(arguments)
+            let request = ReminderRescheduleRequest(arguments: arguments)
+            if let problem = request.problem { throw RemindersError.invalidArguments(problem) }
+            let current = try await reminders.reminder(identifier: identifier)
+            // A date alone keeps the Reminder's time of day, or takes the default nudge time if it had none.
+            var hour = settings.nudgeHour
+            var minute = settings.nudgeMinute
+            if let due = current.dueDate, current.dueIncludesTime {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = settings.timeZone
+                hour = calendar.component(.hour, from: due)
+                minute = calendar.component(.minute, from: due)
+            }
+            guard let newDue = request.due(hour: hour, minute: minute, settings: settings) else {
+                throw RemindersError.invalidArguments("due_date is required")
+            }
+            let saved = try await reminders.rescheduleReminder(
+                identifier: identifier,
+                dueDate: newDue,
+                dueIncludesTime: true,
+                alarms: Self.alarms(current.alarms, movedFrom: current.dueDate, to: newDue)
+            )
+            let dueText = Self.reminderDueText(newDue, now: now, timeZone: settings.timeZone)
+            let previousText =
+                current.dueDate.map { Self.reminderDueText($0, now: now, timeZone: settings.timeZone) } ?? "no date"
+            let undo: WriteUndoRecord? =
+                allowUndoGeneration
+                ? WriteUndoRecord(
+                    undoToolName: Self.remindersRestoreScheduleToolName,
+                    undoArguments: [
+                        "reminder_id": saved.id,
+                        "schedule": try Self.encode(ReminderSchedule(current)),
+                    ],
+                    summary: "Move '\(saved.title)' back to \(previousText)",
+                    expiresAt: expiresAt
+                )
+                : nil
+            return WriteExecutionResult(
+                id: writeID, summary: "Reminder moved: \(saved.title), \(dueText)", url: nil, succeeded: true,
+                undo: undo)
+
+        case Self.remindersRestoreScheduleToolName:
+            let identifier = try reminderID(arguments)
+            let schedule = try Self.decode(ReminderSchedule.self, from: arguments["schedule"])
+            let saved = try await reminders.rescheduleReminder(
+                identifier: identifier,
+                dueDate: schedule.dueDate,
+                dueIncludesTime: schedule.dueIncludesTime,
+                alarms: schedule.alarms
+            )
+            return WriteExecutionResult(
+                id: writeID, summary: "Reminder moved back: \(saved.title)", url: nil, succeeded: true, undo: nil)
+
+        case Self.remindersEditToolName:
+            let identifier = try reminderID(arguments)
+            // The Undo passes `exact` so that empty notes are put back as empty rather than kept.
+            let exact = arguments["exact"] == "true"
+            let newTitle = exact ? arguments["new_title"] : nonEmpty(arguments["new_title"])
+            let newNotes = exact ? arguments["new_notes"] : nonEmpty(arguments["new_notes"])
+            guard newTitle != nil || newNotes != nil else {
+                throw RemindersError.invalidArguments("new_title or new_notes is required")
+            }
+            if let newTitle, newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw RemindersError.invalidArguments("a Reminder needs a title")
+            }
+            let current = try await reminders.reminder(identifier: identifier)
+            let saved = try await reminders.editReminder(identifier: identifier, title: newTitle, notes: newNotes)
+            let undo: WriteUndoRecord? =
+                allowUndoGeneration
+                ? WriteUndoRecord(
+                    undoToolName: Self.remindersEditToolName,
+                    undoArguments: [
+                        "reminder_id": saved.id, "title": saved.title, "new_title": current.title,
+                        "new_notes": current.notes, "exact": "true",
+                    ],
+                    summary: "Put back Reminder '\(current.title)' as it was",
+                    expiresAt: expiresAt
+                )
+                : nil
+            let renamed = saved.title == current.title ? "" : " (was '\(current.title)')"
+            return WriteExecutionResult(
+                id: writeID, summary: "Reminder edited: \(saved.title)\(renamed)", url: nil, succeeded: true,
+                undo: undo)
+
         case Self.remindersDeleteToolName:
-            let identifier = required(arguments, "reminder_id")
+            let identifier = try reminderID(arguments)
+            // The copy the Undo makes the Reminder again from: read just before the delete, so it is the latest.
+            let held = try await reminders.reminder(identifier: identifier)
             try await reminders.deleteReminder(identifier: identifier)
-            // Undo of a delete (recreating the Reminder from the Item Zwei holds) arrives with #79.
-            return WriteExecutionResult(id: writeID, summary: "Deleted Reminder", url: nil, succeeded: true, undo: nil)
+            let undo: WriteUndoRecord? =
+                allowUndoGeneration
+                ? WriteUndoRecord(
+                    undoToolName: Self.remindersRecreateToolName,
+                    undoArguments: ["reminder": try Self.encode(held)],
+                    summary: "Bring back Reminder '\(held.title)'",
+                    expiresAt: expiresAt
+                )
+                : nil
+            return WriteExecutionResult(
+                id: writeID, summary: "Reminder deleted: \(held.title)", url: nil, succeeded: true, undo: undo)
+
+        case Self.remindersRecreateToolName:
+            let held = try Self.decode(Reminder.self, from: arguments["reminder"])
+            let list = try await recreationList(for: held, client: reminders)
+            let made = try await reminders.createReminder(ReminderDraft(recreating: held, listID: list.id))
+            if held.isCompleted {
+                _ = try await reminders.completeReminder(identifier: made.id)
+            }
+            return WriteExecutionResult(
+                id: writeID, summary: "Reminder back: \(made.title)", url: nil, succeeded: true, undo: nil)
 
         default:
             throw NSError(
@@ -176,6 +493,59 @@ extension WriteToolRegistry {
             return found
         }
         return try await client.ensureList(titled: settings.zweiListTitle)
+    }
+
+    /// The list a deleted Reminder comes back to: its own (by id, else by name), else the Zwei list.
+    private func recreationList(for held: Reminder, client: any RemindersClient) async throws -> RemindersList {
+        let lists = try await client.lists()
+        if let same = lists.first(where: { $0.id == held.listID && $0.allowsModifications }) { return same }
+        if let named = lists.first(where: {
+            $0.allowsModifications && $0.title.caseInsensitiveCompare(held.listTitle) == .orderedSame
+        }) {
+            return named
+        }
+        return try await reminderList(named: nil, settings: remindersSettings(), client: client)
+    }
+
+    private func reminderID(_ arguments: [String: String]) throws -> String {
+        let identifier = required(arguments, "reminder_id")
+        guard !identifier.isEmpty else { throw RemindersError.invalidArguments("reminder_id is required") }
+        return identifier
+    }
+
+    /// A Reminder's alarms once its due time moves from `oldDue` to `newDue`: absolute alarms move with it (all to the
+    /// new due time when it had none), alarms relative to the due time stay as they are, and a Reminder with no
+    /// alarm gets one at the new due time, so the move still nudges.
+    static func alarms(_ alarms: [ReminderAlarm], movedFrom oldDue: Date?, to newDue: Date) -> [ReminderAlarm] {
+        let moved = alarms.map { alarm -> ReminderAlarm in
+            guard let absolute = alarm.absoluteDate else { return alarm }
+            guard let oldDue else { return .at(newDue) }
+            return .at(absolute.addingTimeInterval(newDue.timeIntervalSince(oldDue)))
+        }
+        var unique: [ReminderAlarm] = []
+        for alarm in moved where !unique.contains(alarm) { unique.append(alarm) }
+        return unique.isEmpty ? [.at(newDue)] : unique
+    }
+
+    static func encode<Value: Encodable>(_ value: Value) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+
+    static func decode<Value: Decodable>(_ type: Value.Type, from text: String?) throws -> Value {
+        guard let text, let data = text.data(using: .utf8), let value = try? JSONDecoder().decode(type, from: data)
+        else { throw RemindersError.invalidArguments("the Undo record is unreadable") }
+        return value
+    }
+
+    /// A day as a Proposal shows it when the time of day is kept: "Mon 7 Dec".
+    static func reminderDayText(_ day: Date, timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_GB")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "EEE d MMM"
+        return formatter.string(from: day)
     }
 
     /// A due time as the result entry shows it: "Fri 09:00" within the coming week, "Fri 18 Dec 09:00" beyond.
@@ -253,4 +623,71 @@ struct ReminderCreateRequest {
     var noteText: String {
         [url?.absoluteString, notes.isEmpty ? nil : notes].compactMap { $0 }.joined(separator: "\n")
     }
+}
+
+/// A Reminder's due time and alarms, as the Undo of a reschedule puts them back.
+struct ReminderSchedule: Codable {
+    var dueDate: Date?
+    var dueIncludesTime: Bool
+    var alarms: [ReminderAlarm]
+
+    init(_ reminder: Reminder) {
+        dueDate = reminder.dueDate
+        dueIncludesTime = reminder.dueIncludesTime
+        alarms = reminder.alarms
+    }
+}
+
+/// The arguments of a `reminders_reschedule` call.
+struct ReminderRescheduleRequest {
+    var rawDate: String
+    var rawTime: String
+    var dateWords: String
+    var timeWords: String
+
+    init(arguments: [String: String]) {
+        func value(_ key: String) -> String {
+            (arguments[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        rawDate = value("due_date")
+        rawTime = value("due_time")
+        dateWords = value("date_words")
+        timeWords = value("time_words")
+    }
+
+    /// Whether the message gave no time, so the Reminder keeps its time of day.
+    var keepsTimeOfDay: Bool { rawTime.isEmpty }
+
+    private var dateParts: [Int]? {
+        let parts = rawDate.prefix(10).split(separator: "-").compactMap { Int($0) }
+        return parts.count == 3 ? parts : nil
+    }
+
+    private var timeParts: (hour: Int, minute: Int)? {
+        let parts = rawTime.split(separator: ":").compactMap { Int($0) }
+        guard parts.count >= 2, (0...23).contains(parts[0]), (0...59).contains(parts[1]) else { return nil }
+        return (parts[0], parts[1])
+    }
+
+    /// Why the arguments give no due time, if they do not.
+    var problem: String? {
+        if rawDate.isEmpty { return "due_date is required (pass your suggested date if the message gives none)" }
+        if dateParts == nil { return "due_date '\(rawDate)' is not YYYY-MM-DD" }
+        if !rawTime.isEmpty && timeParts == nil { return "due_time '\(rawTime)' is not HH:mm" }
+        return nil
+    }
+
+    /// The new due time: the message's time if it gave one, else `hour`:`minute`, on the new date.
+    func due(hour: Int, minute: Int, settings: RemindersWriteSettings) -> Date? {
+        guard let dateParts else { return nil }
+        let time = timeParts ?? (hour, minute)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = settings.timeZone
+        return calendar.date(
+            from: DateComponents(
+                year: dateParts[0], month: dateParts[1], day: dateParts[2], hour: time.hour, minute: time.minute))
+    }
+
+    /// The start of the new date.
+    func day(settings: RemindersWriteSettings) -> Date? { due(hour: 0, minute: 0, settings: settings) }
 }

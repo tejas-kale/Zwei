@@ -11,6 +11,10 @@ public enum RemindersTools {
     public static let citationGuidance =
         "When you answer using Apple Reminders, mention each Reminder's title, its due date and time (if any) and its list. Reminders reads span every list unless you name one."
 
+    /// The label of the Item detail that holds a Reminder's list, which Reminders change Writes use to tell the Zwei
+    /// list from the user's own lists.
+    public static let listDetailLabel = "List"
+
     /// Returns the read-only Reminders tools: list lists, list Reminders and get one Reminder.
     ///
     /// `timeZone` is the one dates are shown and read in (the device's by default).
@@ -109,7 +113,7 @@ public enum RemindersTools {
         let due = formattedDue(reminder, timeZone: timeZone)
         var details: [ItemDetail] = []
         if let due { details.append(ItemDetail(label: "Due", value: due)) }
-        details.append(ItemDetail(label: "List", value: reminder.listTitle))
+        details.append(ItemDetail(label: listDetailLabel, value: reminder.listTitle))
         details.append(ItemDetail(label: "Status", value: status(reminder, timeZone: timeZone)))
         if let recurrence = reminder.recurrence {
             details.append(ItemDetail(label: "Repeats", value: recurrence.summary))

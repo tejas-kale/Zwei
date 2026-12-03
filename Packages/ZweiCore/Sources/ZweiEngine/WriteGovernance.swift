@@ -74,6 +74,11 @@ public enum WritePermissionEvaluator {
         preview: WriteOperationPreview,
         turnItems: [ItemPayload]
     ) -> Bool {
+        if let naming = preview.targetNaming {
+            return isTargetNamed(
+                in: normalizedMessage, by: naming, targetID: preview.targetServiceID, turnItems: turnItems)
+        }
+
         // Direct match against target hints (e.g. message ID, recipient email, repo, #issue, event ID).
         for hint in preview.targetHints {
             let normHint = normalize(hint)
@@ -95,6 +100,47 @@ public enum WritePermissionEvaluator {
         }
 
         return false
+    }
+
+    /// The stricter rule of ``WriteTargetNaming``: the target is the Item read in this Turn with `targetID`, the
+    /// message contains words of its title, no other Item of its kind read in the Turn is matched as well, and an
+    /// Item outside the loose scope is named by its whole title or its scope.
+    private static func isTargetNamed(
+        in normalizedMessage: String,
+        by naming: WriteTargetNaming,
+        targetID: String?,
+        turnItems: [ItemPayload]
+    ) -> Bool {
+        guard let targetID, !targetID.isEmpty,
+            let target = turnItems.last(where: { $0.serviceID == targetID })
+        else { return false }
+        let messageTokens = Set(significantTokens(of: normalizedMessage))
+        func titleMatches(_ item: ItemPayload) -> Int {
+            Set(significantTokens(of: normalize(item.title))).intersection(messageTokens).count
+        }
+        let targetMatches = titleMatches(target)
+        guard targetMatches > 0 else { return false }
+
+        if naming.mustBeUnambiguous {
+            let others = turnItems.filter { $0.kind == target.kind && $0.serviceID != target.serviceID }
+            if others.contains(where: { titleMatches($0) >= targetMatches }) { return false }
+        }
+
+        if let label = naming.scopeLabel {
+            let scope = target.details.first { $0.label == label }?.value ?? ""
+            let isLoose = naming.looseScopeValues.contains { normalize($0) == normalize(scope) }
+            if !isLoose {
+                let titleTokens = Set(significantTokens(of: normalize(target.title)))
+                let wholeTitle = !titleTokens.isEmpty && titleTokens.isSubset(of: messageTokens)
+                let scopeNamed = !scope.isEmpty && containsPhrase(normalize(scope), in: normalizedMessage)
+                guard wholeTitle || scopeNamed else { return false }
+            }
+        }
+        return true
+    }
+
+    private static func significantTokens(of normalized: String) -> [String] {
+        tokens(from: normalized).filter { $0.count >= 3 && !stopWords.contains($0) }
     }
 
     private static func itemMatchesMessage(_ item: ItemPayload, normalizedMessage: String) -> Bool {
@@ -186,6 +232,7 @@ public enum WritePermissionEvaluator {
     private static let stopWords: Set<String> = [
         "the", "and", "for", "from", "with", "that", "this", "last", "email", "mail", "message",
         "event", "calendar", "post", "issue", "please", "com", "org", "net", "all", "my",
+        "reminder", "reminders",
     ]
 }
 

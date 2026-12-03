@@ -72,7 +72,7 @@ import ZweiSource
         _ = try await eventually(.seconds(15)) {
             try macStore.entries(targeting: followUp.id).first { $0.kind == .reply }
         }
-        let transcriptTexts = macGemini.requests.last?.transcript.map(\.text) ?? []
+        let transcriptTexts = macGemini.requests.last?.texts ?? []
         #expect(transcriptTexts.contains("Hello from iPhone"))
         #expect(transcriptTexts.contains(phoneReplyText))
 

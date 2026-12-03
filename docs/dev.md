@@ -76,7 +76,12 @@ its seam rather than reaching across.
   idle, or almost no cached tokens last time) runs `prepareForCompaction` (the Writer) and compacts before sending;
   `CompactionSummarizer` writes the summary in `beforeCompact` and drops only what `writerCursor` has passed.
   Kit-initiated threshold and overflow compactions also run `prepareForCompaction` in that hook before reading the cursor. Kit
-  entries carry their Source entry's id in `data["zweiSourceID"]`; a Turn's message goes in as kind `zwei.user`.
+  entries carry their Source entry's id in `data["zweiSourceID"]`; a Turn's message goes in as kind `zwei.user`,
+  after a "[Now: Thursday 3 December 2026, 13:00, Europe/Berlin (UTC+01:00)]" line (`TurnRunner.currentTimeNote`,
+  from `Configuration.clock` and `timeZone`) so the model can resolve "Friday"; it goes with the message, not the
+  system text, so the cached prefix stays fixed. Source keeps the message as written. A Run's prompt carries the
+  same line (`WorkflowRunner.Configuration.calendar`'s time zone). Engine tests compare transcripts through
+  `ScriptedRequest.texts` and `ScriptedProvider.receivedMessages`, which drop it.
 - **Writes (#61)**: Write clients and tools live in `ZweiConnectors/Writes/` (`WriteToolRegistry`, with
   `Fake*WriteClient`s for tests); the domain types (`WriteOperation`, `ProposalPayload`, `WriteResultPayload`) in
   `ZweiDomain/WriteProposal.swift`. In ZweiEngine, `WriteGovernance.swift` holds the `beforeTool` check
@@ -140,8 +145,22 @@ its seam rather than reaching across.
   message did not give becomes a Proposal, and a date alone takes the default nudge time and runs at once. A named
   `list` is material too; otherwise the Zwei list (by id, else by name, made if missing). Every create gets an
   absolute alarm at its due time; the result reads "Reminder set: call Anna, Fri 09:00" and its Undo runs
-  `reminders_delete` (not offered to the model until #79). Connect makes the Zwei list; Settings → Connectors →
-  Reminders holds the list picker and the default nudge time (UserDefaults, per device).
+  `reminders_delete`. Connect makes the Zwei list; Settings → Connectors → Reminders holds the list picker and the
+  default nudge time (UserDefaults, per device).
+- **Changing Reminders (#79)**: `RemindersClient` gains `completeReminder`, `uncompleteReminder`,
+  `rescheduleReminder(identifier:dueDate:dueIncludesTime:alarms:)` and `editReminder(identifier:title:notes:)`, each
+  returning the Reminder as saved (the fake bumps its last-modified date, so the fingerprint changes). Write tools
+  `reminders_complete`, `reminders_uncomplete`, `reminders_reschedule`, `reminders_edit` and `reminders_delete` take
+  the `reminder_id` the model read in the same Turn. Their previews set `WriteTargetNaming` (ZweiDomain): the
+  evaluator then needs that Item read in the Turn, words of its title in the message, no other Reminder read in the
+  Turn matched as well (else a Proposal naming the one Zwei means), and, for a Reminder outside the Zwei list, its
+  whole title or its list ("List" detail) named. Reschedule quotes date and time words like create; a date alone
+  keeps the Reminder's time of day; absolute alarms move with the due time (one is added at the new due time if it
+  had none); recurrence is left as it is. Confirm re-reads through `fingerprint(identifier:)` as before. Undo:
+  complete ↔ un-complete; reschedule runs `reminders_restore_schedule` (earlier due time and alarms); edit puts the
+  old title and notes back; delete reads the Reminder just before deleting and its Undo, `reminders_recreate`, makes
+  it again from that copy (a new Reminder, in its list if still there, else the Zwei list; completed again if it
+  was). The two Undo-only tools are never offered to the model.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;

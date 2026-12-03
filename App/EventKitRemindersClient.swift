@@ -182,8 +182,60 @@ final class EventKitRemindersClient: RemindersClient, @unchecked Sendable {
         try store.remove(try ekReminder(identifier: identifier, in: store), commit: true)
     }
 
+    func completeReminder(identifier: String) async throws -> Reminder {
+        try change(identifier) { item in item.isCompleted = true }
+    }
+
+    func uncompleteReminder(identifier: String) async throws -> Reminder {
+        try change(identifier) { item in item.isCompleted = false }
+    }
+
+    func rescheduleReminder(
+        identifier: String, dueDate: Date?, dueIncludesTime: Bool, alarms: [ReminderAlarm]
+    ) async throws -> Reminder {
+        try change(identifier) { item in
+            // Only the due time and alarms change: the recurrence rule stays on the Reminder.
+            item.dueDateComponents = dueDate.map { Self.dueComponents($0, includesTime: dueIncludesTime) }
+            for alarm in item.alarms ?? [] { item.removeAlarm(alarm) }
+            for alarm in alarms { item.addAlarm(Self.alarm(from: alarm)) }
+        }
+    }
+
+    func editReminder(identifier: String, title: String?, notes: String?) async throws -> Reminder {
+        try change(identifier) { item in
+            if let title { item.title = title }
+            if let notes { item.notes = notes.isEmpty ? nil : notes }
+        }
+    }
+
     func fingerprint(identifier: String) async throws -> String {
         try await reminder(identifier: identifier).fingerprint
+    }
+
+    /// Applies `apply` to the Reminder `identifier` names, in a list that allows changes, saves it and returns it.
+    private func change(_ identifier: String, apply: (EKReminder) -> Void) throws -> Reminder {
+        let store = try connectedStore()
+        let item = try ekReminder(identifier: identifier, in: store)
+        if let calendar = item.calendar, !calendar.allowsContentModifications {
+            throw RemindersError.listReadOnly(calendar.title)
+        }
+        apply(item)
+        try store.save(item, commit: true)
+        return Self.reminder(from: item)
+    }
+
+    private static func dueComponents(_ due: Date, includesTime: Bool) -> DateComponents {
+        let units: Set<Calendar.Component> =
+            includesTime ? [.year, .month, .day, .hour, .minute] : [.year, .month, .day]
+        var components = Calendar.current.dateComponents(units, from: due)
+        components.calendar = Calendar.current
+        components.timeZone = includesTime ? TimeZone.current : nil
+        return components
+    }
+
+    private static func alarm(from alarm: ReminderAlarm) -> EKAlarm {
+        if let absolute = alarm.absoluteDate { return EKAlarm(absoluteDate: absolute) }
+        return EKAlarm(relativeOffset: alarm.relativeOffset ?? 0)
     }
 
     private func ekReminder(identifier: String, in store: EKEventStore) throws -> EKReminder {

@@ -29,7 +29,7 @@ import ZweiSource
         _ = try await second.settledReply()
 
         #expect(
-            gemini.requests.last?.transcript.map(\.text) == ["My bike is blue", "Noted: blue.", "What colour is my bike?"])
+            gemini.requests.last?.texts == ["My bike is blue", "Noted: blue.", "What colour is my bike?"])
         #expect(try second.chat().map(\.text) == ["My bike is blue", "Noted: blue.", "What colour is my bike?", "Blue."])
         try await second.engine.close()
     }
@@ -53,7 +53,7 @@ import ZweiSource
         _ = try await second.settledReply()
 
         #expect(
-            gemini.requests.last?.transcript.map(\.text) == ["My bike is blue", "Noted: blue.", "What colour is my bike?"])
+            gemini.requests.last?.texts == ["My bike is blue", "Noted: blue.", "What colour is my bike?"])
     }
 
     @Test func onlyOneEngineMayOpenAZweiFile() async throws {

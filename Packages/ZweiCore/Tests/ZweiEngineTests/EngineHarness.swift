@@ -117,6 +117,22 @@ extension ScriptedProvider {
     }
 }
 
+extension ScriptedRequest {
+    /// The texts of the user and assistant turns, without the "[Now: …]" line the engine puts before each Turn's
+    /// message.
+    var texts: [String] { transcript.map { withoutNow($0.text) } }
+}
+
+extension ScriptedProvider {
+    /// The latest user prompt of every call, without the "[Now: …]" line.
+    var receivedMessages: [String] { receivedPrompts.map(withoutNow) }
+}
+
+/// `text` without a leading "[Now: …]" line and the blank line after it.
+func withoutNow(_ text: String) -> String {
+    text.replacingOccurrences(of: #"^\[Now: [^\]\n]*\]\n\n"#, with: "", options: .regularExpression)
+}
+
 func eventually<T: Sendable>(_ timeout: Duration, _ probe: @escaping @Sendable () async throws -> T?) async throws -> T {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {

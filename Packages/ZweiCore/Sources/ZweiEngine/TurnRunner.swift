@@ -61,8 +61,11 @@ public actor TurnRunner {
         public var writeRegistry: WriteToolRegistry?
         /// CloudKit database used to claim Proposals across devices (`.ifServerRecordUnchanged`).
         public var proposalCloud: (any MemoryCloudDatabase)?
-        /// Clock for Undo expiry windows, Proposal claim timestamps and cache-idle cold detection.
+        /// Clock for Undo expiry windows, Proposal claim timestamps, cache-idle cold detection and the current time
+        /// each Turn's message carries.
         public var clock: @Sendable () -> Date
+        /// The time zone each Turn's message gives the current time in (the device's by default).
+        public var timeZone: TimeZone
 
         public init(
             source: SourceStore, notes: any NoteStore = EmptyNoteStore(), providers: Providers,
@@ -76,7 +79,8 @@ public actor TurnRunner {
             prepareForCompaction: (@Sendable () async -> Void)? = nil,
             writeRegistry: WriteToolRegistry? = nil,
             proposalCloud: (any MemoryCloudDatabase)? = nil,
-            clock: @escaping @Sendable () -> Date = Date.init
+            clock: @escaping @Sendable () -> Date = Date.init,
+            timeZone: TimeZone = .current
         ) {
             self.source = source
             self.notes = notes
@@ -94,6 +98,7 @@ public actor TurnRunner {
             self.writeRegistry = writeRegistry
             self.proposalCloud = proposalCloud
             self.clock = clock
+            self.timeZone = timeZone
         }
     }
 
@@ -605,11 +610,28 @@ public actor TurnRunner {
                     CompactionSummarizer.writtenAtKey: .number(turn.message.writtenAt.timeIntervalSince1970),
                     CompactionSummarizer.kindKey: .string(turn.message.kind.rawValue),
                 ]))
-            let submission = try await conversation.submit(turn.message.text, whenBusy: .reject, entry: inputEntry)
+            // The current time goes with the message, not in the system text, so the cached prefix stays fixed.
+            let note = Self.currentTimeNote(configuration.clock(), timeZone: configuration.timeZone)
+            let submission = try await conversation.submit(
+                "\(note)\n\n\(turn.message.text)", whenBusy: .reject, entry: inputEntry)
             return .submitted(submission, events, fedThrough: fed)
         } catch {
             return .settled(.failed(String(describing: error)))
         }
+    }
+
+    /// The current date, weekday, local time and time zone, as the line before each Turn's message and in each Run's
+    /// prompt, so the model can resolve "Friday" or "tomorrow at 9": for example
+    /// "[Now: Thursday 3 December 2026, 14:05, Europe/Berlin (UTC+01:00)]".
+    static func currentTimeNote(_ now: Date, timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_GB")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "EEEE d MMMM yyyy, HH:mm"
+        let seconds = timeZone.secondsFromGMT(for: now)
+        let offset = "UTC" + (seconds < 0 ? "-" : "+")
+            + String(format: "%02d:%02d", abs(seconds) / 3600, abs(seconds) % 3600 / 60)
+        return "[Now: \(formatter.string(from: now)), \(timeZone.identifier) (\(offset))]"
     }
 
     /// Drives the Turn through its retry and Step-up policy, then writes the settled reply to Source.

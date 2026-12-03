@@ -27,7 +27,7 @@ import ZweiSource
         _ = try await harness.settledReply(number: 3)
 
         #expect(
-            gemini.requests.last?.transcript.map(\.text)
+            gemini.requests.last?.texts
                 == ["My bike is blue", "Blue.", "What is my door code?"])
         try await harness.engine.close()
         source.close()
