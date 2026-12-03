@@ -56,7 +56,8 @@ struct WorkflowDraftCard: View {
 
     private func details(_ workflow: Workflow) -> String {
         let connectors =
-            workflow.connectors.isEmpty ? "No connectors" : "Reads " + workflow.connectors.joined(separator: ", ")
+            workflow.connectors.isEmpty
+            ? "No connectors" : "Reads " + workflow.connectors.map(Workflow.connectorDisplayName).joined(separator: ", ")
         let brain = workflow.pinnedBrain.map { "on \($0.displayName)" } ?? "Lite or Hydrogen"
         return "\(connectors) · \(brain) · runs on your Mac"
     }
@@ -183,7 +184,7 @@ private struct WorkflowEditor: View {
                 Toggle("Paused", isOn: $workflow.isPaused)
             }
             if let watch = workflow.watch {
-                Section("Watch · \(watch.service == "github" ? "GitHub" : watch.service.capitalized)") {
+                Section("Watch · \(Workflow.connectorDisplayName(watch.service))") {
                     TextField("Plain sentence", text: watchField(\.sentence))
                     TextField("Service filter", text: watchField(\.filter))
                         .font(.system(.body, design: .monospaced))
@@ -230,8 +231,8 @@ private struct WorkflowEditor: View {
             }
             }
             Section("Reads") {
-                ForEach(["gmail", "calendar", "github", "x"], id: \.self) { service in
-                    Toggle(service == "github" ? "GitHub" : service.capitalized,
+                ForEach(Workflow.connectorServices, id: \.self) { service in
+                    Toggle(Workflow.connectorDisplayName(service),
                         isOn: Binding(get: { workflow.connectors.contains(service) }, set: { enabled in
                             workflow.connectors.removeAll { $0 == service }
                             if enabled { workflow.connectors.append(service) }

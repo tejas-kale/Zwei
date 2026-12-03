@@ -198,6 +198,15 @@ its seam rather than reaching across.
   details write it. Forget of a Reminder Item works as for any Item (every version wiped, no Reminders call). The
   Item tombstone stays: a later read shows the Reminder to the model in that Turn, but Source stores its entry
   redacted. `ReminderItemsTests` covers versions, the Writer citing a completed Reminder, Timeline and Forget.
+- **Workflows that use Reminders (#83)**: `Workflow.connectorServices` (ZweiDomain) lists the connectors a Workflow
+  may name, now with `reminders`; `draft_workflow`, `draft_watch` and Settings → Workflows (iPhone and Mac) take it
+  from there, with `Workflow.connectorDisplayName` for labels. A Run whose Workflow lists `reminders` is offered the
+  `reminders_*` read tools and Write tools (through `ActivityRecorder.connectorService`, as for the others); its
+  Writes are staged into the Post's Proposal and its reads are Calls of the Run. The app's `WorkflowRunner` takes the
+  Chat's tools and Write registry, so the Mac's Runs read through the same `EventKitRemindersClient`. Reminders is
+  not a Watch source: `WatchSpec.supportedServices` is unchanged, `draft_watch` refuses it before any preview and
+  points to a Schedule, and nothing Posts when a Reminder falls due. `RemindersWorkflowTests` covers the daily
+  08:00 Run, a Workflow without the connector, and drafting.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;
