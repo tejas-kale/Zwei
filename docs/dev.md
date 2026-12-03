@@ -170,6 +170,17 @@ its seam rather than reaching across.
   rule as the "Repeats" detail; reschedule keeps it; `reminders_recreate` brings it back. `WriteTargetNaming.scopeNoun`
   ("list" for Reminders) means a list counts as named only as a list ("in Reminders", "my Reminders list", "on my
   Shopping list"), so the word "reminders" alone no longer names Apple's default list.
+- **Link back and `zwei://` links (#81)**: `reminders_create` takes `source_item` (the Item ID, or service
+  reference, of an email, PR or event read in the Turn) and `notes` (one line of context). Its
+  `WriteToolSpec.completeArguments` fills in `url` itself: that Item's web link (a `zwei://` link to the Item entry if
+  it has none), else `ZweiLink.entry(<Turn's message>)` (a Run's Post, in a Run), so no create lacks one; a `url` from
+  the model is replaced. Empty notes become "From the Chat" or "From '<Item title>'". The notes hold the link, then
+  that line; the URL field holds the link. Completion runs in the tool for a direct Write and in `beforeTool` before a
+  Proposal stores the Write, and is not material to permission. `ToolContext.items` carries the Items read so far in
+  the Turn, by Item ID. `ZweiLink` (ZweiDomain) reads and makes `zwei://entry/<id>`; the app registers the `zwei`
+  scheme (`CFBundleURLTypes`), and `.onOpenURL` → `AppModel.open(_:)` jumps the Chat to the entry (an Item's tool call
+  for an Item), fetching from iCloud first if it has not arrived and waiting for Source on a cold launch. X's OAuth
+  callback (`zwei://oauth/x`) is still taken by its sign-in session and ignored by `open`.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;

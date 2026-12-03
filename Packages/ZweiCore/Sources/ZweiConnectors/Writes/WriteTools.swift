@@ -787,15 +787,18 @@ public struct WriteToolRegistry: Sendable {
         now: @escaping @Sendable () -> Date
     ) -> ChatTool {
         let registry = self
-        return ChatTool(name: name, description: description, parameters: parameters, writeSpec: spec) { arguments in
-            let outcome = try await registry.perform(
-                toolName: name, arguments: arguments, writeID: UUID(), now: now())
-            let linkText = outcome.url.map { " (\($0.absoluteString))" } ?? ""
-            return ChatToolOutput(
-                text: "\(outcome.summary)\(linkText)",
-                writeExecution: outcome
-            )
-        }
+        return ChatTool(
+            name: name, description: description, parameters: parameters, writeSpec: spec,
+            executeOutput: { arguments, context in
+                let completed = spec.completeArguments?(arguments, context) ?? arguments
+                let outcome = try await registry.perform(
+                    toolName: name, arguments: completed, writeID: UUID(), now: now())
+                let linkText = outcome.url.map { " (\($0.absoluteString))" } ?? ""
+                return ChatToolOutput(
+                    text: "\(outcome.summary)\(linkText)",
+                    writeExecution: outcome
+                )
+            })
     }
 
     // MARK: Helpers

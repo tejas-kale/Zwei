@@ -52,8 +52,10 @@ extension WriteToolRegistry {
                     "time_words":
                         "The exact words of the message that give the time (e.g. 'at 9', '4pm'), or '' if it gives none",
                     "list": "The Reminders list the message names (e.g. 'Shopping'), or '' for the Zwei list",
-                    "notes": "One line of context for the Reminder's notes, or ''",
-                    "url": "A link to where this came from (an email, PR or event), or ''",
+                    "notes":
+                        "One line saying where this came from and what was asked, for the Reminder's notes (e.g. 'From Anna's email of 2 Dec: wants the draft by Thursday', or 'From the Chat: before the trip'); Zwei puts the link before it",
+                    "source_item":
+                        "If this came from an email, PR or event read in this Turn, its Item ID (or its message, PR or event ID); '' if it came from the Chat. Zwei links the Reminder to it",
                     "repeat_rule":
                         "For a repeating Reminder, the rule as an iCalendar RRULE using FREQ (DAILY, WEEKLY, MONTHLY or YEARLY), INTERVAL, BYDAY (e.g. MO,TH, or 1MO for the first Monday, -1FR for the last Friday), BYMONTHDAY, BYMONTH, BYSETPOS and COUNT or UNTIL (YYYYMMDD), e.g. 'FREQ=MONTHLY;BYDAY=1MO'; '' for a one-off Reminder",
                     "repeat_words":
@@ -69,7 +71,7 @@ extension WriteToolRegistry {
                     requiresExplicitContent: false
                 ) { args in
                     Self.reminderCreatePreview(args, settings: settings(), now: now())
-                },
+                }.completingArguments { Self.reminderOrigin($0, context: $1) },
                 now: now
             ),
             makeTool(
@@ -186,6 +188,40 @@ extension WriteToolRegistry {
         ]
     }
 
+    /// Fills in a create's link back, so no Reminder Zwei makes is without one. With a `source_item` that names an
+    /// Item read in the Turn (by Item ID, or by its service reference), the link is the Item's web link (a Source
+    /// entry link if it has none); otherwise it is a `zwei://` link to the Turn's message (a Run's Post, in a Run).
+    /// The model's `notes` become the one line of context after it, or a plain "From …" line when it gave none. The
+    /// link replaces any `url` the model passed, so it always comes from Source.
+    static func reminderOrigin(_ arguments: [String: String], context: ToolContext) -> [String: String] {
+        let reference = (arguments["source_item"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var item: (id: EntryID, payload: ItemPayload)?
+        if !reference.isEmpty {
+            if let match = context.items.first(where: {
+                $0.key.description.caseInsensitiveCompare(reference) == .orderedSame
+            }) {
+                item = (match.key, match.value)
+            } else if let match = context.items
+                .filter({ $0.value.serviceID == reference })
+                .min(by: { $0.key.description < $1.key.description })
+            {
+                item = (match.key, match.value)
+            }
+        }
+
+        var completed = arguments
+        let link = item.map { $0.payload.url ?? ZweiLink.entry($0.id).url } ?? ZweiLink.entry(context.turn).url
+        completed["url"] = link.absoluteString
+        // One line: the notes hold the link, then this.
+        let given = (arguments["notes"] ?? "")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        completed["notes"] = given.isEmpty ? (item.map { "From '\($0.payload.title)'" } ?? "From the Chat") : given
+        return completed
+    }
+
     /// The arguments every change to an existing Reminder takes.
     static let reminderTargetParameters: [String: String] = [
         "reminder_id": "The Reminder ID from reminders_list or reminders_get in this Turn",
@@ -276,6 +312,9 @@ extension WriteToolRegistry {
         }
         if !request.notes.isEmpty {
             details.append(ItemDetail(label: "Notes", value: request.notes))
+        }
+        if let url = request.url {
+            details.append(ItemDetail(label: "Link", value: url.absoluteString))
         }
 
         // A plainly stated rule also gives the date: the first due date is the rule's first occurrence.

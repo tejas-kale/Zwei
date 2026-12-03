@@ -295,6 +295,10 @@ public struct WriteToolSpec: Sendable {
     public var requiresExplicitContent: Bool
     /// Builds a preview of what the Write will do from its raw tool arguments.
     public var preview: @Sendable ([String: String]) -> WriteOperationPreview
+    /// Fills in arguments the Write takes from its Turn rather than from the model, such as a Reminder's link back to
+    /// where it came from. Applied before the Write runs and before a Proposal holds it, so Confirm and Undo see the
+    /// same arguments. What it adds is never material: permission is checked on the model's own arguments.
+    public var completeArguments: (@Sendable ([String: String], ToolContext) -> [String: String])?
 
     public init(
         service: WriteService,
@@ -308,5 +312,14 @@ public struct WriteToolSpec: Sendable {
         self.actionVerbs = actionVerbs
         self.requiresExplicitContent = requiresExplicitContent
         self.preview = preview
+    }
+
+    /// This spec, with ``completeArguments`` set.
+    public func completingArguments(
+        _ complete: @escaping @Sendable ([String: String], ToolContext) -> [String: String]
+    ) -> WriteToolSpec {
+        var spec = self
+        spec.completeArguments = complete
+        return spec
     }
 }

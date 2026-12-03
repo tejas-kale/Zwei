@@ -453,6 +453,8 @@ final class TurnWriteCoordinator: Sendable {
         var turnID: SourceEntryID
         var userMessage: String
         var readItems: [ItemPayload] = []
+        /// The same Items by Item ID, for a Write's ``WriteToolSpec/completeArguments``.
+        var readItemsByID: [SourceEntryID: ItemPayload] = [:]
         var stagedWrites: [WriteOperation] = []
         var directResults: [WriteExecutionResult] = []
     }
@@ -478,10 +480,11 @@ final class TurnWriteCoordinator: Sendable {
         }
     }
 
-    func recordReadItems(_ items: [ItemPayload], in conversation: ConversationID) {
+    func recordReadItems(_ items: [(id: SourceEntryID, payload: ItemPayload)], in conversation: ConversationID) {
         guard !items.isEmpty else { return }
         state.withLock {
-            $0[conversation]?.readItems.append(contentsOf: items)
+            $0[conversation]?.readItems.append(contentsOf: items.map(\.payload))
+            for item in items { $0[conversation]?.readItemsByID[item.id] = item.payload }
         }
     }
 
@@ -508,9 +511,13 @@ final class TurnWriteCoordinator: Sendable {
         }
 
         let arguments = Self.stringArguments(from: call.arguments)
-        let (userMessage, readItems, alreadyStaging) = state.withLock { s -> (String, [ItemPayload], Bool) in
-            guard let turn = s[context.conversationId] else { return ("", [], false) }
-            return (turn.userMessage, turn.readItems, !turn.stagedWrites.isEmpty)
+        let (userMessage, readItems, alreadyStaging, toolContext) = state.withLock {
+            s -> (String, [ItemPayload], Bool, ToolContext?) in
+            guard let turn = s[context.conversationId] else { return ("", [], false, nil) }
+            return (
+                turn.userMessage, turn.readItems, !turn.stagedWrites.isEmpty,
+                ToolContext(turn: turn.turnID, items: turn.readItemsByID)
+            )
         }
 
         // All or nothing: once one Write waits for a Proposal, every later Write in the Turn joins it.
@@ -529,7 +536,10 @@ final class TurnWriteCoordinator: Sendable {
         case .allow:
             return .allow
         case .needsProposal(let reason):
-            let preview = spec.preview(arguments)
+            // The Proposal holds the completed arguments (a Reminder's link back), so Confirm makes the same Write.
+            let stagedArguments =
+                toolContext.flatMap { turnContext in spec.completeArguments?(arguments, turnContext) } ?? arguments
+            let preview = spec.preview(stagedArguments)
             let targetRef = await registry?.captureTargetReference(
                 service: spec.service,
                 serviceID: preview.targetServiceID,
@@ -539,7 +549,7 @@ final class TurnWriteCoordinator: Sendable {
                 service: spec.service,
                 kind: spec.kind,
                 toolName: call.name,
-                arguments: arguments,
+                arguments: stagedArguments,
                 summary: preview.summary,
                 details: preview.details,
                 targetRef: targetRef

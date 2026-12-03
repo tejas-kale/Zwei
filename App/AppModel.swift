@@ -36,6 +36,8 @@ final class AppModel {
     private(set) var hasNewer = false
     /// Pending scroll target after jumping from the palette.
     private(set) var jumpRequest: JumpRequest?
+    /// A `zwei://` link opened before Source was, shown once it is.
+    private var pendingLink: ZweiLink?
     /// Entry selected via "Show in Library", for the Library screen to focus once it lands.
     var libraryFocusEntryID: EntryID?
     /// The reply of the Turn running on this device, if any.
@@ -228,6 +230,10 @@ final class AppModel {
                 }
             }
             await alertDelivery.start(alertDelegate)
+            if let link = pendingLink {
+                pendingLink = nil
+                await show(link)
+            }
             #if os(macOS) && ZWEI_CLOUDKIT
                 macPresenceLoop = Task {
                     while !Task.isCancelled {
@@ -616,6 +622,34 @@ final class AppModel {
             jumpRequest = JumpRequest(entryID: target)
         } catch {
             lastError = "Could not jump to message: \(error)"
+        }
+    }
+
+    /// Opens a `zwei://` link, such as a Reminder's link back to the Chat: shows that Source entry in the Chat,
+    /// loading the window around it if it is outside the one loaded. Other `zwei://` routes (X's OAuth callback,
+    /// which its sign-in session takes) are left alone.
+    func open(_ url: URL) {
+        guard let link = ZweiLink(url: url) else { return }
+        guard isReady else {
+            pendingLink = link
+            return
+        }
+        Task { await show(link) }
+    }
+
+    private func show(_ link: ZweiLink) async {
+        guard let source else { return }
+        switch link {
+        case .entry(let id):
+            // The entry may have been written on the other device and not have arrived yet.
+            if (try? source.entry(id)) == nil { try? await sync?.fetchChanges() }
+            guard let entry = try? source.entry(id), !entry.isForgotten else {
+                lastError = "That message is not in the Chat on this device (it may have been forgotten)."
+                return
+            }
+            // An Item shows folded onto its tool call, so the tool call is where to scroll.
+            let target = entry.kind == .item ? (entry.target ?? id) : id
+            jump(to: target)
         }
     }
 

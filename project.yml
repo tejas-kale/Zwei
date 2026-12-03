@@ -33,6 +33,12 @@ targets:
         # Reminders (design note 0004): full access is asked for only when you connect Reminders in Settings.
         NSRemindersFullAccessUsageDescription: Zwei reads your Reminders across every list to answer about what you have on.
         NSRemindersUsageDescription: Zwei reads your Reminders across every list to answer about what you have on.
+        # zwei:// links open the Chat at a Source entry (ZweiLink). X's OAuth callback (zwei://oauth/x) uses the same
+        # scheme but is taken by its sign-in session.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.tejaskale.zwei
+            CFBundleURLSchemes:
+              - zwei
     dependencies:
       - package: ZweiCore
         product: ZweiCore

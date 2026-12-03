@@ -115,7 +115,9 @@ extension ChatTool {
                         ))
                 }
                 modelText = ItemSummaryFormatter.format(items: stored, footer: output.footer)
-                writes?.recordReadItems(stored.map(\.payload), in: context.conversationId)
+                let read = stored.map { (id: $0.entry.id, payload: $0.payload) }
+                calls.recordItems(read, in: context.conversationId)
+                writes?.recordReadItems(read, in: context.conversationId)
             } else {
                 modelText = output.text
             }
@@ -146,6 +148,8 @@ extension ChatTool {
 final class ToolCalls: Sendable {
     private struct State {
         var turns: [ConversationID: SourceEntryID] = [:]
+        /// The Items each conversation's current Turn has read so far, by Item ID.
+        var items: [ConversationID: [SourceEntryID: ItemPayload]] = [:]
         var results: [ConversationID: [ToolResultRecord]] = [:]
         var citations: [ConversationID: [EmailCitation]] = [:]
     }
@@ -167,13 +171,23 @@ final class ToolCalls: Sendable {
     func expect(_ conversation: ConversationID, turn: SourceEntryID) {
         state.withLock {
             $0.turns[conversation] = turn
+            $0.items[conversation] = [:]
             $0.results[conversation] = []
             $0.citations[conversation] = []
         }
     }
 
     func context(for conversation: ConversationID) -> ToolContext? {
-        state.withLock { $0.turns[conversation].map(ToolContext.init(turn:)) }
+        state.withLock { state in
+            state.turns[conversation].map { ToolContext(turn: $0, items: state.items[conversation] ?? [:]) }
+        }
+    }
+
+    /// Records Items a tool call in `conversation`'s current Turn brought in, for later calls' ``ToolContext``.
+    func recordItems(_ items: [(id: SourceEntryID, payload: ItemPayload)], in conversation: ConversationID) {
+        state.withLock {
+            for item in items { $0.items[conversation, default: [:]][item.id] = item.payload }
+        }
     }
 
     /// Records a tool result and any citations produced during `conversation`'s current Turn.
