@@ -6,6 +6,7 @@ public enum WriteService: String, Hashable, Codable, Sendable, CaseIterable {
     case calendar
     case github
     case x
+    case reminders
 
     public var displayName: String {
         switch self {
@@ -13,6 +14,7 @@ public enum WriteService: String, Hashable, Codable, Sendable, CaseIterable {
         case .calendar: "Google Calendar"
         case .github: "GitHub"
         case .x: "X"
+        case .reminders: "Reminders"
         }
     }
 }
@@ -33,15 +35,23 @@ public enum WriteKind: String, Hashable, Codable, Sendable {
     case xPost
     case xBookmark
     case xRemoveBookmark
+    case remindersCreate
+    case remindersComplete
+    case remindersUncomplete
+    case remindersReschedule
+    case remindersEdit
+    case remindersDelete
 
     /// Whether the service allows undoing this Write for a few minutes after execution.
     ///
-    /// Undo is available for read state, labels, archive, calendar moves and bookmarks; never for sent mail or
-    /// public posts/comments.
+    /// Undo is available for read state, labels, archive, calendar moves, bookmarks and every Reminders Write
+    /// (undoing a delete recreates the Reminder); never for sent mail or public posts/comments.
     public var supportsUndo: Bool {
         switch self {
         case .gmailArchive, .gmailMarkRead, .gmailMarkUnread, .gmailModifyLabels,
-            .calendarMoveEvent, .githubSetLabels, .xBookmark, .xRemoveBookmark:
+            .calendarMoveEvent, .githubSetLabels, .xBookmark, .xRemoveBookmark,
+            .remindersCreate, .remindersComplete, .remindersUncomplete, .remindersReschedule, .remindersEdit,
+            .remindersDelete:
             true
         case .gmailSend, .xPost, .githubAddComment,
             .calendarCreateEvent, .calendarDeleteEvent, .githubUpdateIssueState:
@@ -250,18 +260,46 @@ public struct WriteToolSpec: Sendable {
     public var requiresExplicitContent: Bool
     /// Builds a preview of what the Write will do from its raw tool arguments.
     public var preview: @Sendable ([String: String]) -> WriteOperationPreview
+    /// A service-specific check of target and material values, replacing the generic one when set. It runs only
+    /// once the message affirmatively names the action, and returns why the Write needs a Proposal, or `nil` to let
+    /// it run at once.
+    public var permission: (@Sendable (WritePermissionInput) -> String?)?
+    /// Whether the Write records where it came from: when set, the engine adds the Turn's (or Run's Post's) Source
+    /// entry id to a staged Write's arguments as ``WriteToolSpec/originArgument``, so a Confirm can link back to it.
+    public var recordsOrigin: Bool
+
+    /// The argument that carries the origin Source entry id of a Write whose spec ``recordsOrigin``.
+    public static let originArgument = "origin_entry"
 
     public init(
         service: WriteService,
         kind: WriteKind,
         actionVerbs: [String],
         requiresExplicitContent: Bool = false,
+        recordsOrigin: Bool = false,
+        permission: (@Sendable (WritePermissionInput) -> String?)? = nil,
         preview: @escaping @Sendable ([String: String]) -> WriteOperationPreview
     ) {
         self.service = service
         self.kind = kind
         self.actionVerbs = actionVerbs
         self.requiresExplicitContent = requiresExplicitContent
+        self.recordsOrigin = recordsOrigin
+        self.permission = permission
         self.preview = preview
+    }
+}
+
+/// What a service-specific ``WriteToolSpec/permission`` check sees: the Turn's message, the Write's arguments and
+/// the Items read earlier in the Turn.
+public struct WritePermissionInput: Sendable {
+    public var userMessage: String
+    public var arguments: [String: String]
+    public var turnItems: [ItemPayload]
+
+    public init(userMessage: String, arguments: [String: String], turnItems: [ItemPayload] = []) {
+        self.userMessage = userMessage
+        self.arguments = arguments
+        self.turnItems = turnItems
     }
 }
