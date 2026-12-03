@@ -1,19 +1,41 @@
 import SwiftUI
 import ZweiDomain
 
-/// A rich card representing one connector tool call above the reply: one card per tool call, with a preview per Item
-/// that expands to the stored full text, a link to the Item at the service, and its attachments by name.
+/// One connector tool call above the reply, collapsed to a single tappable line (service, query, count). Tapping it
+/// opens the results in a pop-up: a preview per Item that expands to the stored full text, a link to the Item at the
+/// service, and its attachments by name.
 struct ToolCardView: View {
     let toolCall: SourceEntry?
     let items: [SourceEntry]
     let loadContent: (ItemVersionID) -> ItemContent?
 
+    @State private var isShowingResults = false
+
     var body: some View {
         let payloads = items.compactMap(\.item)
         if !payloads.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                header(payloads: payloads)
-                Divider().overlay(ZweiTheme.border)
+            Button {
+                isShowingResults = true
+            } label: {
+                header(payloads: payloads, showsChevron: true)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(ZweiTheme.border, lineWidth: 1)
+            )
+            .accessibilityHint("Shows the results")
+            .sheet(isPresented: $isShowingResults) {
+                resultsSheet(payloads: payloads)
+            }
+        }
+    }
+
+    private func resultsSheet(payloads: [ItemPayload]) -> some View {
+        NavigationStack {
+            ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
                         if let item = entry.item {
@@ -26,16 +48,34 @@ struct ToolCardView: View {
                         }
                     }
                 }
+                .padding(.vertical, 4)
             }
-            .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(ZweiTheme.border, lineWidth: 1)
-            )
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    header(payloads: payloads, showsChevron: false)
+                    Divider().overlay(ZweiTheme.border)
+                }
+                .background(.bar)
+            }
+            .navigationTitle(Self.cardTitle(toolName: toolCall?.toolCall?.toolName, service: payloads.first?.service))
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { isShowingResults = false }
+                }
+            }
         }
+        #if os(macOS)
+            .frame(minWidth: 480, idealWidth: 560, minHeight: 360, idealHeight: 520)
+        #else
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        #endif
     }
 
-    private func header(payloads: [ItemPayload]) -> some View {
+    private func header(payloads: [ItemPayload], showsChevron: Bool) -> some View {
         let service = payloads.first?.service
         let title = Self.cardTitle(toolName: toolCall?.toolCall?.toolName, service: service)
         let query = Self.cardSubtitle(arguments: toolCall?.toolCall?.arguments ?? [:])
@@ -59,6 +99,11 @@ struct ToolCardView: View {
             Text(countLabel)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
