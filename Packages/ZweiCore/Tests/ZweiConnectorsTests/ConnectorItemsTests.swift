@@ -22,6 +22,35 @@ import ZweiDomain
         func listNotifications(includeRead: Bool, limit: Int) async throws -> [GitHubNotification] { [] }
     }
 
+    @Test func gmailReadAttachmentReturnsTheAttachmentTextAsAnItem() async throws {
+        let message = GmailMessage(
+            id: "msg-2", threadID: "thr-2", sender: "Bank <bank@example.com>", subject: "Statement",
+            date: "Mon, 1 Dec 2026 09:00:00 +0100", body: "Your statement is attached.",
+            attachments: [
+                GmailAttachment(name: "statement.csv", mimeType: "text/csv", sizeBytes: 40, attachmentID: "att-csv"),
+                GmailAttachment(name: "logo.png", mimeType: "image/png", sizeBytes: 900, attachmentID: "att-png"),
+            ])
+        let fake = FakeGmailClient(
+            messages: [message], attachments: ["att-csv": Data("date,amount\n2026-11-30,42.00\n".utf8)])
+        let tool = try #require(GmailTools.tools(client: fake).first { $0.name == "gmail_read_attachment" })
+        let context = ToolContext(turn: EntryID())
+
+        let out = try await tool.execute(["message_id": "msg-2", "attachment_name": "Statement.CSV"], context)
+        let item = try #require(out.items.first)
+        #expect(item.kind == .attachment)
+        #expect(item.title == "statement.csv")
+        #expect(item.serviceID == "msg-2/attachment/statement.csv")
+        #expect(item.fullText.contains("2026-11-30,42.00"))
+        #expect(out.citations.count == 1)
+
+        let image = try await tool.execute(["message_id": "msg-2", "attachment_name": "logo.png"], context)
+        #expect(image.items.isEmpty)
+        #expect(image.text.contains("not a PDF or text file"))
+
+        let missing = try await tool.execute(["message_id": "msg-2", "attachment_name": "invoice.pdf"], context)
+        #expect(missing.text.contains("statement.csv, logo.png"))
+    }
+
     @Test func gmailToolsReturnItemDraftsWithDetailsPreviewAndAttachments() async throws {
         let message = GmailMessage(
             id: "msg-1",

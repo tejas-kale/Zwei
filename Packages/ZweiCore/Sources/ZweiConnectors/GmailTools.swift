@@ -8,7 +8,8 @@ import ZweiDomain
 public enum GmailTools {
     /// System-prompt guidance included when Gmail tools are registered.
     public static let citationGuidance =
-        "When you answer using emails from Gmail, always list the sender, subject and date of each email you cite."
+        "When you answer using emails from Gmail, always list the sender, subject and date of each email you cite. "
+        + "To read a PDF or text attachment, call gmail_read_attachment with the message ID and the attachment's file name."
 
     /// Returns the read-only Gmail tools: search messages, read message and read thread.
     public static func tools(client: any GmailClient) -> [ChatTool] {
@@ -16,6 +17,7 @@ public enum GmailTools {
             searchTool(client: client),
             readMessageTool(client: client),
             readThreadTool(client: client),
+            readAttachmentTool(client: client),
         ]
     }
 
@@ -101,6 +103,71 @@ public enum GmailTools {
         }
     }
 
+    private static func readAttachmentTool(client: any GmailClient) -> ChatTool {
+        ChatTool(
+            name: "gmail_read_attachment",
+            description:
+                "Read the text of one attachment of a Gmail message (read-only): PDFs (their text layer) and plain-text files such as .txt, .csv or .ics. Returns details, a preview and an Item ID; call read_item(id, page) for more of the text. Scanned PDFs and images have no text to read. Cite the email the attachment came from.",
+            parameters: [
+                "message_id": "The Gmail message ID the attachment belongs to",
+                "attachment_name": "The attachment's file name as listed on the message (e.g. invoice.pdf)",
+            ]
+        ) { arguments in
+            let messageID = (arguments["message_id"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let requested = (arguments["attachment_name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !messageID.isEmpty else {
+                return ChatToolOutput(text: "Please provide the Gmail message ID.")
+            }
+            let message = try await client.readMessage(id: messageID)
+            let named = message.attachments.filter { !$0.attachmentID.isEmpty }
+            guard !named.isEmpty else {
+                return ChatToolOutput(text: "Gmail message \(messageID) has no attachments.")
+            }
+            let listed = named.map(\.name).joined(separator: ", ")
+            let attachment: GmailAttachment
+            if requested.isEmpty, named.count == 1 {
+                attachment = named[0]
+            } else if let exact = named.first(where: { $0.name.caseInsensitiveCompare(requested) == .orderedSame })
+                ?? named.first(where: { !requested.isEmpty && $0.name.localizedCaseInsensitiveContains(requested) })
+            {
+                attachment = exact
+            } else {
+                return ChatToolOutput(text: "No attachment named '\(requested)' on this message. Its attachments: \(listed).")
+            }
+            guard AttachmentText.isReadable(mimeType: attachment.mimeType, name: attachment.name) else {
+                return ChatToolOutput(
+                    text: "\(attachment.name) (\(attachment.mimeType)) is not a PDF or text file, so its contents cannot be read.")
+            }
+            if let size = attachment.sizeBytes, size > AttachmentText.maxBytes {
+                return ChatToolOutput(text: "\(attachment.name) is too large to read (over 25 MB).")
+            }
+            let data = try await client.attachmentData(messageID: messageID, attachmentID: attachment.attachmentID)
+            guard let text = AttachmentText.text(from: data, mimeType: attachment.mimeType, name: attachment.name) else {
+                return ChatToolOutput(
+                    text: "\(attachment.name) has no text layer to read (it may be a scanned document or an image).")
+            }
+            let subject = message.subject.isEmpty ? "(No subject)" : message.subject
+            let draft = ItemDraft(
+                service: .gmail,
+                kind: .attachment,
+                serviceID: "\(message.id)/attachment/\(attachment.name)",
+                title: attachment.name,
+                subtitle: [subject, message.sender].filter { !$0.isEmpty }.joined(separator: " · "),
+                details: [
+                    ItemDetail(label: "Attachment of", value: subject),
+                    ItemDetail(label: "From", value: message.sender),
+                    ItemDetail(label: "Date", value: message.date),
+                    ItemDetail(label: "Message ID", value: message.id),
+                    ItemDetail(label: "Type", value: attachment.mimeType),
+                ],
+                preview: ItemPreview.make(from: text),
+                fullText: text,
+                url: messageURL(id: message.id)
+            )
+            return ChatToolOutput(text: text, items: [draft], citations: [message.citation])
+        }
+    }
+
     private static func messageURL(id: String) -> URL? {
         let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         return URL(string: "https://mail.google.com/mail/u/0/#all/\(encoded)")
@@ -176,6 +243,9 @@ public enum GmailTools {
         }
         headerLines.append("Subject: \(message.subject)")
         headerLines.append("Date: \(message.date)")
+        if !message.attachments.isEmpty {
+            headerLines.append("Attachments: " + message.attachments.map { "\($0.name) (\($0.mimeType))" }.joined(separator: ", "))
+        }
         return headerLines.joined(separator: "\n") + "\n\n\(message.body)"
     }
 }

@@ -191,6 +191,7 @@ struct ToolCardView: View {
         case "gmail_search": "Gmail search"
         case "gmail_read_message": "Gmail message"
         case "gmail_read_thread": "Gmail thread"
+        case "gmail_read_attachment": "Gmail attachment"
         case "github_list_repos": "GitHub repositories"
         case "github_search_issues": "GitHub search"
         case "github_get_issue": "GitHub item"
@@ -237,6 +238,7 @@ struct ToolCardView: View {
         case .post?: (singular, plural) = ("post", "posts")
         case .list?: (singular, plural) = ("list", "lists")
         case .event?: (singular, plural) = ("event", "events")
+        case .attachment?: (singular, plural) = ("attachment", "attachments")
         default: (singular, plural) = ("item", "items")
         }
         return count == 1 ? "1 \(singular)" : "\(count) \(plural)"

@@ -125,6 +125,20 @@ public struct HTTPGmailClient: GmailClient, Sendable {
         return GmailThread(id: raw.id, messages: (raw.messages ?? []).map(Self.message(from:)))
     }
 
+    public func attachmentData(messageID: String, attachmentID: String) async throws -> Data {
+        let data = try await get(
+            path: "/gmail/v1/users/me/messages/\(Self.encodePathSegment(messageID))/attachments/\(Self.encodePathSegment(attachmentID))")
+        let body = try JSONDecoder().decode(AttachmentResponse.self, from: data)
+        guard let decoded = Self.decodeBase64URLData(body.data ?? "") else {
+            throw GmailError.apiError(0, "Attachment data could not be decoded")
+        }
+        return decoded
+    }
+
+    private struct AttachmentResponse: Decodable {
+        let data: String?
+    }
+
     // MARK: HTTP
 
     private func get(path: String, queryItems: [URLQueryItem] = []) async throws -> Data {
@@ -286,6 +300,10 @@ public struct HTTPGmailClient: GmailClient, Sendable {
     }
 
     static func decodeBase64URL(_ encoded: String) -> String? {
+        decodeBase64URLData(encoded).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    static func decodeBase64URLData(_ encoded: String) -> Data? {
         var base64 = encoded
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
@@ -293,8 +311,7 @@ public struct HTTPGmailClient: GmailClient, Sendable {
         if remainder > 0 {
             base64 += String(repeating: "=", count: 4 - remainder)
         }
-        guard let data = Data(base64Encoded: base64) else { return nil }
-        return String(decoding: data, as: UTF8.self)
+        return Data(base64Encoded: base64)
     }
 
     private static func stripHTMLTags(_ html: String) -> String {

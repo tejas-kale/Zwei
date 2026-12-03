@@ -137,9 +137,15 @@ public protocol GmailClient: Sendable {
     func readMessage(id: String) async throws -> GmailMessage
     func readThread(id: String) async throws -> GmailThread
     func pollWatch(query: String, cursor: String?) async throws -> WatchPollBatch
+    /// The bytes of one attachment of a message, by the attachment ID from ``readMessage(id:)``.
+    func attachmentData(messageID: String, attachmentID: String) async throws -> Data
 }
 
 public extension GmailClient {
+    func attachmentData(messageID: String, attachmentID: String) async throws -> Data {
+        throw GmailError.apiError(0, "Attachments are unavailable")
+    }
+
     func pollWatch(query: String, cursor: String?) async throws -> WatchPollBatch {
         throw GmailError.apiError(0, "Watch polling is unavailable")
     }
