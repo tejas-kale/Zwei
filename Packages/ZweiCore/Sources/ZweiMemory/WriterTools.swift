@@ -16,6 +16,7 @@ public enum WriterTools {
         - Open any existing Topic note with read_topic_note before revising it so you preserve existing facts and hand edits.
         - If a save reports a conflict, call read_topic_note to re-read the latest version and revise on top of it, keeping all hand edits.
         - Link related Topic notes using [[Title]] wiki links.
+        - Item entries (emails, events, Reminders and the like) are cited like any other entry. Write each dated fact's date as YYYY-MM-DD (an event's day, a Reminder's due or completion date) so it reaches the Timeline.
         - Core must stay at or under 2,000 characters and hold only high-value, always-needed facts.
         - Do not write Recent, Timeline or Links; code rebuilds those automatically.
         """
