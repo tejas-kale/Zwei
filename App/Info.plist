@@ -23,6 +23,10 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Zwei reads your Reminders across every list to answer about what you have on.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Zwei reads your Reminders across every list to answer about what you have on.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>processing</string>

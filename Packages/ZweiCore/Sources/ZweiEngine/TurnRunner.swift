@@ -322,6 +322,9 @@ public actor TurnRunner {
                 if allConfiguredTools.contains(where: { $0.name.hasPrefix("calendar_") }) {
                     sections.append(PromptSection("calendar-citations", tag: false, text: CalendarTools.citationGuidance))
                 }
+                if allConfiguredTools.contains(where: { $0.name.hasPrefix("reminders_") }) {
+                    sections.append(PromptSection("reminders-citations", tag: false, text: RemindersTools.citationGuidance))
+                }
                 let writeHooks: [Hook] = [
                     Hook.beforeTool { call, context in
                         await writeCoordinator.beforeTool(call, context: context)

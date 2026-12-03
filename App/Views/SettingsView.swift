@@ -32,6 +32,7 @@ struct SettingsView: View {
     }
 
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     var pane: Pane? = nil
     var openMemory: () -> Void = {}
     @State private var isConnectingX = false
@@ -73,6 +74,7 @@ struct SettingsView: View {
         case .connectors:
             Form {
                 gmailSection
+                remindersSection
                 xSection
                 githubSection
             }.formStyle(.grouped)
@@ -131,6 +133,13 @@ struct SettingsView: View {
                 LabeledContent {
                     Text(model.isGmailConnected ? "Connected" : "Off").foregroundStyle(.secondary)
                 } label: { Label("Gmail & Calendar", systemImage: "envelope") }
+            }
+            NavigationLink {
+                Form { remindersSection }.formStyle(.grouped).navigationTitle("Reminders")
+            } label: {
+                LabeledContent {
+                    Text(remindersStatusText).foregroundStyle(.secondary)
+                } label: { Label("Reminders", systemImage: "checklist") }
             }
             NavigationLink {
                 Form { xSection }.formStyle(.grouped).navigationTitle("X")
@@ -293,6 +302,72 @@ struct SettingsView: View {
         } footer: {
             Text("Gmail read-only and Google Calendar access through your Personal-mode Google Cloud project. Tokens stay in your iCloud Keychain.")
         }
+    }
+
+    private var remindersStatusText: String {
+        switch model.remindersAccess {
+        case .connected: "Connected"
+        case .notConnected: "Off"
+        case .denied: "Access denied"
+        case .revoked: "Access revoked"
+        }
+    }
+
+    private var remindersSection: some View {
+        Section {
+            LabeledContent("Status") {
+                HStack(spacing: 10) {
+                    switch model.remindersAccess {
+                    case .connected:
+                        Text("Connected")
+                            .foregroundStyle(ZweiTheme.green)
+                        Button("Disconnect", role: .destructive) {
+                            model.disconnectReminders()
+                        }
+                        .controlSize(.small)
+                    case .notConnected:
+                        Text("Not connected")
+                            .foregroundStyle(.secondary)
+                        Button {
+                            Task { await model.connectReminders() }
+                        } label: {
+                            if model.isConnectingReminders {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("Connect")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(model.isConnectingReminders)
+                    case .denied, .revoked:
+                        Text(model.remindersAccess == .denied ? "Access denied" : "Access revoked")
+                            .foregroundStyle(.red)
+                        Button("Open System Settings") {
+                            openURL(EventKitRemindersClient.systemSettingsURL)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        if model.remindersAccess == .revoked {
+                            Button("Disconnect", role: .destructive) {
+                                model.disconnectReminders()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Reminders")
+        } footer: {
+            switch model.remindersAccess {
+            case .denied, .revoked:
+                Text("Zwei needs full access to Reminders. Turn it on for Zwei in System Settings → Privacy & Security → Reminders, then come back here.")
+            default:
+                Text("Zwei reads every Apple Reminders list on this device. It asks for full Reminders access when you connect.")
+            }
+        }
+        .onAppear { model.refreshRemindersAccess() }
     }
 
     private var xSection: some View {

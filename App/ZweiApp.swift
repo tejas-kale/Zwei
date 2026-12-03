@@ -48,6 +48,7 @@ struct ZweiApp: App {
                         model.bookWorkflowBackgroundTask()
                     } else if newPhase == .active {
                         Task { await PostAlerts.register() }
+                        model.refreshRemindersAccess()
                         model.catchUpWorkflows(checkWatches: true)
                     }
                 }

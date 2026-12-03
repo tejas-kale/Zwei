@@ -37,11 +37,12 @@ final class EngineHarness: Sendable {
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
         retryDelay: Duration = .zero,
         tools: [ChatTool] = [],
-        connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus()
+        connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus(),
+        activity: ActivityStore? = nil
     ) async throws -> EngineHarness {
         try await make(
             providers: .scripted(providers), source: source, router: router, callTimeout: callTimeout,
-            retryDelay: retryDelay, tools: tools, connections: connections)
+            retryDelay: retryDelay, tools: tools, connections: connections, activity: activity)
     }
 
     static func make(
@@ -51,7 +52,8 @@ final class EngineHarness: Sendable {
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
         retryDelay: Duration = .zero,
         tools: [ChatTool] = [],
-        connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus()
+        connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus(),
+        activity: ActivityStore? = nil
     ) async throws -> EngineHarness {
         let engine = try await TurnRunner.open(
             TurnRunner.Configuration(
@@ -61,7 +63,8 @@ final class EngineHarness: Sendable {
                 callTimeout: callTimeout,
                 retryDelay: retryDelay,
                 tools: tools,
-                connections: connections))
+                connections: connections,
+                activity: activity))
         return EngineHarness(engine: engine, stream: await engine.events())
     }
 

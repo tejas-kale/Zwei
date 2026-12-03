@@ -111,6 +111,11 @@ final class AppModel {
     private(set) var isCalendarConnected = false
     private(set) var needsGoogleReconsent = false
     private(set) var isConnectingGmail = false
+    /// Apple Reminders on EventKit (in the app, not the package). Asks for full access only when you connect it.
+    private let remindersClient = EventKitRemindersClient()
+    /// Reminders access as Settings → Connectors shows it.
+    private(set) var remindersAccess: RemindersAccess = .notConnected
+    private(set) var isConnectingReminders = false
 
     init(geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live) {
         let defaults = UserDefaults.standard
@@ -229,6 +234,7 @@ final class AppModel {
             await refreshGoogleConnectionStatus()
             isXConnected = (try? await KeychainXTokenStore().load()) != nil
             isGitHubConnected = (try? await KeychainGitHubTokenStore().load()) != nil
+            refreshRemindersAccess()
             await openEngine()
         } catch {
             lastError = "Zwei could not start: \(error)"
@@ -972,6 +978,29 @@ final class AppModel {
         await setGitHubToken("")
     }
 
+    /// Re-reads Reminders access, so a revoke in System Settings shows when Zwei comes back to the front.
+    func refreshRemindersAccess() {
+        remindersAccess = remindersClient.access
+    }
+
+    /// Connects Reminders: asks for full Reminders access (the system prompts only the first time).
+    func connectReminders() async {
+        isConnectingReminders = true
+        defer { isConnectingReminders = false }
+        do {
+            remindersAccess = try await remindersClient.connect()
+        } catch {
+            remindersAccess = remindersClient.access
+            lastError = "Could not connect Reminders: \(error.localizedDescription)"
+        }
+    }
+
+    /// Disconnects Reminders on this device. Zwei stops reading them; the system permission stays as it is.
+    func disconnectReminders() {
+        remindersClient.disconnect()
+        refreshRemindersAccess()
+    }
+
     /// Disconnects Google (Gmail and Calendar) and removes its tokens from the Keychain.
     func disconnectGmail() async {
         do {
@@ -1140,6 +1169,7 @@ extension AppModel {
             providers: .gemini(apiKey: geminiKey),
             tools: GmailTools.tools(client: gmailClient)
                 + CalendarTools.tools(client: calendarClient)
+                + RemindersTools.tools(client: remindersClient)
                 + XTools.make(
                     client: xClient,
                     postsReadCap: { AppModel.xPostsReadCap }

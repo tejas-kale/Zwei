@@ -28,7 +28,15 @@ extension ChatTool {
             do {
                 output = try await execute(arguments, toolContext)
                 if let connectorService {
-                    let quotaCost = connectorService == "x" && !output.items.isEmpty ? output.items.count : nil
+                    // X reads cost quota per post; Reminders reads (EventKit, on the device) cost none.
+                    let quotaCost: Int? =
+                        if connectorService == "x" && !output.items.isEmpty {
+                            output.items.count
+                        } else if connectorService == "reminders" {
+                            0
+                        } else {
+                            nil
+                        }
                     activity?.recordConnectorCall(
                         service: connectorService,
                         operation: toolName,
@@ -46,6 +54,7 @@ extension ChatTool {
                         operation: toolName,
                         source: callSource,
                         reference: callReference ?? .turn(toolContext.turn),
+                        quotaCost: connectorService == "reminders" ? 0 : nil,
                         latencyMs: ActivityRecorder.elapsedMs(since: startedAt),
                         outcome: .failed(reason: ActivityRecorder.sanitizedFailureReason(String(describing: error)))
                     )

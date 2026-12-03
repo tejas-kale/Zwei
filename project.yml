@@ -30,6 +30,9 @@ targets:
           - com.tejaskale.zwei.workflows
         UIBackgroundModes:
           - processing
+        # Reminders (design note 0004): full access is asked for only when you connect Reminders in Settings.
+        NSRemindersFullAccessUsageDescription: Zwei reads your Reminders across every list to answer about what you have on.
+        NSRemindersUsageDescription: Zwei reads your Reminders across every list to answer about what you have on.
     dependencies:
       - package: ZweiCore
         product: ZweiCore
@@ -64,6 +67,7 @@ targets:
       - AppTests
       - App/AppModel.swift
       - App/BackgroundProcessingTask.swift
+      - App/EventKitRemindersClient.swift
       - App/MainAppLoginItem.swift
       - App/PostAlerts.swift
       - App/WebAuthSession.swift

@@ -60,7 +60,7 @@ its seam rather than reaching across.
   `ForgetTarget`: entry, line or note), reading Source through `SourceStore`.
 - **ZweiConnectors**: Gmail, GitHub and X clients, OAuth and Keychain stores, their `ChatTool`s (`GmailTools`,
   `XTools`, `GitHubTools`), and the Gemini key store (`GeminiKeyStore`, `KeychainGeminiKeyStore`). No PiDurableKit:
-  tools are plain `ChatTool`s; the engine adapts them. Items (#53) and Calendar (#54) land here.
+  tools are plain `ChatTool`s; the engine adapts them. Items (#53), Calendar (#54) and Reminders (#77) land here.
 - **ZweiEngine** (`TurnRunner`): the only module that imports PiDurableKit (pinned by commit in `Package.swift`).
   `TurnRunner.open(Configuration(source:providers:brain:callTimeout:tools:connections:))`, intents `send(_:)`,
   `stop()`, `retry()`, reads `source`, `inFlight`, `missingSetup`, and the `events()` stream of `TurnEvent`
@@ -119,6 +119,17 @@ its seam rather than reaching across.
   progress after the failure notice is appended. The Mac polls every five minutes while awake; the iPhone checks
   on initial open and foreground reopen if the Mac's last poll is stale. Filter edits reset progress. Watch draft
   cards show the filter and preview; poll Calls and each Workflow Routing Call go to Activity.
+- **Reminders (#77, design note 0004)**: `ZweiConnectors/Reminders/` holds `RemindersClient` (reads: `lists()`,
+  `reminders(matching: ReminderQuery)`, `reminder(identifier:)`), the plain models (`RemindersList`, `Reminder`,
+  `ReminderAlarm`, `ReminderRecurrence`, `RemindersError`) and `FakeRemindersClient`. `ReminderQuery` (lists by id
+  or title, `nil` for every list; completion; inclusive due window; limit) ends every read with `apply(to:)`, so the
+  fake and the adapter filter and order alike. `RemindersTools` (`reminders_list_lists`, `reminders_list`,
+  `reminders_get`) make one Item per Reminder (`ItemService.reminders`, `ItemKind.reminder`), keyed by the external
+  identifier; the full text carries the last-modified date, so each change seen is a new version. Tool calls named
+  `reminders_*` are Calls for service `reminders` at quota cost 0. The EventKit adapter, `App/EventKitRemindersClient`,
+  asks for full access only on Connect (Settings → Connectors → Reminders, which shows connected, denied or revoked
+  with a link to System Settings); Disconnect is a per-device switch in UserDefaults, as the system permission can
+  only be withdrawn in System Settings. The Mac build needs the `personal-information.calendars` sandbox entitlement.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;
