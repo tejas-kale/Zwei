@@ -194,6 +194,23 @@ public enum Forget {
                 }
             }
         }
+        if let earliest = found.values.min(by: SourceEntry.ordered(_:before:)) {
+            let itemIDs = found.values.flatMap { entry -> [String] in
+                guard let item = entry.item else { return [] }
+                return [entry.id.description, item.versionID.rawValue]
+            }
+            let entries = try allEntries ?? source.entries(after: earliest.id)
+            for entry in entries where !entry.isForgotten {
+                // Memory snapshots can include the entry in Recent or indirectly through a note summary.
+                let isStaleSnapshot = entry.kind == .memoryUpdated && SourceEntry.ordered(earliest, before: entry)
+                let copiesItem = entry.toolResults.contains { result in
+                    itemIDs.contains { id in
+                        result.text.contains("Item ID: \(id)") || result.text.contains("(ID: \(id))")
+                    }
+                }
+                if isStaleSnapshot || copiesItem { found[entry.id] = entry }
+            }
+        }
         return (found.values.sorted(by: SourceEntry.ordered(_:before:)), items)
     }
 

@@ -155,7 +155,7 @@ import ZweiSource
         let callsBeforeForget = fake.calls
         let preview = try Forget.preview(.entry(latest.id), source: harness.source, notes: memory.notes)
         #expect(preview.items == [ItemReference(service: .reminders, serviceID: "ext-passport")])
-        #expect(Set(preview.redactions.map(\.id)) == Set(items.map(\.id)))
+        #expect(Set(preview.redactions.filter { $0.kind == .item }.map(\.id)) == Set(items.map(\.id)))
         #expect(preview.notes.map(\.title) == ["Errands"])
         #expect(preview.notes.first?.disappears == true)
 
@@ -170,7 +170,10 @@ import ZweiSource
             #expect(redacted.item == nil)
         }
         #expect(try harness.source.itemContents(service: .reminders, serviceID: "ext-passport").isEmpty)
-        #expect(try harness.source.search("\"top drawer\"", limit: 5).isEmpty)
+        let hits = try harness.source.search("\"top drawer\"", limit: 5).map(\.kind.rawValue)
+        #expect(hits.isEmpty)
+        let survivingReplies = try harness.source.newest(30).filter { $0.kind == .reply && !$0.isForgotten }
+        #expect(!survivingReplies.flatMap(\.toolResults).contains { $0.text.contains("top drawer") })
         #expect(try memory.notes.note(named: "Errands") == nil)
         #expect(try TimelineView.rebuild(from: memory.notes).events.isEmpty)
 

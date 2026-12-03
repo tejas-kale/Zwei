@@ -170,6 +170,8 @@ public final class FakeRemindersClient: RemindersClient, Sendable {
                 recurrence: draft.recurrence,
                 listID: list.id,
                 listTitle: list.title,
+                isCompleted: draft.completion != nil,
+                completionDate: draft.completion.map { $0.date ?? Date() },
                 lastModifiedDate: Date()
             )
             s.reminders.append(made)

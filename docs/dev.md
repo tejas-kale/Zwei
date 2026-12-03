@@ -156,11 +156,12 @@ its seam rather than reaching across.
   Turn matched as well (else a Proposal naming the one Zwei means), and, for a Reminder outside the Zwei list, its
   whole title or its list ("List" detail) named. Reschedule quotes date and time words like create; a date alone
   keeps the Reminder's time of day; absolute alarms move with the due time (one is added at the new due time if it
-  had none); recurrence is left as it is. Confirm re-reads through `fingerprint(identifier:)` as before. Undo:
+  had none); recurrence is left as it is. Confirm re-reads through `fingerprint(identifier:)`, which compares the
+  Reminder's contents without device-local identifiers. Undo:
   complete ↔ un-complete; reschedule runs `reminders_restore_schedule` (earlier due time and alarms); edit puts the
   old title and notes back; delete reads the Reminder just before deleting and its Undo, `reminders_recreate`, makes
-  it again from that copy (a new Reminder, in its list if still there, else the Zwei list; completed again if it
-  was). The two Undo-only tools are never offered to the model.
+  it again from that copy in its list if it still exists, or in the Zwei list. The new Reminder retains the original
+  completion date when available. The two Undo-only tools are never offered to the model.
 - **Recurring Reminders (#80)**: `reminders_create` takes `repeat_rule` (an iCalendar RRULE subset: FREQ, INTERVAL,
   BYDAY with optional week number such as `1MO`, BYMONTHDAY, BYMONTH, BYSETPOS, COUNT or UNTIL), parsed by
   `ReminderRecurrenceRule` into `ReminderRecurrence`, and `repeat_words`, the message's own words for the rule. Plain

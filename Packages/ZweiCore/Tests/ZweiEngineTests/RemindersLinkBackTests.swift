@@ -59,6 +59,7 @@ import ZweiSource
             [
                 "title": title, "due_date": date, "due_time": time, "date_words": dateWords, "time_words": timeWords,
                 "list": "", "notes": notes, "source_item": sourceItem, "repeat_rule": "", "repeat_words": "",
+                "suggested": "",
             ])
     }
 

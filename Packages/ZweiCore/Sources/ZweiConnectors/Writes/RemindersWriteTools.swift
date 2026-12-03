@@ -119,6 +119,7 @@ extension WriteToolRegistry {
                     actionVerbs: [
                         "reopen", "uncomplete", "un-complete", "untick", "uncheck", "mark undone", "mark as undone",
                         "mark incomplete", "mark as incomplete", "mark open", "mark as open",
+                        "not done after all", "mark not done", "mark as not done",
                     ],
                     requiresExplicitContent: false
                 ) { args in
@@ -547,9 +548,6 @@ extension WriteToolRegistry {
             let held = try Self.decode(Reminder.self, from: arguments["reminder"])
             let list = try await recreationList(for: held, client: reminders)
             let made = try await reminders.createReminder(ReminderDraft(recreating: held, listID: list.id))
-            if held.isCompleted {
-                _ = try await reminders.completeReminder(identifier: made.id)
-            }
             return WriteExecutionResult(
                 id: writeID, summary: "Reminder back: \(made.title)", url: nil, succeeded: true, undo: nil)
 

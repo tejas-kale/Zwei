@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// One Apple Reminders list (an EventKit calendar of reminders), in any account.
@@ -211,19 +212,34 @@ public struct Reminder: Hashable, Codable, Sendable, Identifiable {
         !identifier.isEmpty && (identifier == externalIdentifier || identifier == localIdentifier)
     }
 
-    /// The state a Proposal holds for Confirm to compare: any change to what a Reminders Write would touch (and any
-    /// edit EventKit records as a new last-modified date) gives a different fingerprint.
+    /// The state a Proposal holds for Confirm to compare. EventKit's local identifiers can differ between devices,
+    /// and rapid edits can share a modification timestamp, so compare the Reminder's contents as well.
     public var fingerprint: String {
-        func seconds(_ date: Date?) -> String { date.map { String(Int($0.timeIntervalSince1970)) } ?? "-" }
-        return [
-            "reminder", id, title, seconds(dueDate), dueIncludesTime ? "t" : "d", listID,
-            isCompleted ? "done" : "open", seconds(lastModifiedDate),
-        ].joined(separator: "|")
+        var state = self
+        state.externalIdentifier = id
+        state.localIdentifier = ""
+        state.listID = ""
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "Infinity", negativeInfinity: "-Infinity", nan: "NaN")
+        // Reminder contains only Codable value types. Non-finite numeric values are encoded as strings.
+        let data = try! encoder.encode(state)
+        return "reminder-v2:" + Data(SHA256.hash(data: data)).base64EncodedString()
     }
 }
 
 /// What a create Write asks Apple Reminders to make.
 public struct ReminderDraft: Hashable, Codable, Sendable {
+    /// The completion state to restore when recreating a completed Reminder.
+    public struct Completion: Hashable, Codable, Sendable {
+        public let date: Date?
+
+        public init(date: Date?) {
+            self.date = date
+        }
+    }
+
     public var title: String
     public var notes: String
     public var url: URL?
@@ -232,6 +248,7 @@ public struct ReminderDraft: Hashable, Codable, Sendable {
     public var dueIncludesTime: Bool
     public var alarms: [ReminderAlarm]
     public var recurrence: ReminderRecurrence?
+    public var completion: Completion?
     /// The ``RemindersList/id`` of the list to create it in.
     public var listID: String
 
@@ -243,6 +260,7 @@ public struct ReminderDraft: Hashable, Codable, Sendable {
         dueIncludesTime: Bool = true,
         alarms: [ReminderAlarm] = [],
         recurrence: ReminderRecurrence? = nil,
+        completion: Completion? = nil,
         listID: String
     ) {
         self.title = title
@@ -252,11 +270,12 @@ public struct ReminderDraft: Hashable, Codable, Sendable {
         self.dueIncludesTime = dueIncludesTime
         self.alarms = alarms
         self.recurrence = recurrence
+        self.completion = completion
         self.listID = listID
     }
 
     /// A draft that makes `reminder` again with the same contents (title, notes, link, due time, alarms and
-    /// recurrence) in the list `listID`: how the Undo of a delete brings a Reminder back, as a new Reminder.
+    /// recurrence and completion state) in the list `listID`: how the Undo of a delete brings a Reminder back, as a new Reminder.
     public init(recreating reminder: Reminder, listID: String) {
         self.init(
             title: reminder.title,
@@ -266,6 +285,7 @@ public struct ReminderDraft: Hashable, Codable, Sendable {
             dueIncludesTime: reminder.dueIncludesTime,
             alarms: reminder.alarms,
             recurrence: reminder.recurrence,
+            completion: reminder.isCompleted ? Completion(date: reminder.completionDate) : nil,
             listID: listID
         )
     }

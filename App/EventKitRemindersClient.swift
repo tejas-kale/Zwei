@@ -173,6 +173,10 @@ final class EventKitRemindersClient: RemindersClient, @unchecked Sendable {
         if let recurrence = draft.recurrence {
             item.addRecurrenceRule(Self.rule(from: recurrence))
         }
+        if let completion = draft.completion {
+            item.isCompleted = true
+            if let date = completion.date { item.completionDate = date }
+        }
         try store.save(item, commit: true)
         return Self.reminder(from: item)
     }

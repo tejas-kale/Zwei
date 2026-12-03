@@ -221,12 +221,15 @@ public enum WritePermissionEvaluator {
         let instruction = message.replacingOccurrences(of: "\"[^\"]*\"|`[^`]*`", with: "", options: .regularExpression)
         let blockers = ["not", "never", "don't", "dont", "do not", "cannot", "can't", "avoid",
                         "without", "unless", "if", "except", "maybe", "perhaps", "whether"]
-        guard !blockers.contains(where: { containsPhrase($0, in: instruction) }) else { return false }
         let polite = "(?:(?:can|could|will|would) you (?:please )?|i (?:want|need) you to |i'd like you to )?"
         return verbs.contains { verb in
             let action = NSRegularExpression.escapedPattern(for: normalize(verb))
             let pattern = "^(?:please )?\(polite)\(action)(?![a-z0-9])"
-            return instruction.range(of: pattern, options: .regularExpression) != nil
+            guard let match = instruction.range(of: pattern, options: .regularExpression) else { return false }
+            // An action can itself contain a negation, as in "mark as not done". Conditions and
+            // negations outside the matched action still prevent an immediate Write.
+            let remainder = String(instruction[match.upperBound...])
+            return !blockers.contains { containsPhrase($0, in: remainder) }
         }
     }
 

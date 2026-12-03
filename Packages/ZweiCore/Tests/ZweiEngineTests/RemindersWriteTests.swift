@@ -24,7 +24,8 @@ import ZweiSource
             "reminders_create",
             [
                 "title": title, "due_date": date, "due_time": time, "date_words": dateWords,
-                "time_words": timeWords, "list": list, "notes": "", "url": "",
+                "time_words": timeWords, "list": list, "notes": "", "source_item": "",
+                "repeat_rule": "", "repeat_words": "", "suggested": "",
             ])
     }
 

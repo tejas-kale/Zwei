@@ -114,13 +114,14 @@ import ZweiSource
         #expect(turn.entries.contains { $0.kind == .writeUndo && $0.target == result.id })
     }
 
-    @Test func reopeningACompletedReminderUncompletesItAtOnceAndUndoCompletesItAgain() async throws {
+    @Test(arguments: ["Reopen the passport reminder", "Not done after all with the passport reminder"])
+    func reopeningACompletedReminderUncompletesItAtOnceAndUndoCompletesItAgain(message: String) async throws {
         var done = Self.passport
         done.isCompleted = true
         done.completionDate = Self.date("2026-12-02T18:00:00Z")
         let fake = Self.fake([done])
         let turn = try await Self.turn(
-            "Reopen the passport reminder",
+            message,
             replies: [Self.list(status: "completed"), Self.change("reminders_uncomplete", done), .text("Reopened.")],
             fake: fake)
         defer { Task { try? await turn.runner.close() } }
@@ -132,6 +133,24 @@ import ZweiSource
 
         try await turn.undoLast()
         #expect(Self.current(done, in: fake)?.isCompleted == true)
+    }
+
+    @Test(arguments: [
+        "Reopen the passport reminder if it's not done",
+        "Don't mark as not done the passport reminder",
+    ])
+    func conditionalOrNegatedReopeningRequiresAProposal(message: String) async throws {
+        var done = Self.passport
+        done.isCompleted = true
+        let fake = Self.fake([done])
+        let turn = try await Self.turn(
+            message,
+            replies: [Self.list(status: "completed"), Self.change("reminders_uncomplete", done), .text("Proposed.")],
+            fake: fake)
+        defer { Task { try? await turn.runner.close() } }
+
+        #expect(fake.changes.isEmpty)
+        #expect(turn.proposals.last?.proposal?.writes.first?.kind == .remindersUncomplete)
     }
 
     @Test func movingThePassportReminderToMondayKeepsItsTimeAndAlarmAndUndoMovesItBack() async throws {
@@ -184,11 +203,15 @@ import ZweiSource
         #expect(moved.recurrence == plants.recurrence)
     }
 
-    @Test func deletingTheCallAnnaReminderRunsAtOnceAndUndoRecreatesItWithTheSameContents() async throws {
-        let fake = Self.fake([Self.callAnna, Self.emailAnna])
+    @Test(arguments: [false, true])
+    func deletingTheCallAnnaReminderRunsAtOnceAndUndoRecreatesItWithTheSameContents(completed: Bool) async throws {
+        var reminder = Self.callAnna
+        reminder.isCompleted = completed
+        reminder.completionDate = completed ? Self.date("2026-12-01T10:00:00Z") : nil
+        let fake = Self.fake([reminder, Self.emailAnna])
         let turn = try await Self.turn(
             "Delete the call Anna reminder",
-            replies: [Self.list(), Self.change("reminders_delete", Self.callAnna), .text("Deleted.")],
+            replies: [Self.list(status: completed ? "completed" : "incomplete"), Self.change("reminders_delete", reminder), .text("Deleted.")],
             fake: fake)
         defer { Task { try? await turn.runner.close() } }
 
@@ -199,13 +222,15 @@ import ZweiSource
 
         try await turn.undoLast()
         // It comes back as a new Reminder, made from the copy held when it was deleted.
-        #expect(fake.createdDrafts == [ReminderDraft(recreating: Self.callAnna, listID: Self.zwei.id)])
+        #expect(fake.createdDrafts == [ReminderDraft(recreating: reminder, listID: Self.zwei.id)])
         let back = try #require(fake.allReminders.first { $0.title == "Call Anna" })
         #expect(back.id != Self.callAnna.id)
         #expect(back.notes == "About the flat")
         #expect(back.dueDate == Self.callAnna.dueDate)
         #expect(back.alarms == Self.callAnna.alarms)
         #expect(back.listID == Self.zwei.id)
+        #expect(back.isCompleted == reminder.isCompleted)
+        #expect(back.completionDate == reminder.completionDate)
     }
 
     @Test func renamingAReminderRunsAtOnceAndUndoPutsTheOldTitleBack() async throws {
@@ -303,7 +328,29 @@ import ZweiSource
         #expect(Self.current(Self.dentist, in: fake)?.isCompleted == true)
     }
 
-    @Test func confirmOnAReminderChangedSinceTheProposalMakesAFreshProposal() async throws {
+    @Test func confirmAcceptsTheSameReminderWithDifferentLocalIdentifiers() async throws {
+        let fake = Self.fake([Self.callAnna, Self.emailAnna])
+        let turn = try await Self.turn(
+            "Delete the Anna reminder",
+            replies: [Self.list(), Self.change("reminders_delete", Self.callAnna), .text("Proposed.")],
+            fake: fake)
+        defer { Task { try? await turn.runner.close() } }
+        let proposal = try #require(turn.proposals.last)
+
+        var onOtherDevice = Self.callAnna
+        onOtherDevice.localIdentifier = "other-device-reminder"
+        onOtherDevice.listID = "other-device-list"
+        fake.upsert(onOtherDevice)
+
+        guard case .completed = try await turn.runner.confirmProposal(proposal.id) else {
+            Issue.record("Expected to confirm the same Reminder on the other device")
+            return
+        }
+        #expect(fake.deletedIdentifiers == [Self.callAnna.id])
+    }
+
+    @Test(arguments: [false, true])
+    func confirmOnAReminderChangedSinceTheProposalMakesAFreshProposal(notesOnly: Bool) async throws {
         let fake = Self.fake([Self.callAnna, Self.emailAnna])
         let turn = try await Self.turn(
             "Delete the Anna reminder",
@@ -314,8 +361,13 @@ import ZweiSource
 
         // Edited in the Reminders app before the Confirm.
         var edited = Self.callAnna
-        edited.title = "Call Anna back"
-        edited.lastModifiedDate = Self.date("2026-12-03T11:00:00Z")
+        if notesOnly {
+            // EventKit may give both reads the same modification timestamp.
+            edited.notes = "Use Anna's new number"
+        } else {
+            edited.title = "Call Anna back"
+            edited.lastModifiedDate = Self.date("2026-12-03T11:00:00Z")
+        }
         fake.upsert(edited)
 
         guard case .targetChanged(let fresh) = try await turn.runner.confirmProposal(proposal.id) else {
