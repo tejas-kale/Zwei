@@ -329,9 +329,12 @@ final class EventKitRemindersClient: RemindersClient, @unchecked Sendable {
             case .monthly: .monthly
             case .yearly: .yearly
             }
+        // "The first Monday" is a week number on the day (EventKit takes one only in a monthly or yearly rule), or
+        // a plain Monday with set position 1; both carry over as they are.
+        let numbered = recurrence.frequency == .monthly || recurrence.frequency == .yearly
         let days = recurrence.daysOfTheWeek.compactMap { day -> EKRecurrenceDayOfWeek? in
             guard let weekday = EKWeekday(rawValue: day.weekday) else { return nil }
-            return EKRecurrenceDayOfWeek(weekday, weekNumber: day.weekNumber)
+            return EKRecurrenceDayOfWeek(weekday, weekNumber: numbered ? day.weekNumber : 0)
         }
         let end: EKRecurrenceEnd? =
             switch recurrence.end {

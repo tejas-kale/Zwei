@@ -233,11 +233,21 @@ public struct WriteTargetNaming: Hashable, Sendable {
     /// The values of that detail where a loose mention (one word of the title) is enough, such as the Zwei list.
     /// An Item elsewhere is changed at once only when the message names its whole title or the detail's value.
     public var looseScopeValues: [String]
+    /// What the scope is called (for a Reminder, "list"). When set, the message names the scope only by naming it as
+    /// one: "my Reminders list", "in Reminders", "on my Shopping list". A scope whose value is an everyday word (Apple's
+    /// default list is called "Reminders") is not named merely because the message contains that word.
+    public var scopeNoun: String?
 
-    public init(mustBeUnambiguous: Bool = true, scopeLabel: String? = nil, looseScopeValues: [String] = []) {
+    public init(
+        mustBeUnambiguous: Bool = true,
+        scopeLabel: String? = nil,
+        looseScopeValues: [String] = [],
+        scopeNoun: String? = nil
+    ) {
         self.mustBeUnambiguous = mustBeUnambiguous
         self.scopeLabel = scopeLabel
         self.looseScopeValues = looseScopeValues
+        self.scopeNoun = scopeNoun
     }
 }
 

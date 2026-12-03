@@ -132,11 +132,23 @@ public enum WritePermissionEvaluator {
             if !isLoose {
                 let titleTokens = Set(significantTokens(of: normalize(target.title)))
                 let wholeTitle = !titleTokens.isEmpty && titleTokens.isSubset(of: messageTokens)
-                let scopeNamed = !scope.isEmpty && containsPhrase(normalize(scope), in: normalizedMessage)
+                let scopeNamed = isScopeNamed(scope, noun: naming.scopeNoun, in: normalizedMessage)
                 guard wholeTitle || scopeNamed else { return false }
             }
         }
         return true
+    }
+
+    /// Whether the message names `scope` (say a Reminders list). With a `noun`, only as one: "in Reminders",
+    /// "my Reminders list", "on my Shopping list"; a bare "Reminders" or "from my reminders" is not naming the list.
+    private static func isScopeNamed(_ scope: String, noun: String?, in normalizedMessage: String) -> Bool {
+        let normalizedScope = normalize(scope)
+        guard !normalizedScope.isEmpty else { return false }
+        guard let noun, !normalize(noun).isEmpty else { return containsPhrase(normalizedScope, in: normalizedMessage) }
+        let name = NSRegularExpression.escapedPattern(for: normalizedScope)
+        let kind = NSRegularExpression.escapedPattern(for: normalize(noun))
+        let pattern = "(?<![a-z0-9])(?:(?:in|on|from) \(name)|\(name) \(kind)s?)(?![a-z0-9])"
+        return normalizedMessage.range(of: pattern, options: .regularExpression) != nil
     }
 
     private static func significantTokens(of normalized: String) -> [String] {

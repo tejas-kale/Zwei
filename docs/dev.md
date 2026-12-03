@@ -161,6 +161,15 @@ its seam rather than reaching across.
   old title and notes back; delete reads the Reminder just before deleting and its Undo, `reminders_recreate`, makes
   it again from that copy (a new Reminder, in its list if still there, else the Zwei list; completed again if it
   was). The two Undo-only tools are never offered to the model.
+- **Recurring Reminders (#80)**: `reminders_create` takes `repeat_rule` (an iCalendar RRULE subset: FREQ, INTERVAL,
+  BYDAY with optional week number such as `1MO`, BYMONTHDAY, BYMONTH, BYSETPOS, COUNT or UNTIL), parsed by
+  `ReminderRecurrenceRule` into `ReminderRecurrence`, and `repeat_words`, the message's own words for the rule. Plain
+  words ("every first Monday") are a material field, and also stand for the date when `date_words` is empty; vague or
+  missing words ("regularly") give the placeholder `(repeat suggested by Zwei)`, so the create becomes a Proposal
+  showing the suggested rule. The adapter maps `ReminderRecurrence` both ways to `EKRecurrenceRule`. Reads show the
+  rule as the "Repeats" detail; reschedule keeps it; `reminders_recreate` brings it back. `WriteTargetNaming.scopeNoun`
+  ("list" for Reminders) means a list counts as named only as a list ("in Reminders", "my Reminders list", "on my
+  Shopping list"), so the word "reminders" alone no longer names Apple's default list.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;

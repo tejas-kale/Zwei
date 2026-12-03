@@ -8,7 +8,9 @@ import ZweiDomain
 /// words of the message that give the date and the time, and those words are its material fields, so the existing
 /// check decides: a message with a date (and a time, or none, for the default nudge time) runs at once; a message
 /// with no date, or a time the message did not give, leaves a material field unmatched and the Write becomes a
-/// Proposal holding Zwei's suggested date.
+/// Proposal holding Zwei's suggested date. A recurring create works the same way: the quoted words that state the
+/// rule ("every first Monday") are material, so a plainly stated rule runs at once, and a vague one ("regularly") or
+/// none at all leaves Zwei's suggested rule to a Proposal.
 ///
 /// A change to an existing Reminder targets the Reminder read in the same Turn, under ``WriteTargetNaming``: the
 /// message must point at it more clearly than at any other Reminder read, and a Reminder outside the Zwei list must be
@@ -32,6 +34,7 @@ extension WriteToolRegistry {
     /// give, always needs a Proposal.
     static let suggestedDateMarker = "(date suggested by Zwei)"
     static let unstatedTimeMarker = "(time not given in the message)"
+    static let suggestedRecurrenceMarker = "(repeat suggested by Zwei)"
 
     func remindersWriteTools(now: @escaping @Sendable () -> Date) -> [ChatTool] {
         let settings = remindersSettings
@@ -39,7 +42,7 @@ extension WriteToolRegistry {
             makeTool(
                 name: Self.remindersCreateToolName,
                 description:
-                    "Set a Reminder in Apple Reminders, with an alarm at its due time (Write). Call it once per Reminder: several Reminders in one message are several calls. It goes in the Zwei list unless the message names another list. If the message gives a date but no time, pass due_time '' and the user's default nudge time is used. If the message gives no date, still call it with your suggested date and date_words '': it becomes a Proposal for the user to Confirm.",
+                    "Set a Reminder in Apple Reminders, with an alarm at its due time (Write). Call it once per Reminder: several Reminders in one message are several calls. It goes in the Zwei list unless the message names another list. If the message gives a date but no time, pass due_time '' and the user's default nudge time is used. If the message gives no date, still call it with your suggested date and date_words '': it becomes a Proposal for the user to Confirm. For a repeating Reminder, pass the rule as repeat_rule and its first due date as due_date; if the message asks for a repeat without a plain rule ('regularly', 'every so often'), pass your suggested rule with repeat_words '': it becomes a Proposal.",
                 parameters: [
                     "title": "What to be reminded of, in the user's own words from the message (e.g. 'call Anna')",
                     "due_date": "Due date as YYYY-MM-DD: the message's date, or your suggested date if it gives none",
@@ -51,6 +54,10 @@ extension WriteToolRegistry {
                     "list": "The Reminders list the message names (e.g. 'Shopping'), or '' for the Zwei list",
                     "notes": "One line of context for the Reminder's notes, or ''",
                     "url": "A link to where this came from (an email, PR or event), or ''",
+                    "repeat_rule":
+                        "For a repeating Reminder, the rule as an iCalendar RRULE using FREQ (DAILY, WEEKLY, MONTHLY or YEARLY), INTERVAL, BYDAY (e.g. MO,TH, or 1MO for the first Monday, -1FR for the last Friday), BYMONTHDAY, BYMONTH, BYSETPOS and COUNT or UNTIL (YYYYMMDD), e.g. 'FREQ=MONTHLY;BYDAY=1MO'; '' for a one-off Reminder",
+                    "repeat_words":
+                        "The exact words of the message that state the repeat (e.g. 'every first Monday', 'every weekday'), or '' if it states none plainly",
                 ],
                 spec: WriteToolSpec(
                     service: .reminders,
@@ -201,7 +208,8 @@ extension WriteToolRegistry {
             targetNaming: WriteTargetNaming(
                 mustBeUnambiguous: true,
                 scopeLabel: RemindersTools.listDetailLabel,
-                looseScopeValues: [settings.zweiListTitle]
+                looseScopeValues: [settings.zweiListTitle],
+                scopeNoun: "list"
             )
         )
     }
@@ -252,25 +260,40 @@ extension WriteToolRegistry {
             ItemDetail(label: "Due", value: dueText),
             ItemDetail(label: "List", value: listTitle),
         ]
-        if request.dateWords.isEmpty {
+        if request.dateWords.isEmpty && !request.statesRecurrencePlainly {
             details.append(ItemDetail(label: "Date", value: "Suggested by Zwei"))
         } else if request.usesDefaultTime {
             details.append(ItemDetail(label: "Time", value: "Default nudge time"))
+        }
+        var repeatSuffix = ""
+        if request.repeats {
+            let repeatText = request.recurrence.map(\.summary) ?? "(rule not understood)"
+            details.append(ItemDetail(label: "Repeats", value: repeatText))
+            if !request.statesRecurrencePlainly {
+                details.append(ItemDetail(label: "Repeat", value: "Suggested by Zwei"))
+            }
+            repeatSuffix = ", " + Self.lowercasingFirst(repeatText)
         }
         if !request.notes.isEmpty {
             details.append(ItemDetail(label: "Notes", value: request.notes))
         }
 
-        var material = [request.dateWords.isEmpty ? suggestedDateMarker : request.dateWords]
+        // A plainly stated rule also gives the date: the first due date is the rule's first occurrence.
+        let dateWords = request.dateWords.isEmpty && request.statesRecurrencePlainly ? request.repeatWords : request.dateWords
+        var material = [dateWords.isEmpty ? suggestedDateMarker : dateWords]
         if !request.usesDefaultTime {
             material.append(request.timeWords.isEmpty ? unstatedTimeMarker : request.timeWords)
+        }
+        if request.repeats {
+            let repeatMaterial = request.statesRecurrencePlainly ? request.repeatWords : suggestedRecurrenceMarker
+            if !material.contains(repeatMaterial) { material.append(repeatMaterial) }
         }
         if let listName = request.listName {
             material.append(listName)
         }
         let listSuffix = request.listName.map { ", in \($0)" } ?? ""
         return WriteOperationPreview(
-            summary: "Set Reminder: \(request.title), \(dueText)\(listSuffix)",
+            summary: "Set Reminder: \(request.title), \(dueText)\(repeatSuffix)\(listSuffix)",
             details: details,
             materialFields: material,
             targetHints: [request.title]
@@ -295,6 +318,7 @@ extension WriteToolRegistry {
             guard let due = request.due else {
                 throw RemindersError.invalidArguments(request.dueProblem ?? "due_date is required")
             }
+            if let problem = request.recurrenceProblem { throw RemindersError.invalidArguments(problem) }
             let list = try await reminderList(named: request.listName, settings: settings, client: reminders)
             guard list.allowsModifications else { throw RemindersError.listReadOnly(list.title) }
             let created = try await reminders.createReminder(
@@ -305,9 +329,11 @@ extension WriteToolRegistry {
                     dueDate: due,
                     dueIncludesTime: true,
                     alarms: [.at(due)],
+                    recurrence: request.recurrence,
                     listID: list.id
                 ))
             let dueText = Self.reminderDueText(due, now: now, timeZone: settings.timeZone)
+            let repeatSuffix = created.recurrence.map { ", " + Self.lowercasingFirst($0.summary) } ?? ""
             let listSuffix = request.listName == nil ? "" : ", in \(list.title)"
             let undo: WriteUndoRecord? =
                 allowUndoGeneration
@@ -320,7 +346,7 @@ extension WriteToolRegistry {
                 : nil
             return WriteExecutionResult(
                 id: writeID,
-                summary: "Reminder set: \(request.title), \(dueText)\(listSuffix)",
+                summary: "Reminder set: \(request.title), \(dueText)\(repeatSuffix)\(listSuffix)",
                 url: nil,
                 succeeded: true,
                 undo: undo
@@ -333,8 +359,8 @@ extension WriteToolRegistry {
                 completing
                 ? try await reminders.completeReminder(identifier: identifier)
                 : try await reminders.uncompleteReminder(identifier: identifier)
-            // Undo is the opposite change. A recurring Reminder keeps its rule either way (#80 checks what EventKit
-            // does to the series when one is completed).
+            // Undo is the opposite change. A recurring Reminder keeps its rule either way (what EventKit does to the
+            // series when one is completed is on the design's test-build list).
             let undo: WriteUndoRecord? =
                 allowUndoGeneration
                 ? WriteUndoRecord(
@@ -539,6 +565,11 @@ extension WriteToolRegistry {
         return value
     }
 
+    /// "Every month" as "every month", for the middle of a summary line.
+    static func lowercasingFirst(_ text: String) -> String {
+        text.prefix(1).lowercased() + text.dropFirst()
+    }
+
     /// A day as a Proposal shows it when the time of day is kept: "Mon 7 Dec".
     static func reminderDayText(_ day: Date, timeZone: TimeZone) -> String {
         let formatter = DateFormatter()
@@ -573,6 +604,18 @@ struct ReminderCreateRequest {
     var listName: String?
     var notes: String
     var url: URL?
+    /// Whether the call asks for a repeating Reminder.
+    var repeats: Bool
+    /// The rule `repeat_rule` gives, if it is one Zwei understands.
+    var recurrence: ReminderRecurrence?
+    /// Why `repeat_rule` is not understood, if it is not.
+    var recurrenceProblem: String?
+    /// The message's words for the rule; empty when it states none.
+    var repeatWords: String
+
+    /// Whether the message states the rule plainly ("every first Monday"), rather than vaguely ("regularly") or not
+    /// at all, so the rule is the user's and not Zwei's suggestion.
+    var statesRecurrencePlainly: Bool { repeats && ReminderRecurrenceRule.isPlain(repeatWords) }
 
     init(arguments: [String: String], settings: RemindersWriteSettings) {
         func value(_ key: String) -> String {
@@ -586,6 +629,18 @@ struct ReminderCreateRequest {
         notes = value("notes")
         let rawURL = value("url")
         url = rawURL.isEmpty ? nil : URL(string: rawURL)
+        repeatWords = value("repeat_words")
+        let rawRule = value("repeat_rule")
+        repeats = !rawRule.isEmpty
+        recurrence = nil
+        recurrenceProblem = nil
+        if repeats {
+            do {
+                recurrence = try ReminderRecurrenceRule.parse(rawRule, timeZone: settings.timeZone)
+            } catch {
+                recurrenceProblem = "\(error)"
+            }
+        }
 
         let rawDate = value("due_date")
         let rawTime = value("due_time")
@@ -690,4 +745,146 @@ struct ReminderRescheduleRequest {
 
     /// The start of the new date.
     func day(settings: RemindersWriteSettings) -> Date? { due(hour: 0, minute: 0, settings: settings) }
+}
+
+/// Reads the `repeat_rule` of a `reminders_create` call (a subset of the iCalendar RRULE, which models know well) into a
+/// ``ReminderRecurrence``, and tells a plainly stated rule from a vague one.
+enum ReminderRecurrenceRule {
+    struct ParseError: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    private static let weekdayCodes = ["SU": 1, "MO": 2, "TU": 3, "WE": 4, "TH": 5, "FR": 6, "SA": 7]
+
+    /// Parses "FREQ=MONTHLY;BYDAY=1MO" and the like. UNTIL is read as the end of that day in `timeZone`.
+    static func parse(_ text: String, timeZone: TimeZone) throws -> ReminderRecurrence {
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if body.uppercased().hasPrefix("RRULE:") { body = String(body.dropFirst(6)) }
+        var fields: [String: String] = [:]
+        for part in body.split(separator: ";") where !part.trimmingCharacters(in: .whitespaces).isEmpty {
+            let pair = part.split(separator: "=", maxSplits: 1).map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            guard pair.count == 2, !pair[1].isEmpty else {
+                throw ParseError(description: "repeat_rule part '\(part)' is not KEY=VALUE")
+            }
+            fields[pair[0].uppercased()] = pair[1].uppercased()
+        }
+
+        let frequency: ReminderRecurrence.Frequency
+        switch fields.removeValue(forKey: "FREQ") {
+        case "DAILY": frequency = .daily
+        case "WEEKLY": frequency = .weekly
+        case "MONTHLY": frequency = .monthly
+        case "YEARLY": frequency = .yearly
+        case let other?: throw ParseError(description: "repeat_rule FREQ '\(other)' is not DAILY, WEEKLY, MONTHLY or YEARLY")
+        case nil: throw ParseError(description: "repeat_rule needs FREQ")
+        }
+
+        func integers(_ key: String, allowed: ClosedRange<Int>) throws -> [Int] {
+            guard let raw = fields.removeValue(forKey: key) else { return [] }
+            return try raw.split(separator: ",").map { item in
+                guard let number = Int(item.trimmingCharacters(in: .whitespaces)), number != 0,
+                    allowed.contains(abs(number)) || allowed.contains(number)
+                else { throw ParseError(description: "repeat_rule \(key) '\(raw)' is out of range") }
+                return number
+            }
+        }
+
+        var interval = 1
+        if let raw = fields.removeValue(forKey: "INTERVAL") {
+            guard let number = Int(raw), number >= 1 else {
+                throw ParseError(description: "repeat_rule INTERVAL '\(raw)' is not a whole number of at least 1")
+            }
+            interval = number
+        }
+
+        var days: [ReminderRecurrence.DayOfWeek] = []
+        if let raw = fields.removeValue(forKey: "BYDAY") {
+            for item in raw.split(separator: ",") {
+                let code = item.trimmingCharacters(in: .whitespaces)
+                guard code.count >= 2, let weekday = weekdayCodes[String(code.suffix(2))] else {
+                    throw ParseError(description: "repeat_rule BYDAY '\(code)' is not a day such as MO or 1MO")
+                }
+                let prefix = code.dropLast(2)
+                var weekNumber = 0
+                if !prefix.isEmpty {
+                    guard let number = Int(prefix.hasPrefix("+") ? String(prefix.dropFirst()) : String(prefix)),
+                        number != 0, (-5...5).contains(number)
+                    else { throw ParseError(description: "repeat_rule BYDAY '\(code)' has no week from -5 to 5") }
+                    guard frequency == .monthly || frequency == .yearly else {
+                        throw ParseError(description: "repeat_rule BYDAY '\(code)' needs FREQ=MONTHLY or YEARLY")
+                    }
+                    weekNumber = number
+                }
+                days.append(ReminderRecurrence.DayOfWeek(weekday: weekday, weekNumber: weekNumber))
+            }
+        }
+        let daysOfTheMonth = try integers("BYMONTHDAY", allowed: 1...31)
+        let months = try integers("BYMONTH", allowed: 1...12)
+        if months.contains(where: { $0 < 0 }) {
+            throw ParseError(description: "repeat_rule BYMONTH must be 1 to 12")
+        }
+        let setPositions = try integers("BYSETPOS", allowed: 1...366)
+
+        var end: ReminderRecurrence.End?
+        if let raw = fields.removeValue(forKey: "COUNT") {
+            guard let count = Int(raw), count >= 1 else {
+                throw ParseError(description: "repeat_rule COUNT '\(raw)' is not a whole number of at least 1")
+            }
+            end = .occurrenceCount(count)
+        }
+        if let raw = fields.removeValue(forKey: "UNTIL") {
+            guard end == nil else { throw ParseError(description: "repeat_rule takes COUNT or UNTIL, not both") }
+            let digits = raw.filter(\.isNumber)
+            guard digits.count >= 8, let year = Int(digits.prefix(4)), let month = Int(digits.dropFirst(4).prefix(2)),
+                let day = Int(digits.dropFirst(6).prefix(2))
+            else { throw ParseError(description: "repeat_rule UNTIL '\(raw)' is not YYYYMMDD") }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            guard
+                let date = calendar.date(
+                    from: DateComponents(year: year, month: month, day: day, hour: 23, minute: 59, second: 59))
+            else { throw ParseError(description: "repeat_rule UNTIL '\(raw)' is not a date") }
+            end = .date(date)
+        }
+        fields.removeValue(forKey: "WKST")
+        if let unknown = fields.keys.sorted().first {
+            throw ParseError(description: "repeat_rule \(unknown) is not supported")
+        }
+        return ReminderRecurrence(
+            frequency: frequency,
+            interval: interval,
+            daysOfTheWeek: days,
+            daysOfTheMonth: daysOfTheMonth,
+            monthsOfTheYear: months,
+            setPositions: setPositions,
+            end: end
+        )
+    }
+
+    /// Words that ask for a repeat without saying when.
+    private static let vagueWords = [
+        "regularly", "regular", "often", "sometimes", "occasionally", "periodically", "routinely", "frequently",
+        "from time to time", "now and then", "now and again", "every so often", "every once in a while",
+        "every now and then", "every few", "a few times", "now & then",
+    ]
+    /// Words that state when it repeats.
+    private static let plainWords = [
+        "every", "each", "daily", "weekly", "fortnightly", "biweekly", "monthly", "quarterly", "yearly", "annually",
+        "nightly", "weekdays", "weekends", "mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays",
+        "sundays", "once a", "twice a", "a day", "a week", "a month", "a year", "per day", "per week", "per month",
+    ]
+
+    /// Whether `words` (quoted from the message) state a rule plainly: a cue such as "every" or "monthly", and nothing
+    /// vague such as "regularly" or "every so often".
+    static func isPlain(_ words: String) -> Bool {
+        let cleaned = words.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9&]+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        let text = " \(cleaned) "
+        func has(_ phrase: String) -> Bool { text.contains(" \(phrase) ") }
+        guard !vagueWords.contains(where: has) else { return false }
+        return plainWords.contains(where: has)
+    }
 }
