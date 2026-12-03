@@ -105,8 +105,9 @@ public struct TimelineView: Hashable, Sendable {
         let nsLine = line as NSString
         let fullRange = NSRange(location: 0, length: nsLine.length)
 
-        // 1. ISO date: YYYY-MM-DD
-        if let regex = try? NSRegularExpression(pattern: #"\b(\d{4})-(\d{2})-(\d{2})\b"#),
+        // 1. ISO date: YYYY-MM-DD, alone or opening an ISO time ("2026-12-07T09:00:00Z", as Item details give a
+        //    Reminder's due date), which a closing word boundary would miss.
+        if let regex = try? NSRegularExpression(pattern: #"\b(\d{4})-(\d{2})-(\d{2})(?!\d)"#),
             let match = regex.firstMatch(in: line, range: fullRange),
             let year = Int(nsLine.substring(with: match.range(at: 1))),
             let month = Int(nsLine.substring(with: match.range(at: 2))),

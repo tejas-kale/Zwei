@@ -190,6 +190,14 @@ its seam rather than reaching across.
   Workflow's connectors) say to suggest only the user's own, dated commitments, with `source_item` for an email, PR or
   event, and to revise by calling it again, so the new Proposal supersedes the old one. Confirming a Run's Proposal
   acknowledges its Post, as before.
+- **Reminder Items in memory (#84)**: nothing Reminders-specific in memory; Reminder Items go through the same paths
+  as other Items. Each change read is a new version (the full text carries "Last modified"). The Writer's prompt shows
+  an Item entry's details after its text (`MemoryWriter.writerText`), so it sees a Reminder's due date, list and
+  status with completion time, and its guidance asks for dates as YYYY-MM-DD. The Timeline still comes only from
+  note lines; its ISO date match now also takes the date that opens an ISO time ("2026-12-07T09:00:00Z"), as Item
+  details write it. Forget of a Reminder Item works as for any Item (every version wiped, no Reminders call). The
+  Item tombstone stays: a later read shows the Reminder to the model in that Turn, but Source stores its entry
+  redacted. `ReminderItemsTests` covers versions, the Writer citing a completed Reminder, Timeline and Forget.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;

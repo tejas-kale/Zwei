@@ -304,7 +304,7 @@ public actor MemoryWriter {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         let sourceLines = unprocessed.map { entry in
-            "- [\(entry.id.description)] (\(formatter.string(from: entry.writtenAt)), \(entry.kind.rawValue)): \(entry.text)"
+            "- [\(entry.id.description)] (\(formatter.string(from: entry.writtenAt)), \(entry.kind.rawValue)): \(Self.writerText(for: entry))"
         }.joined(separator: "\n")
         sections.append("## New Source entries since cursor (\(unprocessed.count))\n\(sourceLines)")
 
@@ -312,6 +312,15 @@ public actor MemoryWriter {
             "Revise Topic notes and Core using the provided tools so every durable fact cites its Source entry UUID. Open any existing note with read_topic_note before revising it."
         )
         return sections.joined(separator: "\n\n")
+    }
+
+    /// An entry as the Writer reads it. An Item also shows its details (a Reminder's due date, list and status, with
+    /// when it was completed), so the Writer can note what is due or was finished, and when.
+    private static func writerText(for entry: SourceEntry) -> String {
+        guard let item = entry.item else { return entry.text }
+        let details = item.details.filter { !$0.value.isEmpty }.map { "\($0.label): \($0.value)" }
+        guard !details.isEmpty else { return entry.text }
+        return "\(entry.text)\n  (\(item.service.rawValue) \(item.kind.rawValue): \(details.joined(separator: "; ")))"
     }
 
     /// Runs one throwaway Hydrogen conversation with ``WriterTools`` registered.
