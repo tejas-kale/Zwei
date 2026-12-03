@@ -16,6 +16,10 @@ import ZweiDomain
 /// message must point at it more clearly than at any other Reminder read, and a Reminder outside the Zwei list must be
 /// named by its whole title or its list. Otherwise the change becomes a Proposal naming the Reminder Zwei means, and
 /// Confirm re-reads it (its fingerprint) first.
+///
+/// A Reminder Zwei offers unasked (a dated commitment of the user's spotted in the Chat, an email, a PR or an event) is
+/// a create with `suggested` set. Its preview adds a material field no message contains, so it always becomes a
+/// Proposal, whatever the message's words say; in a Run every Write is a Proposal already.
 extension WriteToolRegistry {
     static let remindersToolPrefix = "reminders_"
     static let remindersCreateToolName = "reminders_create"
@@ -35,6 +39,15 @@ extension WriteToolRegistry {
     static let suggestedDateMarker = "(date suggested by Zwei)"
     static let unstatedTimeMarker = "(time not given in the message)"
     static let suggestedRecurrenceMarker = "(repeat suggested by Zwei)"
+    static let suggestedReminderMarker = "(Reminder suggested by Zwei)"
+
+    /// Chat system-prompt guidance on suggesting Reminders, included when `reminders_create` is offered.
+    public static let reminderSuggestionGuidance =
+        "Suggesting Reminders: when the user mentions a commitment of their own with a date or time attached ('I'll send Ben the draft by Thursday', 'I have to renew the passport before Friday'), or an email, PR or event read in this Turn shows one, offer a Reminder even though they did not ask: call reminders_create with suggested 'yes', the due date and time the commitment implies, date_words and time_words as usual, a one-line notes, and source_item if it came from an Item read in this Turn. A suggested Reminder is never set at once: it joins this Turn's Proposal for the user to Confirm, so say briefly that you are offering it. Suggest only commitments that are the user's own (not 'Anna will call on Friday') and dated (not 'I should tidy the garage some day'); not hypotheticals, things already done, or Reminders the user already has; one suggestion per commitment. A Reminder the user asks for ('remind me to…') is an ordinary create, with suggested ''. If the user replies to change a suggested Reminder ('make it Wednesday'), call reminders_create again with the changed values and suggested 'yes': the new Proposal replaces the old one."
+
+    /// Run system-prompt guidance on suggesting Reminders, included when the Run may use `reminders_create`.
+    public static let runReminderSuggestionGuidance =
+        "Suggesting Reminders: when an email, PR or event you read shows a commitment of the user's with a date or time attached (someone asks them 'can you send this by Thursday?', or they promised something by a date), you may suggest a Reminder: call reminders_create with suggested 'yes', the due date and time it implies, date_words and time_words '' unless the Workflow's own words give them, a one-line notes (e.g. 'From Anna's email of 2 Dec: wants the draft by Thursday'), and source_item set to that Item's ID, so the Reminder links back to it. It joins the Proposal under your Post; mention it in the Post. Suggest only commitments that are the user's own and dated, not every to-do-shaped sentence, and not ones already in their Reminders."
 
     func remindersWriteTools(now: @escaping @Sendable () -> Date) -> [ChatTool] {
         let settings = remindersSettings
@@ -60,6 +73,8 @@ extension WriteToolRegistry {
                         "For a repeating Reminder, the rule as an iCalendar RRULE using FREQ (DAILY, WEEKLY, MONTHLY or YEARLY), INTERVAL, BYDAY (e.g. MO,TH, or 1MO for the first Monday, -1FR for the last Friday), BYMONTHDAY, BYMONTH, BYSETPOS and COUNT or UNTIL (YYYYMMDD), e.g. 'FREQ=MONTHLY;BYDAY=1MO'; '' for a one-off Reminder",
                     "repeat_words":
                         "The exact words of the message that state the repeat (e.g. 'every first Monday', 'every weekday'), or '' if it states none plainly",
+                    "suggested":
+                        "'yes' if you are offering this Reminder unasked, for a dated commitment you spotted (it always becomes a Proposal); '' if the user asked for it",
                 ],
                 spec: WriteToolSpec(
                     service: .reminders,
@@ -316,6 +331,9 @@ extension WriteToolRegistry {
         if let url = request.url {
             details.append(ItemDetail(label: "Link", value: url.absoluteString))
         }
+        if request.suggested {
+            details.append(ItemDetail(label: "Reminder", value: "Suggested by Zwei"))
+        }
 
         // A plainly stated rule also gives the date: the first due date is the rule's first occurrence.
         let dateWords = request.dateWords.isEmpty && request.statesRecurrencePlainly ? request.repeatWords : request.dateWords
@@ -329,6 +347,11 @@ extension WriteToolRegistry {
         }
         if let listName = request.listName {
             material.append(listName)
+        }
+        // A suggestion is never the user's request, so it waits for a Proposal even when the message's words would
+        // otherwise do.
+        if request.suggested {
+            material.append(suggestedReminderMarker)
         }
         let listSuffix = request.listName.map { ", in \($0)" } ?? ""
         return WriteOperationPreview(
@@ -651,6 +674,8 @@ struct ReminderCreateRequest {
     var recurrenceProblem: String?
     /// The message's words for the rule; empty when it states none.
     var repeatWords: String
+    /// Whether Zwei offers this Reminder unasked, so it must be a Proposal.
+    var suggested: Bool
 
     /// Whether the message states the rule plainly ("every first Monday"), rather than vaguely ("regularly") or not
     /// at all, so the rule is the user's and not Zwei's suggestion.
@@ -669,6 +694,8 @@ struct ReminderCreateRequest {
         let rawURL = value("url")
         url = rawURL.isEmpty ? nil : URL(string: rawURL)
         repeatWords = value("repeat_words")
+        let rawSuggested = value("suggested").lowercased()
+        suggested = !rawSuggested.isEmpty && !["no", "false", "0", "n"].contains(rawSuggested)
         let rawRule = value("repeat_rule")
         repeats = !rawRule.isEmpty
         recurrence = nil

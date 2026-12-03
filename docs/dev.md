@@ -181,6 +181,15 @@ its seam rather than reaching across.
   scheme (`CFBundleURLTypes`), and `.onOpenURL` → `AppModel.open(_:)` jumps the Chat to the entry (an Item's tool call
   for an Item), fetching from iCloud first if it has not arrived and waiting for Source on a cold launch. X's OAuth
   callback (`zwei://oauth/x`) is still taken by its sign-in session and ignored by `open`.
+- **Suggested Reminders (#82)**: no new mechanism. `reminders_create` takes `suggested` ('yes' when Zwei offers the
+  Reminder unasked); its preview then adds the material field `(Reminder suggested by Zwei)`, which no message
+  contains, so a suggestion always becomes a Proposal (joining the Turn's one Proposal) even when the message's words
+  would otherwise set it, and it shows "Suggested by Zwei". In a Run every Write is staged already. The prompt
+  sections `reminders-suggestions` (`WriteToolRegistry.reminderSuggestionGuidance` in a Turn,
+  `runReminderSuggestionGuidance` in a Run, when `reminders_create` is offered: a Run needs `reminders` among its
+  Workflow's connectors) say to suggest only the user's own, dated commitments, with `source_item` for an email, PR or
+  event, and to revise by calling it again, so the new Proposal supersedes the old one. Confirming a Run's Proposal
+  acknowledges its Post, as before.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;

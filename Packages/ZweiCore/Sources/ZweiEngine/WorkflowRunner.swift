@@ -581,14 +581,21 @@ public actor WorkflowRunner {
                     callSource: callSource, callReference: .run(runID), runAttempt: claim.attempts)
             }
             let usage = Mutex((input: 0, output: 0, cached: 0, peakInput: 0))
+            var sections = [
+                PromptSection("run-guidance", tag: false, text: Self.guidance),
+                PromptSection("reader-guidance", tag: false, text: ReaderTools.guidance),
+                PromptSection("items-guidance", tag: false, text: ReadItemTool.guidance),
+            ]
+            if chatTools.contains(where: { $0.name == "reminders_create" }) {
+                // A Run may end its Post with suggested Reminders, for commitments its reads turned up.
+                sections.append(
+                    PromptSection(
+                        "reminders-suggestions", tag: false, text: WriteToolRegistry.runReminderSuggestionGuidance))
+            }
             let extensions = [
                 Extension(
                     "zwei-workflow-run", tools: kitTools,
-                    sections: [
-                        PromptSection("run-guidance", tag: false, text: Self.guidance),
-                        PromptSection("reader-guidance", tag: false, text: ReaderTools.guidance),
-                        PromptSection("items-guidance", tag: false, text: ReadItemTool.guidance),
-                    ],
+                    sections: sections,
                     hooks: [
                         Hook.beforeTool { call, context in await writes.beforeTool(call, context: context) },
                         Hook.beforeRequest { _, context in
