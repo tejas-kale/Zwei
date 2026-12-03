@@ -19,8 +19,9 @@ enum RemindersAccess: Equatable, Sendable {
 
 /// The ``RemindersClient`` on EventKit. Lives in the app, not the package, so ZweiCore never imports EventKit.
 ///
-/// Reads span every list. Zwei asks for full Reminders access only when you connect Reminders in Settings; until
-/// then, and after you disconnect, every read throws ``RemindersError/notConnected``. Disconnecting cannot withdraw
+/// Reads span every list; Writes come through the Write tools' governance. Zwei asks for full Reminders access only
+/// when you connect Reminders in Settings; until then, and after you disconnect, every call throws
+/// ``RemindersError/notConnected``. Disconnecting cannot withdraw
 /// the system permission (only System Settings can), so it is a local switch kept in UserDefaults on this device.
 final class EventKitRemindersClient: RemindersClient, @unchecked Sendable {
     static let connectedKey = "remindersConnected"
@@ -124,6 +125,75 @@ final class EventKitRemindersClient: RemindersClient, @unchecked Sendable {
         throw RemindersError.reminderNotFound(identifier)
     }
 
+    func ensureList(titled title: String) async throws -> RemindersList {
+        let store = try connectedStore()
+        if let found = store.calendars(for: .reminder).first(where: {
+            $0.allowsContentModifications && $0.title.caseInsensitiveCompare(title) == .orderedSame
+        }) {
+            return Self.list(from: found)
+        }
+        let calendar = EKCalendar(for: .reminder, eventStore: store)
+        calendar.title = title
+        // The iCloud account where there is one, so the list syncs to the other device; else where new Reminders go.
+        let iCloud = store.sources.first { $0.sourceType == .calDAV && $0.title.localizedCaseInsensitiveContains("icloud") }
+        guard let source = iCloud ?? store.defaultCalendarForNewReminders()?.source else {
+            throw RemindersError.listNotFound(title)
+        }
+        calendar.source = source
+        try store.saveCalendar(calendar, commit: true)
+        return Self.list(from: calendar)
+    }
+
+    func createReminder(_ draft: ReminderDraft) async throws -> Reminder {
+        let store = try connectedStore()
+        guard let calendar = store.calendar(withIdentifier: draft.listID) else {
+            throw RemindersError.listNotFound(draft.listID)
+        }
+        guard calendar.allowsContentModifications else { throw RemindersError.listReadOnly(calendar.title) }
+        let item = EKReminder(eventStore: store)
+        item.calendar = calendar
+        item.title = draft.title
+        item.notes = draft.notes.isEmpty ? nil : draft.notes
+        item.url = draft.url
+        if let due = draft.dueDate {
+            let units: Set<Calendar.Component> =
+                draft.dueIncludesTime ? [.year, .month, .day, .hour, .minute] : [.year, .month, .day]
+            var components = Calendar.current.dateComponents(units, from: due)
+            components.calendar = Calendar.current
+            components.timeZone = draft.dueIncludesTime ? TimeZone.current : nil
+            item.dueDateComponents = components
+        }
+        for alarm in draft.alarms {
+            if let absolute = alarm.absoluteDate {
+                item.addAlarm(EKAlarm(absoluteDate: absolute))
+            } else if let offset = alarm.relativeOffset {
+                item.addAlarm(EKAlarm(relativeOffset: offset))
+            }
+        }
+        if let recurrence = draft.recurrence {
+            item.addRecurrenceRule(Self.rule(from: recurrence))
+        }
+        try store.save(item, commit: true)
+        return Self.reminder(from: item)
+    }
+
+    func deleteReminder(identifier: String) async throws {
+        let store = try connectedStore()
+        try store.remove(try ekReminder(identifier: identifier, in: store), commit: true)
+    }
+
+    func fingerprint(identifier: String) async throws -> String {
+        try await reminder(identifier: identifier).fingerprint
+    }
+
+    private func ekReminder(identifier: String, in store: EKEventStore) throws -> EKReminder {
+        if let local = store.calendarItem(withIdentifier: identifier) as? EKReminder { return local }
+        if let external = store.calendarItems(withExternalIdentifier: identifier).lazy.compactMap({ $0 as? EKReminder }).first {
+            return external
+        }
+        throw RemindersError.reminderNotFound(identifier)
+    }
+
     private func connectedStore() throws -> EKEventStore {
         switch access {
         case .connected: return store
@@ -167,7 +237,7 @@ final class EventKitRemindersClient: RemindersClient, @unchecked Sendable {
         )
     }
 
-    /// Maps an `EKRecurrenceRule` field by field onto Zwei's plain value. (The reverse comes with Reminders Writes.)
+    /// Maps an `EKRecurrenceRule` field by field onto Zwei's plain value (``rule(from:)`` is the reverse).
     static func recurrence(from rule: EKRecurrenceRule) -> ReminderRecurrence {
         let frequency: ReminderRecurrence.Frequency
         switch rule.frequency {
@@ -194,6 +264,39 @@ final class EventKitRemindersClient: RemindersClient, @unchecked Sendable {
             daysOfTheMonth: (rule.daysOfTheMonth ?? []).map(\.intValue),
             monthsOfTheYear: (rule.monthsOfTheYear ?? []).map(\.intValue),
             setPositions: (rule.setPositions ?? []).map(\.intValue),
+            end: end
+        )
+    }
+
+    /// Maps Zwei's plain recurrence value field by field onto an `EKRecurrenceRule`.
+    static func rule(from recurrence: ReminderRecurrence) -> EKRecurrenceRule {
+        let frequency: EKRecurrenceFrequency =
+            switch recurrence.frequency {
+            case .daily: .daily
+            case .weekly: .weekly
+            case .monthly: .monthly
+            case .yearly: .yearly
+            }
+        let days = recurrence.daysOfTheWeek.compactMap { day -> EKRecurrenceDayOfWeek? in
+            guard let weekday = EKWeekday(rawValue: day.weekday) else { return nil }
+            return EKRecurrenceDayOfWeek(weekday, weekNumber: day.weekNumber)
+        }
+        let end: EKRecurrenceEnd? =
+            switch recurrence.end {
+            case .date(let date): EKRecurrenceEnd(end: date)
+            case .occurrenceCount(let count): EKRecurrenceEnd(occurrenceCount: count)
+            case nil: nil
+            }
+        func numbers(_ values: [Int]) -> [NSNumber]? { values.isEmpty ? nil : values.map { NSNumber(value: $0) } }
+        return EKRecurrenceRule(
+            recurrenceWith: frequency,
+            interval: recurrence.interval,
+            daysOfTheWeek: days.isEmpty ? nil : days,
+            daysOfTheMonth: numbers(recurrence.daysOfTheMonth),
+            monthsOfTheYear: numbers(recurrence.monthsOfTheYear),
+            weeksOfTheYear: nil,
+            daysOfTheYear: nil,
+            setPositions: numbers(recurrence.setPositions),
             end: end
         )
     }

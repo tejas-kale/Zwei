@@ -130,6 +130,18 @@ its seam rather than reaching across.
   asks for full access only on Connect (Settings → Connectors → Reminders, which shows connected, denied or revoked
   with a link to System Settings); Disconnect is a per-device switch in UserDefaults, as the system permission can
   only be withdrawn in System Settings. The Mac build needs the `personal-information.calendars` sandbox entitlement.
+- **Reminders Writes (#78)**: `WriteService.reminders` and Write kinds `remindersCreate` (built), `remindersComplete`,
+  `remindersUncomplete`, `remindersReschedule`, `remindersEdit`, `remindersDelete` (#79); every one supports Undo.
+  `RemindersClient` gains `ensureList(titled:)`, `createReminder(_: ReminderDraft)`, `deleteReminder(identifier:)` and
+  `fingerprint(identifier:)` (`Reminder.fingerprint`, for Confirm). `WriteToolRegistry(reminders:remindersSettings:)`
+  adds `reminders_create` (`Writes/RemindersWriteTools.swift`); `RemindersWriteSettings` (Zwei list id and name,
+  default nudge time, time zone) is read at each create. Governance is unchanged: the call quotes the message's
+  `date_words` and `time_words`, which are its material fields, so no date (Zwei's suggested date) or a time the
+  message did not give becomes a Proposal, and a date alone takes the default nudge time and runs at once. A named
+  `list` is material too; otherwise the Zwei list (by id, else by name, made if missing). Every create gets an
+  absolute alarm at its due time; the result reads "Reminder set: call Anna, Fri 09:00" and its Undo runs
+  `reminders_delete` (not offered to the model until #79). Connect makes the Zwei list; Settings → Connectors →
+  Reminders holds the list picker and the default nudge time (UserDefaults, per device).
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;

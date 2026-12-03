@@ -210,6 +210,83 @@ public struct Reminder: Hashable, Codable, Sendable, Identifiable {
     public func isIdentified(by identifier: String) -> Bool {
         !identifier.isEmpty && (identifier == externalIdentifier || identifier == localIdentifier)
     }
+
+    /// The state a Proposal holds for Confirm to compare: any change to what a Reminders Write would touch (and any
+    /// edit EventKit records as a new last-modified date) gives a different fingerprint.
+    public var fingerprint: String {
+        func seconds(_ date: Date?) -> String { date.map { String(Int($0.timeIntervalSince1970)) } ?? "-" }
+        return [
+            "reminder", id, title, seconds(dueDate), dueIncludesTime ? "t" : "d", listID,
+            isCompleted ? "done" : "open", seconds(lastModifiedDate),
+        ].joined(separator: "|")
+    }
+}
+
+/// What a create Write asks Apple Reminders to make.
+public struct ReminderDraft: Hashable, Codable, Sendable {
+    public var title: String
+    public var notes: String
+    public var url: URL?
+    public var dueDate: Date?
+    /// Whether ``dueDate`` carries a time of day. Zwei's own creates always do (the default nudge time at least).
+    public var dueIncludesTime: Bool
+    public var alarms: [ReminderAlarm]
+    public var recurrence: ReminderRecurrence?
+    /// The ``RemindersList/id`` of the list to create it in.
+    public var listID: String
+
+    public init(
+        title: String,
+        notes: String = "",
+        url: URL? = nil,
+        dueDate: Date? = nil,
+        dueIncludesTime: Bool = true,
+        alarms: [ReminderAlarm] = [],
+        recurrence: ReminderRecurrence? = nil,
+        listID: String
+    ) {
+        self.title = title
+        self.notes = notes
+        self.url = url
+        self.dueDate = dueDate
+        self.dueIncludesTime = dueIncludesTime
+        self.alarms = alarms
+        self.recurrence = recurrence
+        self.listID = listID
+    }
+}
+
+/// The Reminders connector's settings that Reminders Writes need, as Settings → Connectors → Reminders holds them.
+public struct RemindersWriteSettings: Hashable, Sendable {
+    /// The Zwei list's name when none has been chosen, and the list Connect creates if it is missing.
+    public static let defaultListTitle = "Zwei"
+
+    /// The chosen Zwei list's ``RemindersList/id`` on this device, if any.
+    public var zweiListID: String?
+    /// The Zwei list's name: found (or created) by name when ``zweiListID`` is unset or unknown on this device.
+    public var zweiListTitle: String
+    /// The default nudge time: the time of day given to a Reminder whose message names a date but no time.
+    public var nudgeHour: Int
+    public var nudgeMinute: Int
+    /// The time zone dates in messages are read in.
+    public var timeZone: TimeZone
+
+    public init(
+        zweiListID: String? = nil,
+        zweiListTitle: String = RemindersWriteSettings.defaultListTitle,
+        nudgeHour: Int = 9,
+        nudgeMinute: Int = 0,
+        timeZone: TimeZone = .current
+    ) {
+        self.zweiListID = zweiListID
+        self.zweiListTitle = zweiListTitle
+        self.nudgeHour = min(23, max(0, nudgeHour))
+        self.nudgeMinute = min(59, max(0, nudgeMinute))
+        self.timeZone = timeZone
+    }
+
+    /// The default nudge time as "HH:mm".
+    public var nudgeTimeText: String { String(format: "%02d:%02d", nudgeHour, nudgeMinute) }
 }
 
 /// Which Reminders a read wants by completion state.
@@ -286,7 +363,7 @@ public struct ReminderQuery: Hashable, Codable, Sendable {
     }
 }
 
-/// Errors from Apple Reminders reads. Never include Reminder content.
+/// Errors from Apple Reminders reads and Writes. Never include Reminder content.
 public enum RemindersError: Error, Hashable, Sendable, LocalizedError {
     /// The Reminders connector is off in Settings.
     case notConnected
@@ -294,6 +371,10 @@ public enum RemindersError: Error, Hashable, Sendable, LocalizedError {
     case accessDenied
     case listNotFound(String)
     case reminderNotFound(String)
+    /// The list does not allow changes (for example a shared list Zwei may only read).
+    case listReadOnly(String)
+    /// A Write's arguments were missing or malformed (for example a due date that is not a date).
+    case invalidArguments(String)
 
     public var errorDescription: String? {
         switch self {
@@ -305,13 +386,18 @@ public enum RemindersError: Error, Hashable, Sendable, LocalizedError {
             "Reminders list not found: \(name)"
         case .reminderNotFound(let id):
             "Reminder not found: \(id)"
+        case .listReadOnly(let name):
+            "The Reminders list '\(name)' cannot be changed."
+        case .invalidArguments(let detail):
+            "Invalid Reminder: \(detail)"
         }
     }
 }
 
-/// Read access to Apple Reminders. The app implements it on EventKit; ``FakeRemindersClient`` stands in for tests.
+/// Access to Apple Reminders. The app implements it on EventKit; ``FakeRemindersClient`` stands in for tests.
 ///
-/// Every read spans all lists unless the query names some. Writes arrive with #78.
+/// Every read spans all lists unless the query names some. Writes go through ``WriteToolRegistry``, so they are
+/// governed like every other Write; complete, un-complete, reschedule and edit arrive with #79.
 public protocol RemindersClient: Sendable {
     /// Every Reminders list in every account.
     func lists() async throws -> [RemindersList]
@@ -319,4 +405,13 @@ public protocol RemindersClient: Sendable {
     func reminders(matching query: ReminderQuery) async throws -> [Reminder]
     /// One Reminder by its external or local identifier.
     func reminder(identifier: String) async throws -> Reminder
+
+    /// The list called `title` (ignoring case) that Zwei may change, created in the iCloud account if there is none.
+    func ensureList(titled title: String) async throws -> RemindersList
+    /// Creates a Reminder and returns it as saved, with its identifiers.
+    func createReminder(_ draft: ReminderDraft) async throws -> Reminder
+    /// Deletes a Reminder by its external or local identifier (the Undo of a create).
+    func deleteReminder(identifier: String) async throws
+    /// The Reminder's current ``Reminder/fingerprint``, for Confirm to see whether it changed since its Proposal.
+    func fingerprint(identifier: String) async throws -> String
 }

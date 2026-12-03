@@ -17,6 +17,10 @@ import ZweiDomain
         #expect(WriteKind.githubSetLabels.supportsUndo)
         #expect(WriteKind.xBookmark.supportsUndo)
         #expect(WriteKind.xRemoveBookmark.supportsUndo)
+        for kind in [WriteKind.remindersCreate, .remindersComplete, .remindersUncomplete, .remindersReschedule,
+                     .remindersEdit, .remindersDelete] {
+            #expect(kind.supportsUndo)
+        }
 
         // Never undoable: sent mail and public posts/comments.
         #expect(!WriteKind.gmailSend.supportsUndo)

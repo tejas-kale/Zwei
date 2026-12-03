@@ -357,17 +357,56 @@ struct SettingsView: View {
                     }
                 }
             }
+            if model.remindersAccess == .connected {
+                Picker(
+                    "Zwei list",
+                    selection: Binding(
+                        get: { model.remindersZweiListID ?? "" },
+                        set: { id in
+                            if let list = model.remindersLists.first(where: { $0.id == id }) {
+                                model.updateRemindersZweiList(list)
+                            }
+                        })
+                ) {
+                    if !model.remindersLists.contains(where: { $0.id == model.remindersZweiListID }) {
+                        Text(AppModel.savedRemindersZweiListTitle).tag(model.remindersZweiListID ?? "")
+                    }
+                    ForEach(model.remindersLists) { list in
+                        Text(list.accountTitle.isEmpty ? list.title : "\(list.title) (\(list.accountTitle))").tag(list.id)
+                    }
+                }
+                DatePicker(
+                    "Default nudge time",
+                    selection: Binding(
+                        get: { Self.time(ofMinutes: model.remindersNudgeMinutes) },
+                        set: { model.updateRemindersNudgeMinutes(Self.minutes(of: $0)) }),
+                    displayedComponents: .hourAndMinute
+                )
+            }
         } header: {
             Text("Reminders")
         } footer: {
             switch model.remindersAccess {
             case .denied, .revoked:
                 Text("Zwei needs full access to Reminders. Turn it on for Zwei in System Settings → Privacy & Security → Reminders, then come back here.")
-            default:
-                Text("Zwei reads every Apple Reminders list on this device. It asks for full Reminders access when you connect.")
+            case .connected:
+                Text("Zwei reads every Apple Reminders list on this device and sets Reminders in the Zwei list unless you name another. A Reminder with a date but no time is due at the default nudge time.")
+            case .notConnected:
+                Text("Zwei reads every Apple Reminders list on this device. It asks for full Reminders access when you connect, and makes a Zwei list in iCloud Reminders if there is none.")
             }
         }
         .onAppear { model.refreshRemindersAccess() }
+        .task(id: model.remindersAccess) { await model.refreshRemindersLists() }
+    }
+
+    /// Today at `minutes` after midnight, for the nudge time picker.
+    private static func time(ofMinutes minutes: Int) -> Date {
+        Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date()
+    }
+
+    private static func minutes(of date: Date) -> Int {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (parts.hour ?? 9) * 60 + (parts.minute ?? 0)
     }
 
     private var xSection: some View {

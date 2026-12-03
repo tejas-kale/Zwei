@@ -6,6 +6,7 @@ public enum WriteService: String, Hashable, Codable, Sendable, CaseIterable {
     case calendar
     case github
     case x
+    case reminders
 
     public var displayName: String {
         switch self {
@@ -13,6 +14,7 @@ public enum WriteService: String, Hashable, Codable, Sendable, CaseIterable {
         case .calendar: "Google Calendar"
         case .github: "GitHub"
         case .x: "X"
+        case .reminders: "Reminders"
         }
     }
 }
@@ -33,15 +35,23 @@ public enum WriteKind: String, Hashable, Codable, Sendable {
     case xPost
     case xBookmark
     case xRemoveBookmark
+    case remindersCreate
+    case remindersComplete
+    case remindersUncomplete
+    case remindersReschedule
+    case remindersEdit
+    case remindersDelete
 
     /// Whether the service allows undoing this Write for a few minutes after execution.
     ///
-    /// Undo is available for read state, labels, archive, calendar moves and bookmarks; never for sent mail or
-    /// public posts/comments.
+    /// Undo is available for read state, labels, archive, calendar moves, bookmarks and every Reminders Write; never
+    /// for sent mail or public posts/comments. Undoing a Reminders delete recreates the Reminder as a new one.
     public var supportsUndo: Bool {
         switch self {
         case .gmailArchive, .gmailMarkRead, .gmailMarkUnread, .gmailModifyLabels,
-            .calendarMoveEvent, .githubSetLabels, .xBookmark, .xRemoveBookmark:
+            .calendarMoveEvent, .githubSetLabels, .xBookmark, .xRemoveBookmark,
+            .remindersCreate, .remindersComplete, .remindersUncomplete, .remindersReschedule, .remindersEdit,
+            .remindersDelete:
             true
         case .gmailSend, .xPost, .githubAddComment,
             .calendarCreateEvent, .calendarDeleteEvent, .githubUpdateIssueState:
