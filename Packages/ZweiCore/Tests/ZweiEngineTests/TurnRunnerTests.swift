@@ -28,7 +28,30 @@ import ZweiSource
         #expect(shown.contains { !$0.isEmpty && $0 != answer })
         #expect(shown.allSatisfy { answer.hasPrefix($0) })
         #expect(shown.last == answer)
-        #expect(gemini.receivedPrompts == ["Hi"])
+        #expect(gemini.receivedMessages == ["Hi"])
+    }
+
+    @Test func eachTurnsMessageCarriesTheCurrentDateWeekdayTimeAndTimeZone() async throws {
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(.text("Friday is 4 December."))
+        let source = try SourceStore.open(at: nil, device: EngineHarness.device)
+        // Thursday 3 December 2026, 12:00 UTC, which is 13:00 in Berlin.
+        let now = ISO8601DateFormatter().date(from: "2026-12-03T12:00:00Z")!
+        let engine = try await TurnRunner.open(
+            TurnRunner.Configuration(
+                source: source, providers: .scripted([gemini]), clock: { now },
+                timeZone: TimeZone(identifier: "Europe/Berlin")!))
+        defer { Task { try? await engine.close() } }
+
+        _ = try await engine.send("Which date is Friday?")
+        _ = try await eventually(.seconds(10)) { try source.newest(10).last { $0.kind == .reply } }
+
+        #expect(
+            gemini.receivedPrompts == [
+                "[Now: Thursday 3 December 2026, 13:00, Europe/Berlin (UTC+01:00)]\n\nWhich date is Friday?"
+            ])
+        // Source keeps the message as written.
+        #expect(try source.newest(10).first { $0.kind == .message }?.text == "Which date is Friday?")
     }
 
     @Test func aReplyIsOnlyInSourceOnceItsTurnEnds() async throws {
@@ -69,7 +92,7 @@ import ZweiSource
         _ = try await harness.settledReply(number: 2)
 
         #expect(
-            gemini.requests.last?.transcript.map(\.text) == [
+            gemini.requests.last?.texts == [
                 "Hello", "Noted.", "I parked on level 3", "Got it.", "Where did I park?",
             ])
     }
@@ -90,7 +113,7 @@ import ZweiSource
         _ = try await harness.settledReply(number: 2)
 
         #expect(
-            gemini.requests.last?.transcript.map(\.text) == ["One", "Meanwhile on the Mac", "First.", "Two"])
+            gemini.requests.last?.texts == ["One", "Meanwhile on the Mac", "First.", "Two"])
     }
 
     @Test func entriesAddedElsewhereReachTheEventStream() async throws {

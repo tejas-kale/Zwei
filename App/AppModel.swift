@@ -36,6 +36,8 @@ final class AppModel {
     private(set) var hasNewer = false
     /// Pending scroll target after jumping from the palette.
     private(set) var jumpRequest: JumpRequest?
+    /// A `zwei://` link opened before Source was, shown once it is.
+    private var pendingLink: ZweiLink?
     /// Entry selected via "Show in Library", for the Library screen to focus once it lands.
     var libraryFocusEntryID: EntryID?
     /// The reply of the Turn running on this device, if any.
@@ -111,6 +113,17 @@ final class AppModel {
     private(set) var isCalendarConnected = false
     private(set) var needsGoogleReconsent = false
     private(set) var isConnectingGmail = false
+    /// Apple Reminders on EventKit (in the app, not the package). Asks for full access only when you connect it.
+    private let remindersClient = EventKitRemindersClient()
+    /// Reminders access as Settings → Connectors shows it.
+    private(set) var remindersAccess: RemindersAccess = .notConnected
+    private(set) var isConnectingReminders = false
+    /// Lists Zwei may write to, for the Zwei list picker (empty until Reminders is connected).
+    private(set) var remindersLists: [RemindersList] = []
+    /// The Zwei list chosen in Settings, by its id on this device.
+    private(set) var remindersZweiListID: String? = AppModel.savedRemindersZweiListID
+    /// The default nudge time, in minutes after midnight.
+    private(set) var remindersNudgeMinutes: Int = AppModel.savedRemindersNudgeMinutes
 
     init(geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live) {
         let defaults = UserDefaults.standard
@@ -217,6 +230,10 @@ final class AppModel {
                 }
             }
             await alertDelivery.start(alertDelegate)
+            if let link = pendingLink {
+                pendingLink = nil
+                await show(link)
+            }
             #if os(macOS) && ZWEI_CLOUDKIT
                 macPresenceLoop = Task {
                     while !Task.isCancelled {
@@ -229,6 +246,7 @@ final class AppModel {
             await refreshGoogleConnectionStatus()
             isXConnected = (try? await KeychainXTokenStore().load()) != nil
             isGitHubConnected = (try? await KeychainGitHubTokenStore().load()) != nil
+            refreshRemindersAccess()
             await openEngine()
         } catch {
             lastError = "Zwei could not start: \(error)"
@@ -607,6 +625,34 @@ final class AppModel {
         }
     }
 
+    /// Opens a `zwei://` link, such as a Reminder's link back to the Chat: shows that Source entry in the Chat,
+    /// loading the window around it if it is outside the one loaded. Other `zwei://` routes (X's OAuth callback,
+    /// which its sign-in session takes) are left alone.
+    func open(_ url: URL) {
+        guard let link = ZweiLink(url: url) else { return }
+        guard isReady else {
+            pendingLink = link
+            return
+        }
+        Task { await show(link) }
+    }
+
+    private func show(_ link: ZweiLink) async {
+        guard let source else { return }
+        switch link {
+        case .entry(let id):
+            // The entry may have been written on the other device and not have arrived yet.
+            if (try? source.entry(id)) == nil { try? await sync?.fetchChanges() }
+            guard let entry = try? source.entry(id), !entry.isForgotten else {
+                lastError = "That message is not in the Chat on this device (it may have been forgotten)."
+                return
+            }
+            // An Item shows folded onto its tool call, so the tool call is where to scroll.
+            let target = entry.kind == .item ? (entry.target ?? id) : id
+            jump(to: target)
+        }
+    }
+
     /// Returns the Chat to the newest page of Source.
     func jumpToLatest() {
         guard let source else { return }
@@ -972,6 +1018,63 @@ final class AppModel {
         await setGitHubToken("")
     }
 
+    /// Re-reads Reminders access, so a revoke in System Settings shows when Zwei comes back to the front.
+    func refreshRemindersAccess() {
+        remindersAccess = remindersClient.access
+    }
+
+    /// Connects Reminders: asks for full Reminders access (the system prompts only the first time), then makes the
+    /// Zwei list in iCloud Reminders if it is missing.
+    func connectReminders() async {
+        isConnectingReminders = true
+        defer { isConnectingReminders = false }
+        do {
+            remindersAccess = try await remindersClient.connect()
+            guard remindersAccess == .connected else { return }
+            let lists = try await remindersClient.lists()
+            if let id = Self.savedRemindersZweiListID, let chosen = lists.first(where: { $0.id == id }) {
+                updateRemindersZweiList(chosen)
+            } else {
+                let zweiList = try await remindersClient.ensureList(titled: Self.savedRemindersZweiListTitle)
+                updateRemindersZweiList(zweiList)
+            }
+            await refreshRemindersLists()
+        } catch {
+            remindersAccess = remindersClient.access
+            lastError = "Could not connect Reminders: \(error.localizedDescription)"
+        }
+    }
+
+    /// Re-reads the lists the Zwei list picker offers: those Zwei may write to.
+    func refreshRemindersLists() async {
+        guard remindersAccess == .connected else {
+            remindersLists = []
+            return
+        }
+        remindersLists = ((try? await remindersClient.lists()) ?? []).filter(\.allowsModifications)
+    }
+
+    /// Saves the Zwei list: where Reminders go unless a message names another list. Takes effect at once.
+    func updateRemindersZweiList(_ list: RemindersList) {
+        remindersZweiListID = list.id
+        UserDefaults.standard.set(list.id, forKey: Self.remindersZweiListIDKey)
+        UserDefaults.standard.set(list.title, forKey: Self.remindersZweiListTitleKey)
+    }
+
+    /// Saves the default nudge time (minutes after midnight). Takes effect at once.
+    func updateRemindersNudgeMinutes(_ minutes: Int) {
+        let clamped = min(24 * 60 - 1, max(0, minutes))
+        remindersNudgeMinutes = clamped
+        UserDefaults.standard.set(clamped, forKey: Self.remindersNudgeMinutesKey)
+    }
+
+    /// Disconnects Reminders on this device. Zwei stops reading them; the system permission stays as it is.
+    func disconnectReminders() {
+        remindersClient.disconnect()
+        remindersLists = []
+        refreshRemindersAccess()
+    }
+
     /// Disconnects Google (Gmail and Calendar) and removes its tokens from the Keychain.
     func disconnectGmail() async {
         do {
@@ -1133,13 +1236,16 @@ extension AppModel {
             gmail: gmailClient as? any GmailWriteClient,
             calendar: calendarClient as? any CalendarWriteClient,
             github: githubClient,
-            x: xClient
+            x: xClient,
+            reminders: remindersClient,
+            remindersSettings: { AppModel.remindersWriteSettings }
         )
         return TurnRunner.Configuration(
             source: source,
             providers: .gemini(apiKey: geminiKey),
             tools: GmailTools.tools(client: gmailClient)
                 + CalendarTools.tools(client: calendarClient)
+                + RemindersTools.tools(client: remindersClient)
                 + XTools.make(
                     client: xClient,
                     postsReadCap: { AppModel.xPostsReadCap }
@@ -1196,6 +1302,38 @@ extension AppModel {
 
     private static func formatBudgetInput(_ value: Double) -> String {
         value.rounded() == value ? String(Int(value)) : String(format: "%.2f", value)
+    }
+
+    nonisolated static let remindersZweiListIDKey = "remindersZweiListID"
+    nonisolated static let remindersZweiListTitleKey = "remindersZweiListTitle"
+    nonisolated static let remindersNudgeMinutesKey = "remindersNudgeMinutes"
+
+    /// The Zwei list's id on this device, as chosen in Settings (or made on Connect).
+    nonisolated static var savedRemindersZweiListID: String? {
+        UserDefaults.standard.string(forKey: remindersZweiListIDKey).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The Zwei list's name: "Zwei" unless another list was chosen.
+    nonisolated static var savedRemindersZweiListTitle: String {
+        UserDefaults.standard.string(forKey: remindersZweiListTitleKey).flatMap { $0.isEmpty ? nil : $0 }
+            ?? RemindersWriteSettings.defaultListTitle
+    }
+
+    /// The default nudge time in minutes after midnight; 09:00 unless changed.
+    nonisolated static var savedRemindersNudgeMinutes: Int {
+        (UserDefaults.standard.object(forKey: remindersNudgeMinutesKey) as? Int) ?? 9 * 60
+    }
+
+    /// What Reminders Writes read at each create: the Zwei list and the default nudge time, in this device's zone.
+    nonisolated static var remindersWriteSettings: RemindersWriteSettings {
+        let minutes = savedRemindersNudgeMinutes
+        return RemindersWriteSettings(
+            zweiListID: savedRemindersZweiListID,
+            zweiListTitle: savedRemindersZweiListTitle,
+            nudgeHour: minutes / 60,
+            nudgeMinute: minutes % 60,
+            timeZone: .current
+        )
     }
 
     /// Maximum X posts read per user request, as set in Settings. Takes effect immediately.

@@ -6,7 +6,7 @@ public enum CallKind: Hashable, Codable, Sendable {
     case gemini(brain: Brain)
     /// A Decision-1 Routing call (`gemini-decision-1`).
     case routing
-    /// A connected service call (Gmail, Calendar, GitHub, X), including Watch polls.
+    /// A connected service call (Gmail, Calendar, GitHub, X, Reminders), including Watch polls.
     case connector(service: String, operation: String)
 
     /// The Brain if this was a Gemini Brain call.

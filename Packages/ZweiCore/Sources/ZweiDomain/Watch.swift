@@ -4,7 +4,7 @@ import Foundation
 /// What a Watch Workflow watches (§5.13–5.14): one service, a plain sentence for you ("Emails from Anna to me") and
 /// the service's own filter (`from:anna to:me`) that code applies to what the poll finds, at no Gemini cost.
 public struct WatchSpec: Hashable, Codable, Sendable {
-    /// Gmail, Calendar and GitHub only: X charges per read.
+    /// Gmail, Calendar and GitHub only: X charges per read, and Reminders nudge by their own alarms.
     public static let supportedServices: [String] = ["gmail", "calendar", "github"]
 
     public var service: String

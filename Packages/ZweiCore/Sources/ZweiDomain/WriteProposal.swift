@@ -6,6 +6,7 @@ public enum WriteService: String, Hashable, Codable, Sendable, CaseIterable {
     case calendar
     case github
     case x
+    case reminders
 
     public var displayName: String {
         switch self {
@@ -13,6 +14,7 @@ public enum WriteService: String, Hashable, Codable, Sendable, CaseIterable {
         case .calendar: "Google Calendar"
         case .github: "GitHub"
         case .x: "X"
+        case .reminders: "Reminders"
         }
     }
 }
@@ -33,15 +35,23 @@ public enum WriteKind: String, Hashable, Codable, Sendable {
     case xPost
     case xBookmark
     case xRemoveBookmark
+    case remindersCreate
+    case remindersComplete
+    case remindersUncomplete
+    case remindersReschedule
+    case remindersEdit
+    case remindersDelete
 
     /// Whether the service allows undoing this Write for a few minutes after execution.
     ///
-    /// Undo is available for read state, labels, archive, calendar moves and bookmarks; never for sent mail or
-    /// public posts/comments.
+    /// Undo is available for read state, labels, archive, calendar moves, bookmarks and every Reminders Write; never
+    /// for sent mail or public posts/comments. Undoing a Reminders delete recreates the Reminder as a new one.
     public var supportsUndo: Bool {
         switch self {
         case .gmailArchive, .gmailMarkRead, .gmailMarkUnread, .gmailModifyLabels,
-            .calendarMoveEvent, .githubSetLabels, .xBookmark, .xRemoveBookmark:
+            .calendarMoveEvent, .githubSetLabels, .xBookmark, .xRemoveBookmark,
+            .remindersCreate, .remindersComplete, .remindersUncomplete, .remindersReschedule, .remindersEdit,
+            .remindersDelete:
             true
         case .gmailSend, .xPost, .githubAddComment,
             .calendarCreateEvent, .calendarDeleteEvent, .githubUpdateIssueState:
@@ -211,6 +221,36 @@ public enum ProposalState: Hashable, Sendable {
     }
 }
 
+/// A stricter rule for how the message must name a Write's target, for Writes whose target is an Item read in the
+/// same Turn (a Reminder, say). With it, only that Item counts: target hints do not.
+public struct WriteTargetNaming: Hashable, Sendable {
+    /// The message must point at this Item more clearly than at any other Item of its kind read in the Turn (by the
+    /// words of their titles it contains); otherwise the target is ambiguous and the Write becomes a Proposal that
+    /// names the Item Zwei means.
+    public var mustBeUnambiguous: Bool
+    /// The label of an Item detail that says where the Item lives (for a Reminder, "List").
+    public var scopeLabel: String?
+    /// The values of that detail where a loose mention (one word of the title) is enough, such as the Zwei list.
+    /// An Item elsewhere is changed at once only when the message names its whole title or the detail's value.
+    public var looseScopeValues: [String]
+    /// What the scope is called (for a Reminder, "list"). When set, the message names the scope only by naming it as
+    /// one: "my Reminders list", "in Reminders", "on my Shopping list". A scope whose value is an everyday word (Apple's
+    /// default list is called "Reminders") is not named merely because the message contains that word.
+    public var scopeNoun: String?
+
+    public init(
+        mustBeUnambiguous: Bool = true,
+        scopeLabel: String? = nil,
+        looseScopeValues: [String] = [],
+        scopeNoun: String? = nil
+    ) {
+        self.mustBeUnambiguous = mustBeUnambiguous
+        self.scopeLabel = scopeLabel
+        self.looseScopeValues = looseScopeValues
+        self.scopeNoun = scopeNoun
+    }
+}
+
 /// Preview metadata extracted from a Write tool's arguments for permission checks and Proposal cards.
 public struct WriteOperationPreview: Hashable, Sendable {
     public var summary: String
@@ -221,6 +261,9 @@ public struct WriteOperationPreview: Hashable, Sendable {
     public var materialFields: [String]
     /// Human-readable target hints (e.g. recipient address, repo name, issue number) for message matching.
     public var targetHints: [String]
+    /// When set, the target must be the Item read in this Turn whose service ID is ``targetServiceID``, named by the
+    /// message as this rule says.
+    public var targetNaming: WriteTargetNaming?
 
     public init(
         summary: String,
@@ -228,7 +271,8 @@ public struct WriteOperationPreview: Hashable, Sendable {
         targetServiceID: String? = nil,
         targetSecondaryID: String? = nil,
         materialFields: [String] = [],
-        targetHints: [String] = []
+        targetHints: [String] = [],
+        targetNaming: WriteTargetNaming? = nil
     ) {
         self.summary = summary
         self.details = details
@@ -236,6 +280,7 @@ public struct WriteOperationPreview: Hashable, Sendable {
         self.targetSecondaryID = targetSecondaryID
         self.materialFields = materialFields
         self.targetHints = targetHints
+        self.targetNaming = targetNaming
     }
 }
 
@@ -250,6 +295,10 @@ public struct WriteToolSpec: Sendable {
     public var requiresExplicitContent: Bool
     /// Builds a preview of what the Write will do from its raw tool arguments.
     public var preview: @Sendable ([String: String]) -> WriteOperationPreview
+    /// Fills in arguments the Write takes from its Turn rather than from the model, such as a Reminder's link back to
+    /// where it came from. Applied before the Write runs and before a Proposal holds it, so Confirm and Undo see the
+    /// same arguments. What it adds is never material: permission is checked on the model's own arguments.
+    public var completeArguments: (@Sendable ([String: String], ToolContext) -> [String: String])?
 
     public init(
         service: WriteService,
@@ -263,5 +312,14 @@ public struct WriteToolSpec: Sendable {
         self.actionVerbs = actionVerbs
         self.requiresExplicitContent = requiresExplicitContent
         self.preview = preview
+    }
+
+    /// This spec, with ``completeArguments`` set.
+    public func completingArguments(
+        _ complete: @escaping @Sendable ([String: String], ToolContext) -> [String: String]
+    ) -> WriteToolSpec {
+        var spec = self
+        spec.completeArguments = complete
+        return spec
     }
 }

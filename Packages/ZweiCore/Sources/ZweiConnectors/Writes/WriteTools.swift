@@ -1,12 +1,16 @@
 import Foundation
 import ZweiDomain
 
-/// Executes confirmed Write operations, Undo actions and target fingerprint re-reads across all four connectors.
+/// Executes confirmed Write operations, Undo actions and target fingerprint re-reads across every Write connector.
 public struct WriteToolRegistry: Sendable {
     public var gmail: (any GmailWriteClient)?
     public var calendar: (any CalendarWriteClient)?
     public var github: (any GitHubWriteClient)?
     public var x: (any XWriteClient)?
+    public var reminders: (any RemindersClient)?
+    /// The Reminders connector's settings (Zwei list, default nudge time), read at each Reminders Write so a change
+    /// in Settings applies at once.
+    public var remindersSettings: @Sendable () -> RemindersWriteSettings
     public var undoWindow: TimeInterval
 
     public init(
@@ -14,12 +18,16 @@ public struct WriteToolRegistry: Sendable {
         calendar: (any CalendarWriteClient)? = nil,
         github: (any GitHubWriteClient)? = nil,
         x: (any XWriteClient)? = nil,
+        reminders: (any RemindersClient)? = nil,
+        remindersSettings: @escaping @Sendable () -> RemindersWriteSettings = { RemindersWriteSettings() },
         undoWindow: TimeInterval = WriteUndoRecord.defaultWindow
     ) {
         self.gmail = gmail
         self.calendar = calendar
         self.github = github
         self.x = x
+        self.reminders = reminders
+        self.remindersSettings = remindersSettings
         self.undoWindow = undoWindow
     }
 
@@ -39,12 +47,15 @@ public struct WriteToolRegistry: Sendable {
         if x != nil {
             result.append(contentsOf: xWriteTools(now: now))
         }
+        if reminders != nil {
+            result.append(contentsOf: remindersWriteTools(now: now))
+        }
         return result
     }
 
     /// System-prompt guidance included when Write tools are registered.
     public static let guidance =
-        "Write tools change things at Gmail, Google Calendar, GitHub and X. Only call a Write tool when the user asked for it; if anything material is unclear or guessed, your Write call will be placed in a Proposal card for the user to Confirm, Cancel or revise."
+        "Write tools change things at Gmail, Google Calendar, GitHub, X and Apple Reminders. Only call a Write tool when the user asked for it; if anything material is unclear or guessed, your Write call will be placed in a Proposal card for the user to Confirm, Cancel or revise."
 
     /// Re-reads the remote target to compute its current fingerprint before executing a confirmed Proposal.
     public func currentFingerprint(for ref: WriteTargetReference) async throws -> String? {
@@ -63,6 +74,9 @@ public struct WriteToolRegistry: Sendable {
         case .x:
             guard let x else { return nil }
             return try await x.fetchPostFingerprint(postID: ref.serviceID)
+        case .reminders:
+            guard let reminders else { return nil }
+            return try await reminders.fingerprint(identifier: ref.serviceID)
         }
     }
 
@@ -357,6 +371,11 @@ public struct WriteToolRegistry: Sendable {
                 : nil
             return WriteExecutionResult(
                 id: writeID, summary: "Removed bookmark on X post \(postID)", url: receipt.url, succeeded: true, undo: undo)
+
+        case let name where name.hasPrefix(Self.remindersToolPrefix):
+            return try await performReminders(
+                toolName: name, arguments: arguments, writeID: writeID, now: now, expiresAt: expiresAt,
+                allowUndoGeneration: allowUndoGeneration)
 
         default:
             throw NSError(
@@ -760,7 +779,7 @@ public struct WriteToolRegistry: Sendable {
         ]
     }
 
-    private func makeTool(
+    func makeTool(
         name: String,
         description: String,
         parameters: [String: String],
@@ -768,24 +787,27 @@ public struct WriteToolRegistry: Sendable {
         now: @escaping @Sendable () -> Date
     ) -> ChatTool {
         let registry = self
-        return ChatTool(name: name, description: description, parameters: parameters, writeSpec: spec) { arguments in
-            let outcome = try await registry.perform(
-                toolName: name, arguments: arguments, writeID: UUID(), now: now())
-            let linkText = outcome.url.map { " (\($0.absoluteString))" } ?? ""
-            return ChatToolOutput(
-                text: "\(outcome.summary)\(linkText)",
-                writeExecution: outcome
-            )
-        }
+        return ChatTool(
+            name: name, description: description, parameters: parameters, writeSpec: spec,
+            executeOutput: { arguments, context in
+                let completed = spec.completeArguments?(arguments, context) ?? arguments
+                let outcome = try await registry.perform(
+                    toolName: name, arguments: completed, writeID: UUID(), now: now())
+                let linkText = outcome.url.map { " (\($0.absoluteString))" } ?? ""
+                return ChatToolOutput(
+                    text: "\(outcome.summary)\(linkText)",
+                    writeExecution: outcome
+                )
+            })
     }
 
     // MARK: Helpers
 
-    private func required(_ arguments: [String: String], _ key: String) -> String {
+    func required(_ arguments: [String: String], _ key: String) -> String {
         (arguments[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func nonEmpty(_ value: String?) -> String? {
+    func nonEmpty(_ value: String?) -> String? {
         let trimmed = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }

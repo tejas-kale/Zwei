@@ -189,6 +189,7 @@ struct SpendView: View {
                             Text("All Connectors").tag(String?.none)
                             Text("Gmail").tag(String?.some("gmail"))
                             Text("Calendar").tag(String?.some("calendar"))
+                            Text("Reminders").tag(String?.some("reminders"))
                             Text("GitHub").tag(String?.some("github"))
                             Text("X").tag(String?.some("x"))
                         }

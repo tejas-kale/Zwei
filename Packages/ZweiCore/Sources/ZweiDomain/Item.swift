@@ -11,6 +11,7 @@ public struct ItemService: RawRepresentable, Hashable, Codable, Sendable, Custom
     public static let github = ItemService(rawValue: "github")
     public static let x = ItemService(rawValue: "x")
     public static let calendar = ItemService(rawValue: "calendar")
+    public static let reminders = ItemService(rawValue: "reminders")
 }
 
 /// What kind of thing an Item represents within its service. Open-ended.
@@ -28,6 +29,7 @@ public struct ItemKind: RawRepresentable, Hashable, Codable, Sendable, CustomStr
     public static let list = ItemKind(rawValue: "list")
     public static let event = ItemKind(rawValue: "event")
     public static let attachment = ItemKind(rawValue: "attachment")
+    public static let reminder = ItemKind(rawValue: "reminder")
 }
 
 /// Deterministic identity of one stored version of an Item's full text.

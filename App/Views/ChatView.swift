@@ -17,6 +17,7 @@ struct ChatView: View {
     @State private var showingPalette = false
     @State private var selectedEntryID: EntryID?
     @State private var highlightedEntryID: EntryID?
+    @State private var visibleJump: AppModel.JumpRequest?
     #if os(iOS)
         @State private var timeRevealOffset: CGFloat = 0
     #endif
@@ -90,12 +91,26 @@ struct ChatView: View {
                                     onConfirmWorkflow: { model.confirmWorkflowDraft(entry.id) }
                                 )
                                 .id(entry.id)
+                                .overlay {
+                                    if let request = model.jumpRequest, request.entryID == entry.id {
+                                        Color.clear
+                                            .allowsHitTesting(false)
+                                            .accessibilityHidden(true)
+                                            .onScrollVisibilityChange(threshold: 0.1) { visible in
+                                                if visible { visibleJump = request }
+                                            }
+                                            .id(request.nonce)
+                                    }
+                                }
                             }
                         }
-                        if model.hasNewer {
+                        // Wait for the jump to become visible before paging past its newly loaded window.
+                        if model.hasNewer, visibleJump == model.jumpRequest {
                             ProgressView()
                                 .frame(maxWidth: .infinity)
-                                .onAppear { model.loadNewer() }
+                                .onScrollVisibilityChange { visible in
+                                    if visible { model.loadNewer() }
+                                }
                         }
                         if let reply = model.inFlight, !model.hasNewer {
                             InFlightRow(
@@ -117,6 +132,7 @@ struct ChatView: View {
                     .padding(.vertical, 24)
                 }
                 .defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(model.jumpRequest == nil ? .bottom : .top, for: .initialOffset)
                 .scrollDismissesKeyboard(.interactively)
                 #if os(iOS)
                     .simultaneousGesture(
@@ -157,19 +173,21 @@ struct ChatView: View {
                         proxy.scrollTo(Self.bottom, anchor: .bottom)
                     }
                 }
-                .onChange(of: model.jumpRequest) { _, request in
-                    guard let request else { return }
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        proxy.scrollTo(request.entryID, anchor: .center)
+                .task(id: model.jumpRequest?.nonce) {
+                    highlightedEntryID = nil
+                    // Let the scroll view lay out the replacement window before positioning it.
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    guard let request = model.jumpRequest else {
+                        proxy.scrollTo(Self.bottom, anchor: .bottom)
+                        return
                     }
+                    proxy.scrollTo(request.entryID, anchor: .center)
                     highlightedEntryID = request.entryID
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        if highlightedEntryID == request.entryID {
-                            withAnimation(.easeOut(duration: 0.3)) {
-                                highlightedEntryID = nil
-                            }
-                        }
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.3)) {
+                        highlightedEntryID = nil
                     }
                 }
 

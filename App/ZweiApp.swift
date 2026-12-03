@@ -39,6 +39,14 @@ struct ZweiApp: App {
                         source: { try AppModel.liveSource() },
                         configuration: { source, key in model.liveConfiguration(source: source, geminiKey: key) })
                 }
+                // zwei:// links (a Reminder's link back to the Chat) open here, in the window already open.
+                .onOpenURL { url in
+                    #if os(macOS)
+                        NSApp.activate()
+                    #endif
+                    model.open(url)
+                }
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .onChange(of: scenePhase) { _, newPhase in
                     #if os(iOS)
                         PostAlerts.setPhoneForeground(newPhase == .active)
@@ -48,6 +56,7 @@ struct ZweiApp: App {
                         model.bookWorkflowBackgroundTask()
                     } else if newPhase == .active {
                         Task { await PostAlerts.register() }
+                        model.refreshRemindersAccess()
                         model.catchUpWorkflows(checkWatches: true)
                     }
                 }

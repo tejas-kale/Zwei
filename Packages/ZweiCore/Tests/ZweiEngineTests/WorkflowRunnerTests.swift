@@ -156,6 +156,15 @@ import ZweiSource
         #expect(!tuesdayPrompt.contains("Monday."), "\(tuesdayPrompt)")
     }
 
+    @Test func aRunsPromptGivesTheCurrentDateWeekdayTimeAndTimeZone() async throws {
+        let setup = try setUp(workflow: brief(connectors: []))
+        setup.gemini.script(.text("Brief."))
+        setup.clock.set(at(2, 8, 5))
+        _ = await setup.runner.runDue()
+        let prompt = try #require(setup.gemini.requests.first?.transcript.first?.text)
+        #expect(prompt.contains("[Now: Wednesday 2 December 2026, 08:05, Europe/Berlin (UTC+01:00)]"), "\(prompt)")
+    }
+
     @Test func aMissedDayIsCoveredByOneLateRun() async throws {
         let setup = try setUp(workflow: brief(connectors: []))
         setup.gemini.script(.text("Catch-up."))

@@ -112,7 +112,7 @@ public struct Workflow: Hashable, Sendable, Identifiable {
         get { if case .schedule(let value) = trigger { return value }; return nil }
         set { if let newValue { trigger = .schedule(newValue) } }
     }
-    /// Connector services its Runs may read (`gmail`, `calendar`, `github`, `x`).
+    /// Connector services its Runs may read, from ``connectorServices``.
     public var connectors: [String]
     /// A Brain the Workflow always runs on. Unpinned Runs are routed between Lite and Hydrogen; Neon only when pinned.
     public var pinnedBrain: Brain?
@@ -140,6 +140,19 @@ public struct Workflow: Hashable, Sendable, Identifiable {
         self.pinnedBrain = pinnedBrain
         self.isPaused = isPaused
         self.activeSince = activeSince
+    }
+
+    /// The connectors a Workflow may list, in the order the Workflows screen shows them. Reminders can be read (and
+    /// changes proposed) in a Run, but is not a Watch source (``WatchSpec/supportedServices``).
+    public static let connectorServices: [String] = ["gmail", "calendar", "github", "x", "reminders"]
+
+    /// A connector's name as the Workflows screen shows it: "GitHub", "Reminders".
+    public static func connectorDisplayName(_ service: String) -> String {
+        switch service {
+        case "github": "GitHub"
+        case "x": "X"
+        default: service.capitalized
+        }
     }
 
     /// A plain sentence for the Schedule or the Watch.

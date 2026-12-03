@@ -482,7 +482,7 @@ public actor WorkflowRunner {
         let wasLate = now.timeIntervalSince(due) >= configuration.lateAfter
         var prompt = Self.prompt(
             workflow: workflow, core: try? configuration.notes.core(), earlier: earlier, due: due, wasLate: wasLate,
-            covered: covered)
+            covered: covered, now: now, timeZone: configuration.calendar.timeZone)
         if !matched.isEmpty {
             prompt += "\n\n## Items matched by this Watch\n" + matched.map { "### \($0.title)\n\($0.fullText)" }.joined(separator: "\n\n")
         }
@@ -581,14 +581,21 @@ public actor WorkflowRunner {
                     callSource: callSource, callReference: .run(runID), runAttempt: claim.attempts)
             }
             let usage = Mutex((input: 0, output: 0, cached: 0, peakInput: 0))
+            var sections = [
+                PromptSection("run-guidance", tag: false, text: Self.guidance),
+                PromptSection("reader-guidance", tag: false, text: ReaderTools.guidance),
+                PromptSection("items-guidance", tag: false, text: ReadItemTool.guidance),
+            ]
+            if chatTools.contains(where: { $0.name == "reminders_create" }) {
+                // A Run may end its Post with suggested Reminders, for commitments its reads turned up.
+                sections.append(
+                    PromptSection(
+                        "reminders-suggestions", tag: false, text: WriteToolRegistry.runReminderSuggestionGuidance))
+            }
             let extensions = [
                 Extension(
                     "zwei-workflow-run", tools: kitTools,
-                    sections: [
-                        PromptSection("run-guidance", tag: false, text: Self.guidance),
-                        PromptSection("reader-guidance", tag: false, text: ReaderTools.guidance),
-                        PromptSection("items-guidance", tag: false, text: ReadItemTool.guidance),
-                    ],
+                    sections: sections,
                     hooks: [
                         Hook.beforeTool { call, context in await writes.beforeTool(call, context: context) },
                         Hook.beforeRequest { _, context in
@@ -694,7 +701,8 @@ public actor WorkflowRunner {
         """
 
     static func prompt(
-        workflow: Workflow, core: TopicNote?, earlier: [SourceEntry], due: Date, wasLate: Bool, covered: Int = 1
+        workflow: Workflow, core: TopicNote?, earlier: [SourceEntry], due: Date, wasLate: Bool, covered: Int = 1,
+        now: Date? = nil, timeZone: TimeZone = .current
     ) -> String {
         let time = ISO8601DateFormatter()
         var sections: [String] = []
@@ -709,6 +717,10 @@ public actor WorkflowRunner {
                     + list.joined(separator: "\n\n"))
         }
         var when = "This Run is for \(time.string(from: due))."
+        if let now {
+            // The current time in words, so "today", "Friday" or "overdue" resolve as the user means them.
+            when = TurnRunner.currentTimeNote(now, timeZone: timeZone) + "\n" + when
+        }
         if wasLate {
             when += " It is running late (the Mac was asleep or off): say so briefly in the Post."
         }

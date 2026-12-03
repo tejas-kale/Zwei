@@ -352,7 +352,7 @@ enum CompactionSummarizer {
         sections.append(headerLines.joined(separator: "\n"))
 
         // 3. Re-append the latest `.memoryUpdated` entry if one exists.
-        if let latestUpdate = (try? source.entries(after: nil))?.last(where: { $0.kind == .memoryUpdated }) {
+        if let latestUpdate = (try? source.entries(after: nil))?.last(where: { $0.kind == .memoryUpdated && !$0.isForgotten }) {
             sections.append("[Memory updated]\n\(latestUpdate.text)")
         }
 

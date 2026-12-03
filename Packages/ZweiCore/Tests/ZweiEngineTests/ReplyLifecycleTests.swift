@@ -17,7 +17,7 @@ import ZweiSource
         _ = try await harness.settledReply(number: 2)
 
         #expect(
-            gemini.requests.last?.transcript.map(\.text) == ["My colour is teal", "Teal it is.", "What is my colour?"])
+            gemini.requests.last?.texts == ["My colour is teal", "Teal it is.", "What is my colour?"])
     }
 
     @Test func stoppingKeepsTheTextSoFar() async throws {
@@ -67,7 +67,7 @@ import ZweiSource
             try harness.chat().filter { $0.kind != .post }.map(\.text) == [
                 "One", "First answer.", "Two", "Second answer.",
             ])
-        #expect(gemini.requests.last?.transcript.map(\.text) == ["One", "First answer.", "Two"])
+        #expect(gemini.requests.last?.texts == ["One", "First answer.", "Two"])
     }
 
     @Test func retryNeedsAStoppedOrFailedReply() async throws {
@@ -115,7 +115,7 @@ import ZweiSource
         let reply = try await harness.settledReply()
         #expect(reply.text == "Yes.")
         #expect(reply.target == message.id)
-        #expect(gemini.receivedPrompts == ["Still there?"])
+        #expect(gemini.receivedMessages == ["Still there?"])
     }
 
     @Test func aSecondSendWaitsForTheReplyInFlight() async throws {

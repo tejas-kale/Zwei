@@ -30,6 +30,15 @@ targets:
           - com.tejaskale.zwei.workflows
         UIBackgroundModes:
           - processing
+        # Reminders (design note 0004): full access is asked for only when you connect Reminders in Settings.
+        NSRemindersFullAccessUsageDescription: Zwei reads your Reminders across all lists and can set or change them when you ask or confirm.
+        NSRemindersUsageDescription: Zwei reads your Reminders across all lists and can set or change them when you ask or confirm.
+        # zwei:// links open the Chat at a Source entry (ZweiLink). X's OAuth callback (zwei://oauth/x) uses the same
+        # scheme but is taken by its sign-in session.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.tejaskale.zwei
+            CFBundleURLSchemes:
+              - zwei
     dependencies:
       - package: ZweiCore
         product: ZweiCore
@@ -64,6 +73,7 @@ targets:
       - AppTests
       - App/AppModel.swift
       - App/BackgroundProcessingTask.swift
+      - App/EventKitRemindersClient.swift
       - App/MainAppLoginItem.swift
       - App/PostAlerts.swift
       - App/WebAuthSession.swift

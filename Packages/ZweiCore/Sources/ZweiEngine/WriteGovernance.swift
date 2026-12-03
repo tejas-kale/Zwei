@@ -74,6 +74,11 @@ public enum WritePermissionEvaluator {
         preview: WriteOperationPreview,
         turnItems: [ItemPayload]
     ) -> Bool {
+        if let naming = preview.targetNaming {
+            return isTargetNamed(
+                in: normalizedMessage, by: naming, targetID: preview.targetServiceID, turnItems: turnItems)
+        }
+
         // Direct match against target hints (e.g. message ID, recipient email, repo, #issue, event ID).
         for hint in preview.targetHints {
             let normHint = normalize(hint)
@@ -95,6 +100,59 @@ public enum WritePermissionEvaluator {
         }
 
         return false
+    }
+
+    /// The stricter rule of ``WriteTargetNaming``: the target is the Item read in this Turn with `targetID`, the
+    /// message contains words of its title, no other Item of its kind read in the Turn is matched as well, and an
+    /// Item outside the loose scope is named by its whole title or its scope.
+    private static func isTargetNamed(
+        in normalizedMessage: String,
+        by naming: WriteTargetNaming,
+        targetID: String?,
+        turnItems: [ItemPayload]
+    ) -> Bool {
+        guard let targetID, !targetID.isEmpty,
+            let target = turnItems.last(where: { $0.serviceID == targetID })
+        else { return false }
+        let messageTokens = Set(significantTokens(of: normalizedMessage))
+        func titleMatches(_ item: ItemPayload) -> Int {
+            Set(significantTokens(of: normalize(item.title))).intersection(messageTokens).count
+        }
+        let targetMatches = titleMatches(target)
+        guard targetMatches > 0 else { return false }
+
+        if naming.mustBeUnambiguous {
+            let others = turnItems.filter { $0.kind == target.kind && $0.serviceID != target.serviceID }
+            if others.contains(where: { titleMatches($0) >= targetMatches }) { return false }
+        }
+
+        if let label = naming.scopeLabel {
+            let scope = target.details.first { $0.label == label }?.value ?? ""
+            let isLoose = naming.looseScopeValues.contains { normalize($0) == normalize(scope) }
+            if !isLoose {
+                let titleTokens = Set(significantTokens(of: normalize(target.title)))
+                let wholeTitle = !titleTokens.isEmpty && titleTokens.isSubset(of: messageTokens)
+                let scopeNamed = isScopeNamed(scope, noun: naming.scopeNoun, in: normalizedMessage)
+                guard wholeTitle || scopeNamed else { return false }
+            }
+        }
+        return true
+    }
+
+    /// Whether the message names `scope` (say a Reminders list). With a `noun`, only as one: "in Reminders",
+    /// "my Reminders list", "on my Shopping list"; a bare "Reminders" or "from my reminders" is not naming the list.
+    private static func isScopeNamed(_ scope: String, noun: String?, in normalizedMessage: String) -> Bool {
+        let normalizedScope = normalize(scope)
+        guard !normalizedScope.isEmpty else { return false }
+        guard let noun, !normalize(noun).isEmpty else { return containsPhrase(normalizedScope, in: normalizedMessage) }
+        let name = NSRegularExpression.escapedPattern(for: normalizedScope)
+        let kind = NSRegularExpression.escapedPattern(for: normalize(noun))
+        let pattern = "(?<![a-z0-9])(?:(?:in|on|from) \(name)|\(name) \(kind)s?)(?![a-z0-9])"
+        return normalizedMessage.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func significantTokens(of normalized: String) -> [String] {
+        tokens(from: normalized).filter { $0.count >= 3 && !stopWords.contains($0) }
     }
 
     private static func itemMatchesMessage(_ item: ItemPayload, normalizedMessage: String) -> Bool {
@@ -163,12 +221,15 @@ public enum WritePermissionEvaluator {
         let instruction = message.replacingOccurrences(of: "\"[^\"]*\"|`[^`]*`", with: "", options: .regularExpression)
         let blockers = ["not", "never", "don't", "dont", "do not", "cannot", "can't", "avoid",
                         "without", "unless", "if", "except", "maybe", "perhaps", "whether"]
-        guard !blockers.contains(where: { containsPhrase($0, in: instruction) }) else { return false }
         let polite = "(?:(?:can|could|will|would) you (?:please )?|i (?:want|need) you to |i'd like you to )?"
         return verbs.contains { verb in
             let action = NSRegularExpression.escapedPattern(for: normalize(verb))
             let pattern = "^(?:please )?\(polite)\(action)(?![a-z0-9])"
-            return instruction.range(of: pattern, options: .regularExpression) != nil
+            guard let match = instruction.range(of: pattern, options: .regularExpression) else { return false }
+            // An action can itself contain a negation, as in "mark as not done". Conditions and
+            // negations outside the matched action still prevent an immediate Write.
+            let remainder = String(instruction[match.upperBound...])
+            return !blockers.contains { containsPhrase($0, in: remainder) }
         }
     }
 
@@ -186,6 +247,7 @@ public enum WritePermissionEvaluator {
     private static let stopWords: Set<String> = [
         "the", "and", "for", "from", "with", "that", "this", "last", "email", "mail", "message",
         "event", "calendar", "post", "issue", "please", "com", "org", "net", "all", "my",
+        "reminder", "reminders",
     ]
 }
 
@@ -394,6 +456,8 @@ final class TurnWriteCoordinator: Sendable {
         var turnID: SourceEntryID
         var userMessage: String
         var readItems: [ItemPayload] = []
+        /// The same Items by Item ID, for a Write's ``WriteToolSpec/completeArguments``.
+        var readItemsByID: [SourceEntryID: ItemPayload] = [:]
         var stagedWrites: [WriteOperation] = []
         var directResults: [WriteExecutionResult] = []
     }
@@ -419,10 +483,11 @@ final class TurnWriteCoordinator: Sendable {
         }
     }
 
-    func recordReadItems(_ items: [ItemPayload], in conversation: ConversationID) {
+    func recordReadItems(_ items: [(id: SourceEntryID, payload: ItemPayload)], in conversation: ConversationID) {
         guard !items.isEmpty else { return }
         state.withLock {
-            $0[conversation]?.readItems.append(contentsOf: items)
+            $0[conversation]?.readItems.append(contentsOf: items.map(\.payload))
+            for item in items { $0[conversation]?.readItemsByID[item.id] = item.payload }
         }
     }
 
@@ -449,9 +514,13 @@ final class TurnWriteCoordinator: Sendable {
         }
 
         let arguments = Self.stringArguments(from: call.arguments)
-        let (userMessage, readItems, alreadyStaging) = state.withLock { s -> (String, [ItemPayload], Bool) in
-            guard let turn = s[context.conversationId] else { return ("", [], false) }
-            return (turn.userMessage, turn.readItems, !turn.stagedWrites.isEmpty)
+        let (userMessage, readItems, alreadyStaging, toolContext) = state.withLock {
+            s -> (String, [ItemPayload], Bool, ToolContext?) in
+            guard let turn = s[context.conversationId] else { return ("", [], false, nil) }
+            return (
+                turn.userMessage, turn.readItems, !turn.stagedWrites.isEmpty,
+                ToolContext(turn: turn.turnID, items: turn.readItemsByID)
+            )
         }
 
         // All or nothing: once one Write waits for a Proposal, every later Write in the Turn joins it.
@@ -470,7 +539,10 @@ final class TurnWriteCoordinator: Sendable {
         case .allow:
             return .allow
         case .needsProposal(let reason):
-            let preview = spec.preview(arguments)
+            // The Proposal holds the completed arguments (a Reminder's link back), so Confirm makes the same Write.
+            let stagedArguments =
+                toolContext.flatMap { turnContext in spec.completeArguments?(arguments, turnContext) } ?? arguments
+            let preview = spec.preview(stagedArguments)
             let targetRef = await registry?.captureTargetReference(
                 service: spec.service,
                 serviceID: preview.targetServiceID,
@@ -480,7 +552,7 @@ final class TurnWriteCoordinator: Sendable {
                 service: spec.service,
                 kind: spec.kind,
                 toolName: call.name,
-                arguments: arguments,
+                arguments: stagedArguments,
                 summary: preview.summary,
                 details: preview.details,
                 targetRef: targetRef

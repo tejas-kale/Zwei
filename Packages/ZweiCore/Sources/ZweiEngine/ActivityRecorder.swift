@@ -97,6 +97,7 @@ final class ActivityRecorder: Sendable {
     static func connectorService(for toolName: String) -> String? {
         if toolName.hasPrefix("gmail_") { return "gmail" }
         if toolName.hasPrefix("calendar_") { return "calendar" }
+        if toolName.hasPrefix("reminders_") { return "reminders" }
         if toolName.hasPrefix("github_") { return "github" }
         if toolName.hasPrefix("x_") || toolName.contains("_x_") { return "x" }
         return nil

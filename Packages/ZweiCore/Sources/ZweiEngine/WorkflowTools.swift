@@ -23,7 +23,7 @@ public enum WorkflowTools {
                     "prompt": "What each Run should do, written as an instruction to yourself",
                     "time": "Time of day, 24-hour HH:mm",
                     "days": "\"daily\", \"weekdays\", \"weekends\", or days such as \"mon, thu\"",
-                    "connectors": "Comma-separated connectors it may read: gmail, calendar, github, x; or \"none\"",
+                    "connectors": "Comma-separated connectors it may read: gmail, calendar, github, x, reminders; or \"none\"",
                     "brain": "\"auto\" (routed between Lite and Hydrogen), or \"lite\", \"hydrogen\", \"neon\" to pin",
                 ]
             ) { arguments, context in
@@ -57,10 +57,10 @@ public enum WorkflowTools {
                     "workflow_id": "new, or an existing Workflow id",
                     "name": "Short name",
                     "prompt": "What the Run should do",
-                    "service": "gmail, calendar or github",
+                    "service": "gmail, calendar or github (Reminders and X cannot be watched)",
                     "sentence": "Plain sentence describing the Watch",
                     "filter": "Gmail search, Calendar free text, or GitHub all:true/all:false and participating:true/participating:false (space-separated)",
-                    "connectors": "Comma-separated connectors the Run may read, or none",
+                    "connectors": "Comma-separated connectors the Run may read (gmail, calendar, github, x, reminders), or none",
                     "brain": "auto, lite, hydrogen or neon"
                 ]
             ) { arguments, context in
@@ -68,9 +68,10 @@ public enum WorkflowTools {
                 let previous = requestedID.lowercased() == "new" ? nil : try catalog(source).workflow(id: requestedID)
                 if requestedID.lowercased() != "new", previous == nil { return "No Workflow has that id." }
                 guard let service = nonEmpty(arguments["service"]), let sentence = nonEmpty(arguments["sentence"]),
-                    let filter = arguments["filter"], let watchPoller else { return "Watch preview is unavailable." }
+                    let filter = arguments["filter"] else { return "Watch preview is unavailable." }
                 let spec = WatchSpec(service: service, sentence: sentence, filter: filter)
-                guard spec.isSupported else { return "Only Gmail, Calendar and GitHub can be watched." }
+                guard spec.isSupported else { return unsupportedWatchReply(spec.service) }
+                guard let watchPoller else { return "Watch preview is unavailable." }
                 let previews: [WatchPreviewItem]
                 do { previews = try await watchPoller.preview(spec).map { WatchPreviewItem(title: $0.title, subtitle: $0.subtitle) } }
                 catch { return "Could not preview this Watch: \(error.localizedDescription)" }
@@ -169,12 +170,20 @@ public enum WorkflowTools {
         }
     }
 
+    /// Why a Watch on `service` cannot be drafted. Reminders is no Watch source: its own alarms nudge the user, so a
+    /// Reminder falling due never starts a Run.
+    static func unsupportedWatchReply(_ service: String) -> String {
+        let only = "Only Gmail, Calendar and GitHub can be watched."
+        guard service == "reminders" else { return only }
+        return only
+            + " Reminders cannot be: their own alarms nudge the user. To go through Reminders on a schedule, call draft_workflow with reminders among its connectors."
+    }
+
     static func parseConnectors(_ text: String) -> [String] {
-        let known = ["gmail", "calendar", "github", "x"]
         var seen: [String] = []
         for part in text.lowercased().split(whereSeparator: { $0 == "," || $0 == " " }) {
             let name = String(part)
-            if known.contains(name), !seen.contains(name) { seen.append(name) }
+            if Workflow.connectorServices.contains(name), !seen.contains(name) { seen.append(name) }
         }
         return seen
     }

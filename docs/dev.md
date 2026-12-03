@@ -60,7 +60,7 @@ its seam rather than reaching across.
   `ForgetTarget`: entry, line or note), reading Source through `SourceStore`.
 - **ZweiConnectors**: Gmail, GitHub and X clients, OAuth and Keychain stores, their `ChatTool`s (`GmailTools`,
   `XTools`, `GitHubTools`), and the Gemini key store (`GeminiKeyStore`, `KeychainGeminiKeyStore`). No PiDurableKit:
-  tools are plain `ChatTool`s; the engine adapts them. Items (#53) and Calendar (#54) land here.
+  tools are plain `ChatTool`s; the engine adapts them. Items (#53), Calendar (#54) and Reminders (#77) land here.
 - **ZweiEngine** (`TurnRunner`): the only module that imports PiDurableKit (pinned by commit in `Package.swift`).
   `TurnRunner.open(Configuration(source:providers:brain:callTimeout:tools:connections:))`, intents `send(_:)`,
   `stop()`, `retry()`, reads `source`, `inFlight`, `missingSetup`, and the `events()` stream of `TurnEvent`
@@ -76,7 +76,12 @@ its seam rather than reaching across.
   idle, or almost no cached tokens last time) runs `prepareForCompaction` (the Writer) and compacts before sending;
   `CompactionSummarizer` writes the summary in `beforeCompact` and drops only what `writerCursor` has passed.
   Kit-initiated threshold and overflow compactions also run `prepareForCompaction` in that hook before reading the cursor. Kit
-  entries carry their Source entry's id in `data["zweiSourceID"]`; a Turn's message goes in as kind `zwei.user`.
+  entries carry their Source entry's id in `data["zweiSourceID"]`; a Turn's message goes in as kind `zwei.user`,
+  after a "[Now: Thursday 3 December 2026, 13:00, Europe/Berlin (UTC+01:00)]" line (`TurnRunner.currentTimeNote`,
+  from `Configuration.clock` and `timeZone`) so the model can resolve "Friday"; it goes with the message, not the
+  system text, so the cached prefix stays fixed. Source keeps the message as written. A Run's prompt carries the
+  same line (`WorkflowRunner.Configuration.calendar`'s time zone). Engine tests compare transcripts through
+  `ScriptedRequest.texts` and `ScriptedProvider.receivedMessages`, which drop it.
 - **Writes (#61)**: Write clients and tools live in `ZweiConnectors/Writes/` (`WriteToolRegistry`, with
   `Fake*WriteClient`s for tests); the domain types (`WriteOperation`, `ProposalPayload`, `WriteResultPayload`) in
   `ZweiDomain/WriteProposal.swift`. In ZweiEngine, `WriteGovernance.swift` holds the `beforeTool` check
@@ -119,6 +124,90 @@ its seam rather than reaching across.
   progress after the failure notice is appended. The Mac polls every five minutes while awake; the iPhone checks
   on initial open and foreground reopen if the Mac's last poll is stale. Filter edits reset progress. Watch draft
   cards show the filter and preview; poll Calls and each Workflow Routing Call go to Activity.
+- **Reminders (#77, design note 0004)**: `ZweiConnectors/Reminders/` holds `RemindersClient` (reads: `lists()`,
+  `reminders(matching: ReminderQuery)`, `reminder(identifier:)`), the plain models (`RemindersList`, `Reminder`,
+  `ReminderAlarm`, `ReminderRecurrence`, `RemindersError`) and `FakeRemindersClient`. `ReminderQuery` (lists by id
+  or title, `nil` for every list; completion; inclusive due window; limit) ends every read with `apply(to:)`, so the
+  fake and the adapter filter and order alike. `RemindersTools` (`reminders_list_lists`, `reminders_list`,
+  `reminders_get`) make one Item per Reminder (`ItemService.reminders`, `ItemKind.reminder`), keyed by the external
+  identifier; the full text carries the last-modified date, so each change seen is a new version. Tool calls named
+  `reminders_*` are Calls for service `reminders` at quota cost 0. The EventKit adapter, `App/EventKitRemindersClient`,
+  asks for full access only on Connect (Settings → Connectors → Reminders, which shows connected, denied or revoked
+  with a link to System Settings); Disconnect is a per-device switch in UserDefaults, as the system permission can
+  only be withdrawn in System Settings. The Mac build needs the `personal-information.calendars` sandbox entitlement.
+- **Reminders Writes (#78)**: `WriteService.reminders` and Write kinds `remindersCreate` (built), `remindersComplete`,
+  `remindersUncomplete`, `remindersReschedule`, `remindersEdit`, `remindersDelete` (#79); every one supports Undo.
+  `RemindersClient` gains `ensureList(titled:)`, `createReminder(_: ReminderDraft)`, `deleteReminder(identifier:)` and
+  `fingerprint(identifier:)` (`Reminder.fingerprint`, for Confirm). `WriteToolRegistry(reminders:remindersSettings:)`
+  adds `reminders_create` (`Writes/RemindersWriteTools.swift`); `RemindersWriteSettings` (Zwei list id and name,
+  default nudge time, time zone) is read at each create. Governance is unchanged: the call quotes the message's
+  `date_words` and `time_words`, which are its material fields, so no date (Zwei's suggested date) or a time the
+  message did not give becomes a Proposal, and a date alone takes the default nudge time and runs at once. A named
+  `list` is material too; otherwise the Zwei list (by id, else by name, made if missing). Every create gets an
+  absolute alarm at its due time; the result reads "Reminder set: call Anna, Fri 09:00" and its Undo runs
+  `reminders_delete`. Connect makes the Zwei list; Settings → Connectors → Reminders holds the list picker and the
+  default nudge time (UserDefaults, per device).
+- **Changing Reminders (#79)**: `RemindersClient` gains `completeReminder`, `uncompleteReminder`,
+  `rescheduleReminder(identifier:dueDate:dueIncludesTime:alarms:)` and `editReminder(identifier:title:notes:)`, each
+  returning the Reminder as saved (the fake bumps its last-modified date, so the fingerprint changes). Write tools
+  `reminders_complete`, `reminders_uncomplete`, `reminders_reschedule`, `reminders_edit` and `reminders_delete` take
+  the `reminder_id` the model read in the same Turn. Their previews set `WriteTargetNaming` (ZweiDomain): the
+  evaluator then needs that Item read in the Turn, words of its title in the message, no other Reminder read in the
+  Turn matched as well (else a Proposal naming the one Zwei means), and, for a Reminder outside the Zwei list, its
+  whole title or its list ("List" detail) named. Reschedule quotes date and time words like create; a date alone
+  keeps the Reminder's time of day; absolute alarms move with the due time (one is added at the new due time if it
+  had none); recurrence is left as it is. Confirm re-reads through `fingerprint(identifier:)`, which compares the
+  Reminder's contents without device-local identifiers. Undo:
+  complete ↔ un-complete; reschedule runs `reminders_restore_schedule` (earlier due time and alarms); edit puts the
+  old title and notes back; delete reads the Reminder just before deleting and its Undo, `reminders_recreate`, makes
+  it again from that copy in its list if it still exists, or in the Zwei list. The new Reminder retains the original
+  completion date when available. The two Undo-only tools are never offered to the model.
+- **Recurring Reminders (#80)**: `reminders_create` takes `repeat_rule` (an iCalendar RRULE subset: FREQ, INTERVAL,
+  BYDAY with optional week number such as `1MO`, BYMONTHDAY, BYMONTH, BYSETPOS, COUNT or UNTIL), parsed by
+  `ReminderRecurrenceRule` into `ReminderRecurrence`, and `repeat_words`, the message's own words for the rule. Plain
+  words ("every first Monday") are a material field, and also stand for the date when `date_words` is empty; vague or
+  missing words ("regularly") give the placeholder `(repeat suggested by Zwei)`, so the create becomes a Proposal
+  showing the suggested rule. The adapter maps `ReminderRecurrence` both ways to `EKRecurrenceRule`. Reads show the
+  rule as the "Repeats" detail; reschedule keeps it; `reminders_recreate` brings it back. `WriteTargetNaming.scopeNoun`
+  ("list" for Reminders) means a list counts as named only as a list ("in Reminders", "my Reminders list", "on my
+  Shopping list"), so the word "reminders" alone no longer names Apple's default list.
+- **Link back and `zwei://` links (#81)**: `reminders_create` takes `source_item` (the Item ID, or service
+  reference, of an email, PR or event read in the Turn) and `notes` (one line of context). Its
+  `WriteToolSpec.completeArguments` fills in `url` itself: that Item's web link (a `zwei://` link to the Item entry if
+  it has none), else `ZweiLink.entry(<Turn's message>)` (a Run's Post, in a Run), so no create lacks one; a `url` from
+  the model is replaced. Empty notes become "From the Chat" or "From '<Item title>'". The notes hold the link, then
+  that line; the URL field holds the link. Completion runs in the tool for a direct Write and in `beforeTool` before a
+  Proposal stores the Write, and is not material to permission. `ToolContext.items` carries the Items read so far in
+  the Turn, by Item ID. `ZweiLink` (ZweiDomain) reads and makes `zwei://entry/<id>`; the app registers the `zwei`
+  scheme (`CFBundleURLTypes`), and `.onOpenURL` → `AppModel.open(_:)` jumps the Chat to the entry (an Item's tool call
+  for an Item), fetching from iCloud first if it has not arrived and waiting for Source on a cold launch. X's OAuth
+  callback (`zwei://oauth/x`) is still taken by its sign-in session and ignored by `open`.
+- **Suggested Reminders (#82)**: no new mechanism. `reminders_create` takes `suggested` ('yes' when Zwei offers the
+  Reminder unasked); its preview then adds the material field `(Reminder suggested by Zwei)`, which no message
+  contains, so a suggestion always becomes a Proposal (joining the Turn's one Proposal) even when the message's words
+  would otherwise set it, and it shows "Suggested by Zwei". In a Run every Write is staged already. The prompt
+  sections `reminders-suggestions` (`WriteToolRegistry.reminderSuggestionGuidance` in a Turn,
+  `runReminderSuggestionGuidance` in a Run, when `reminders_create` is offered: a Run needs `reminders` among its
+  Workflow's connectors) say to suggest only the user's own, dated commitments, with `source_item` for an email, PR or
+  event, and to revise by calling it again, so the new Proposal supersedes the old one. Confirming a Run's Proposal
+  acknowledges its Post, as before.
+- **Reminder Items in memory (#84)**: nothing Reminders-specific in memory; Reminder Items go through the same paths
+  as other Items. Each change read is a new version (the full text carries "Last modified"). The Writer's prompt shows
+  an Item entry's details after its text (`MemoryWriter.writerText`), so it sees a Reminder's due date, list and
+  status with completion time, and its guidance asks for dates as YYYY-MM-DD. The Timeline still comes only from
+  note lines; its ISO date match now also takes the date that opens an ISO time ("2026-12-07T09:00:00Z"), as Item
+  details write it. Forget of a Reminder Item works as for any Item (every version wiped, no Reminders call). The
+  Item tombstone stays: a later read shows the Reminder to the model in that Turn, but Source stores its entry
+  redacted. `ReminderItemsTests` covers versions, the Writer citing a completed Reminder, Timeline and Forget.
+- **Workflows that use Reminders (#83)**: `Workflow.connectorServices` (ZweiDomain) lists the connectors a Workflow
+  may name, now with `reminders`; `draft_workflow`, `draft_watch` and Settings → Workflows (iPhone and Mac) take it
+  from there, with `Workflow.connectorDisplayName` for labels. A Run whose Workflow lists `reminders` is offered the
+  `reminders_*` read tools and Write tools (through `ActivityRecorder.connectorService`, as for the others); its
+  Writes are staged into the Post's Proposal and its reads are Calls of the Run. The app's `WorkflowRunner` takes the
+  Chat's tools and Write registry, so the Mac's Runs read through the same `EventKitRemindersClient`. Reminders is
+  not a Watch source: `WatchSpec.supportedServices` is unchanged, `draft_watch` refuses it before any preview and
+  points to a Schedule, and nothing Posts when a Reminder falls due. `RemindersWorkflowTests` covers the daily
+  08:00 Run, a Workflow without the connector, and drafting.
 - **Sleep, missed times and the iPhone (#63)**: one late Run covers every Schedule time since the last settled one
   (`WorkflowSchedule.dueTimes(after:through:)`; `WorkflowClaim.previousDueAt`); its Post sets `wasLate` and
   `coveredDueTimes`. A Run's tool calls carry `ToolCallPayload.runAttempt` and its Post `PostPayload.attempt`;

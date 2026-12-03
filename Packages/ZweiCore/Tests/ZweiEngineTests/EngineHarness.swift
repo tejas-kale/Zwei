@@ -37,11 +37,12 @@ final class EngineHarness: Sendable {
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
         retryDelay: Duration = .zero,
         tools: [ChatTool] = [],
-        connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus()
+        connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus(),
+        activity: ActivityStore? = nil
     ) async throws -> EngineHarness {
         try await make(
             providers: .scripted(providers), source: source, router: router, callTimeout: callTimeout,
-            retryDelay: retryDelay, tools: tools, connections: connections)
+            retryDelay: retryDelay, tools: tools, connections: connections, activity: activity)
     }
 
     static func make(
@@ -51,7 +52,8 @@ final class EngineHarness: Sendable {
         callTimeout: CallTimeout = CallTimeout(idle: .seconds(5), total: .seconds(20)),
         retryDelay: Duration = .zero,
         tools: [ChatTool] = [],
-        connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus()
+        connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus(),
+        activity: ActivityStore? = nil
     ) async throws -> EngineHarness {
         let engine = try await TurnRunner.open(
             TurnRunner.Configuration(
@@ -61,7 +63,8 @@ final class EngineHarness: Sendable {
                 callTimeout: callTimeout,
                 retryDelay: retryDelay,
                 tools: tools,
-                connections: connections))
+                connections: connections,
+                activity: activity))
         return EngineHarness(engine: engine, stream: await engine.events())
     }
 
@@ -112,6 +115,22 @@ extension ScriptedProvider {
     static func gemini(tokensPerSecond: Double? = 200) -> ScriptedProvider {
         ScriptedProvider(id: Brain.provider, models: Brain.allCases.map(\.modelID), tokensPerSecond: tokensPerSecond)
     }
+}
+
+extension ScriptedRequest {
+    /// The texts of the user and assistant turns, without the "[Now: …]" line the engine puts before each Turn's
+    /// message.
+    var texts: [String] { transcript.map { withoutNow($0.text) } }
+}
+
+extension ScriptedProvider {
+    /// The latest user prompt of every call, without the "[Now: …]" line.
+    var receivedMessages: [String] { receivedPrompts.map(withoutNow) }
+}
+
+/// `text` without a leading "[Now: …]" line and the blank line after it.
+func withoutNow(_ text: String) -> String {
+    text.replacingOccurrences(of: #"^\[Now: [^\]\n]*\]\n\n"#, with: "", options: .regularExpression)
 }
 
 func eventually<T: Sendable>(_ timeout: Duration, _ probe: @escaping @Sendable () async throws -> T?) async throws -> T {

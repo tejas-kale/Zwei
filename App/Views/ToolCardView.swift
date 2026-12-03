@@ -172,6 +172,7 @@ struct ToolCardView: View {
         if name.hasPrefix("gmail_") { return .gmail }
         if name.hasPrefix("github_") { return .github }
         if name.hasPrefix("calendar_") { return .calendar }
+        if name.hasPrefix("reminders_") { return .reminders }
         if name.contains("_x_") || name.hasPrefix("x_") { return .x }
         return nil
     }
@@ -182,6 +183,7 @@ struct ToolCardView: View {
         case .github?: "chevron.left.forwardslash.chevron.right"
         case .x?: "bubble.left.and.text.bubble.right"
         case .calendar?: "calendar"
+        case .reminders?: "checklist"
         default: "wrench"
         }
     }
@@ -202,12 +204,16 @@ struct ToolCardView: View {
         case "read_x_list_posts": "X list"
         case "calendar_list_events": "Calendar events"
         case "calendar_get_event": "Calendar event"
+        case "reminders_list_lists": "Reminders lists"
+        case "reminders_list": "Reminders"
+        case "reminders_get": "Reminder"
         default:
             switch service {
             case .gmail?: "Gmail"
             case .github?: "GitHub"
             case .x?: "X"
             case .calendar?: "Calendar"
+            case .reminders?: "Reminders"
             default: toolName ?? "Tool result"
             }
         }

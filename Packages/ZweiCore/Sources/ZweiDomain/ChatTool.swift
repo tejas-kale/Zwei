@@ -4,9 +4,13 @@ import Foundation
 public struct ToolContext: Sendable, Hashable {
     /// The Turn's message. The same for every tool call in one Turn; the next Turn has another.
     public let turn: EntryID
+    /// The Items tool results brought in earlier in the Turn, by their Item ID (their Source entry), so a Write can
+    /// point back at the email, PR or event it came from.
+    public let items: [EntryID: ItemPayload]
 
-    public init(turn: EntryID) {
+    public init(turn: EntryID, items: [EntryID: ItemPayload] = [:]) {
         self.turn = turn
+        self.items = items
     }
 }
 
