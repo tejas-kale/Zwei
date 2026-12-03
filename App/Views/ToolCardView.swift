@@ -1,23 +1,37 @@
 import SwiftUI
 import ZweiDomain
 
-/// One connector tool call above the reply, collapsed to a single tappable line (service, query, count). Tapping it
-/// opens the results in a pop-up: a preview per Item that expands to the stored full text, a link to the Item at the
-/// service, and its attachments by name.
-struct ToolCardView: View {
+/// One tool call's entry and the Item entries it returned.
+struct ToolCallResults: Identifiable {
     let toolCall: SourceEntry?
     let items: [SourceEntry]
+
+    var id: String { (toolCall ?? items.first).map { $0.id.description } ?? "" }
+    var payloads: [ItemPayload] { items.compactMap(\.item) }
+}
+
+/// A Turn's connector tool calls above the reply, collapsed to one tappable line. While the Turn runs it is a ticker
+/// naming the tool being called; afterwards it summarises the calls (service, query and count for a single call).
+/// Tapping it opens every call's results in a pop-up: a preview per Item that expands to the stored full text, a link
+/// to the Item at the service, and its attachments by name.
+struct ToolCardView: View {
+    let calls: [ToolCallResults]
+    /// The tool being called now, while the Turn runs; nil once it has ended.
+    var liveToolName: String? = nil
     let loadContent: (ItemVersionID) -> ItemContent?
 
     @State private var isShowingResults = false
 
+    private var callsWithResults: [ToolCallResults] { calls.filter { !$0.payloads.isEmpty } }
+    private var resultCount: Int { calls.reduce(0) { $0 + $1.payloads.count } }
+
     var body: some View {
-        let payloads = items.compactMap(\.item)
-        if !payloads.isEmpty {
+        let withResults = callsWithResults
+        if liveToolName != nil || !withResults.isEmpty {
             Button {
-                isShowingResults = true
+                if !withResults.isEmpty { isShowingResults = true }
             } label: {
-                header(payloads: payloads, showsChevron: true)
+                summaryLine(withResults: withResults)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -26,38 +40,65 @@ struct ToolCardView: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(ZweiTheme.border, lineWidth: 1)
             )
-            .accessibilityHint("Shows the results")
+            .accessibilityHint(withResults.isEmpty ? "" : "Shows the results")
             .sheet(isPresented: $isShowingResults) {
-                resultsSheet(payloads: payloads)
+                resultsSheet(withResults: withResults)
             }
         }
     }
 
-    private func resultsSheet(payloads: [ItemPayload]) -> some View {
+    @ViewBuilder
+    private func summaryLine(withResults: [ToolCallResults]) -> some View {
+        if let liveToolName {
+            let service = Self.service(forTool: liveToolName)
+            line(
+                icon: Self.iconName(for: service), title: "\(Self.cardTitle(toolName: liveToolName, service: service))…",
+                subtitle: nil, trailing: resultCount > 0 ? Self.countLabel(count: resultCount, kind: nil) : nil,
+                isLive: true, showsChevron: !withResults.isEmpty)
+        } else if withResults.count == 1, let only = withResults.first {
+            header(for: only, showsChevron: true)
+        } else {
+            let last = withResults.last
+            let titles = withResults.reduce(into: [String]()) { titles, call in
+                let title = Self.cardTitle(toolName: call.toolCall?.toolCall?.toolName, service: call.payloads.first?.service)
+                if !titles.contains(title) { titles.append(title) }
+            }
+            line(
+                icon: Self.iconName(for: last?.payloads.first?.service), title: "\(withResults.count) tool calls",
+                subtitle: titles.joined(separator: ", "), trailing: Self.countLabel(count: resultCount, kind: nil),
+                isLive: false, showsChevron: true)
+        }
+    }
+
+    private func resultsSheet(withResults: [ToolCallResults]) -> some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
-                        if let item = entry.item {
-                            if index > 0 {
-                                Divider()
-                                    .overlay(ZweiTheme.border)
-                                    .padding(.horizontal, 12)
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(withResults) { call in
+                        VStack(alignment: .leading, spacing: 0) {
+                            header(for: call, showsChevron: false)
+                            Divider().overlay(ZweiTheme.border)
+                            ForEach(Array(call.items.enumerated()), id: \.element.id) { index, entry in
+                                if let item = entry.item {
+                                    if index > 0 {
+                                        Divider()
+                                            .overlay(ZweiTheme.border)
+                                            .padding(.horizontal, 12)
+                                    }
+                                    ItemRowView(item: item, loadContent: loadContent)
+                                }
                             }
-                            ItemRowView(item: item, loadContent: loadContent)
                         }
+                        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(ZweiTheme.border, lineWidth: 1)
+                        )
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(16)
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    header(payloads: payloads, showsChevron: false)
-                    Divider().overlay(ZweiTheme.border)
-                }
-                .background(.bar)
-            }
-            .navigationTitle(Self.cardTitle(toolName: toolCall?.toolCall?.toolName, service: payloads.first?.service))
+            .navigationTitle(withResults.count == 1 ? sheetTitle(withResults[0]) : "Tool results")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -75,30 +116,48 @@ struct ToolCardView: View {
         #endif
     }
 
-    private func header(payloads: [ItemPayload], showsChevron: Bool) -> some View {
-        let service = payloads.first?.service
-        let title = Self.cardTitle(toolName: toolCall?.toolCall?.toolName, service: service)
-        let query = Self.cardSubtitle(arguments: toolCall?.toolCall?.arguments ?? [:])
-        let countLabel = Self.countLabel(count: payloads.count, kind: payloads.first?.kind)
+    private func sheetTitle(_ call: ToolCallResults) -> String {
+        Self.cardTitle(toolName: call.toolCall?.toolCall?.toolName, service: call.payloads.first?.service)
+    }
 
-        return HStack(spacing: 8) {
-            Image(systemName: Self.iconName(for: service))
+    private func header(for call: ToolCallResults, showsChevron: Bool) -> some View {
+        let payloads = call.payloads
+        let service = payloads.first?.service
+        return line(
+            icon: Self.iconName(for: service),
+            title: Self.cardTitle(toolName: call.toolCall?.toolCall?.toolName, service: service),
+            subtitle: Self.cardSubtitle(arguments: call.toolCall?.toolCall?.arguments ?? [:]),
+            trailing: Self.countLabel(count: payloads.count, kind: payloads.first?.kind),
+            isLive: false, showsChevron: showsChevron)
+    }
+
+    private func line(
+        icon: String, title: String, subtitle: String?, trailing: String?, isLive: Bool, showsChevron: Bool
+    ) -> some View {
+        HStack(spacing: 8) {
+            if isLive {
+                ProgressView()
+                    .controlSize(.mini)
+            }
+            Image(systemName: icon)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(ZweiTheme.accent)
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.primary)
-            if let query, !query.isEmpty {
-                Text(query)
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             Spacer(minLength: 8)
-            Text(countLabel)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            if let trailing {
+                Text(trailing)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             if showsChevron {
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
@@ -107,6 +166,14 @@ struct ToolCardView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
+    }
+
+    private static func service(forTool name: String) -> ItemService? {
+        if name.hasPrefix("gmail_") { return .gmail }
+        if name.hasPrefix("github_") { return .github }
+        if name.hasPrefix("calendar_") { return .calendar }
+        if name.contains("_x_") || name.hasPrefix("x_") { return .x }
+        return nil
     }
 
     private static func iconName(for service: ItemService?) -> String {
