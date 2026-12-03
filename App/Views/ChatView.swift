@@ -99,6 +99,11 @@ struct ChatView: View {
                         if let reply = model.inFlight, !model.hasNewer {
                             InFlightRow(reply: reply)
                         }
+                        if !model.hasNewer {
+                            ForEach(model.workflowRuns) { run in
+                                WorkflowRunRow(run: run)
+                            }
+                        }
                         Color.clear.frame(height: 1).id(Self.bottom)
                     }
                     .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
@@ -130,6 +135,11 @@ struct ChatView: View {
                 .onChange(of: timeline.entries.last?.id) {
                     if !model.hasNewer {
                         proxy.scrollTo(Self.bottom, anchor: .bottom)
+                    }
+                }
+                .onChange(of: model.workflowRuns) {
+                    if !model.hasNewer {
+                        withAnimation { proxy.scrollTo(Self.bottom, anchor: .bottom) }
                     }
                 }
                 .onChange(of: model.inFlight?.text) {
@@ -822,6 +832,49 @@ private struct InFlightRow: View {
                 StreamingPulse()
             }
         }
+    }
+}
+
+/// A Workflow Run on this device: "Morning brief: running…" with a spinner, styled like the Post it will become; once
+/// it ends without a Post it says so briefly.
+private struct WorkflowRunRow: View {
+    let run: WorkflowRunStatus
+
+    private var ruleColor: Color {
+        run.phase == .failed ? .red : ZweiTheme.accent
+    }
+
+    private var status: String {
+        switch run.phase {
+        case .running: "Running…"
+        case .quiet: "Nothing worth posting this time."
+        case .failed: "This attempt failed. Zwei will retry, and posts here if it gives up."
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(ruleColor.opacity(run.phase == .running ? 0.5 : 1))
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(run.name)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(ruleColor)
+                HStack(spacing: 8) {
+                    if run.phase == .running {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Text(status)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .transition(.opacity)
     }
 }
 

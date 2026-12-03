@@ -11,7 +11,7 @@ public enum XTools {
 
     /// System-prompt guidance included when X tools are registered.
     public static let citationGuidance =
-        "When you answer using posts from X, always include the canonical https://x.com/.../status/... link for each post you used."
+        "When you answer using posts from X, always include the canonical https://x.com/.../status/... link for each post you cite."
 
     private static let citationInstruction =
         "When answering, link to the posts you used with their canonical https://x.com/... URLs."

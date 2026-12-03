@@ -91,6 +91,8 @@ final class AppModel {
     private(set) var loginItemStatus: LoginItemStatus = .unavailable
     private var workflowRunner: WorkflowRunner?
     private var workflowLoop: Task<Void, Never>?
+    /// Workflow Runs on this device in progress, or just ended without a Post, shown in the Chat.
+    private(set) var workflowRuns: [WorkflowRunStatus] = []
     private var macPresenceLoop: Task<Void, Never>?
     private var makeConfiguration: ((SourceStore, String) -> TurnRunner.Configuration)?
     private var listener: Task<Void, Never>?
@@ -403,10 +405,13 @@ final class AppModel {
     /// the app and from its `BGProcessingTask` (§5.12); claims keep either from posting twice.
     private func startWorkflowRunner(configuration: TurnRunner.Configuration) {
         guard workflowRunner == nil, let source, let memoryCloud else { return }
-        let runner = WorkflowRunner(
-            Self.workflowRunnerConfiguration(
-                source: source, notes: configuration.notes, cloud: memoryCloud, activity: activity,
-                chat: configuration, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: LiveGitHubClient())))
+        var runnerConfiguration = Self.workflowRunnerConfiguration(
+            source: source, notes: configuration.notes, cloud: memoryCloud, activity: activity,
+            chat: configuration, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: LiveGitHubClient()))
+        runnerConfiguration.onRunActivity = { [weak self] activity in
+            await self?.applyWorkflowRunActivity(activity)
+        }
+        let runner = WorkflowRunner(runnerConfiguration)
         workflowRunner = runner
         #if os(macOS)
             workflowLoop = Task {
@@ -423,6 +428,36 @@ final class AppModel {
         #else
             catchUpWorkflows(checkWatches: true)
         #endif
+    }
+
+    /// How long a Run that ended without a Post stays on screen saying so.
+    nonisolated static let workflowRunNoticeDuration: Duration = .seconds(8)
+
+    /// Shows a Run as running while it runs; one that ends with a Post disappears (the Post shows instead), one that
+    /// ends quiet or failed says so briefly.
+    func applyWorkflowRunActivity(_ activity: WorkflowRunActivity) {
+        switch activity {
+        case .started(let id, let name):
+            let status = WorkflowRunStatus(id: id, name: name, phase: .running)
+            if let index = workflowRuns.firstIndex(where: { $0.id == id }) {
+                workflowRuns[index] = status
+            } else {
+                workflowRuns.append(status)
+            }
+        case .ended(let id, let ending):
+            guard let index = workflowRuns.firstIndex(where: { $0.id == id }) else { return }
+            switch ending {
+            case .posted:
+                workflowRuns.remove(at: index)
+            case .quiet, .failed:
+                let phase: WorkflowRunStatus.Phase = ending == .quiet ? .quiet : .failed
+                workflowRuns[index].phase = phase
+                Task { [weak self] in
+                    try? await Task.sleep(for: Self.workflowRunNoticeDuration)
+                    self?.workflowRuns.removeAll { $0.id == id && $0.phase == phase }
+                }
+            }
+        }
     }
 
     /// The iPhone: runs overdue Workflow Runs now (on opening the app) and books the background task for the next
@@ -1288,4 +1323,19 @@ extension AppModel {
         }
         return model
     }
+}
+
+/// A Workflow Run shown in the Chat: running now on this device, or just ended without a Post.
+struct WorkflowRunStatus: Identifiable, Equatable {
+    enum Phase: Equatable {
+        case running
+        /// Ended with nothing worth posting.
+        case quiet
+        /// The attempt failed; a retry may follow, and the last attempt posts a failure notice.
+        case failed
+    }
+
+    let id: String
+    let name: String
+    var phase: Phase
 }

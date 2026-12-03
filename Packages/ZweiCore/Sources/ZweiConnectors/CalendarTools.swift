@@ -8,7 +8,7 @@ import ZweiDomain
 public enum CalendarTools {
     /// System-prompt guidance included when Google Calendar tools are registered.
     public static let citationGuidance =
-        "When you answer using Google Calendar events, always mention the event title, date/time and location (if any) of each event you used."
+        "When you answer using Google Calendar events, always mention the event title, date/time and location (if any) of each event you cite."
 
     /// Returns the read-only Google Calendar tools: list events and get event.
     public static func tools(
