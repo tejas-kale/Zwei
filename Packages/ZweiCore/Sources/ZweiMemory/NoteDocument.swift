@@ -243,9 +243,11 @@ public struct NoteDocument: Hashable, Sendable {
     }
 
     /// Strips `[UUID]` (and bare UUID) citations from a line while preserving clean spacing and punctuation.
+    /// A run of citations such as `[a], [b]`, `[a, b]` or `[a][b]` is removed as one, separators included, so it
+    /// leaves no stray `,` behind.
     public static func strippingCitations(from line: String) -> String {
-        let pattern =
-            #"\s*\[?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\]?"#
+        let uuid = #"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"#
+        let pattern = #"\s*\[?"# + uuid + #"(?:\]?\s*[,;]?\s*\[?"# + uuid + #")*\]?"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return line }
         let range = NSRange(location: 0, length: (line as NSString).length)
         var cleaned = regex.stringByReplacingMatches(in: line, range: range, withTemplate: "")

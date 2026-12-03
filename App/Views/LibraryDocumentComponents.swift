@@ -107,8 +107,9 @@ private struct FlowBacklinksView: View {
 
 // MARK: - Note Document Body
 
-/// Renders a Topic note (or Core) line by line with numbered citations, `✎` hand-edit badges, `[[Note]]` links,
-/// line selection, and inline hand-editing.
+/// Renders a Topic note (or Core) line by line as formatted Markdown (headings, nested bullet and numbered lists,
+/// bold, italics, code) with inline citations, `✎` hand-edit marks, `[[Note]]` links, line selection, and inline
+/// hand-editing.
 struct NoteDocumentBodyView: View {
     let document: NoteDocument
     let selectedLineIndex: Int?
@@ -118,13 +119,14 @@ struct NoteDocumentBodyView: View {
     let onSaveEdit: (Int, String) async throws -> Void
     let onCancelEdit: () -> Void
     let onNavigateNote: (String) -> Void
-    let onSelectCitation: (Int, EntryID) -> Void
+    /// A citation was clicked: the line and the cited entry, or `nil` when the line's grouped "N sources" was clicked.
+    let onSelectCitation: (Int, EntryID?) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(document.lines) { line in
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(visibleLines) { line in
                 if line.isEmpty {
-                    Spacer().frame(height: 8)
+                    Spacer().frame(height: 4)
                 } else if editingLineIndex == line.index {
                     LineEditorCard(
                         initialText: line.editableText,
@@ -136,6 +138,7 @@ struct NoteDocumentBodyView: View {
                 } else {
                     NoteDocumentLineRow(
                         line: line,
+                        isFirst: line.index == visibleLines.first(where: { !$0.isEmpty })?.index,
                         isSelected: selectedLineIndex == line.index,
                         onSelect: { onSelectLine(line.index) },
                         onEdit: { onStartEditing(line.index) },
@@ -145,6 +148,18 @@ struct NoteDocumentBodyView: View {
                 }
             }
         }
+    }
+
+    /// The note's lines without a leading `# Title` that only repeats the note's title shown in the header.
+    private var visibleLines: [NoteDocument.Line] {
+        guard let first = document.lines.first(where: { !$0.isEmpty }),
+            first.isHeading, first.headingLevel == 1, first.citations.isEmpty,
+            NoteLineMarkdown.parse(first).content.trimmingCharacters(in: .whitespaces)
+                .caseInsensitiveCompare(document.note.title) == .orderedSame
+        else { return document.lines }
+        return document.lines.filter { $0.index > first.index }
+            .drop(while: \.isEmpty)
+            .map { $0 }
     }
 
     private func otherLinesCharCount(excluding index: Int) -> Int {
@@ -165,43 +180,52 @@ struct NoteDocumentBodyView: View {
 
 private struct NoteDocumentLineRow: View {
     let line: NoteDocument.Line
+    let isFirst: Bool
     let isSelected: Bool
     let onSelect: () -> Void
     let onEdit: () -> Void
     let onNavigateNote: (String) -> Void
-    let onSelectCitation: (EntryID) -> Void
+    let onSelectCitation: (EntryID?) -> Void
 
     @State private var isHovering = false
 
     var body: some View {
+        let parsed = NoteLineMarkdown.parse(line)
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let marker = parsed.marker {
+                    Text(marker)
+                        .font(.body.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 14, alignment: .trailing)
+                }
                 InlineLineTextView(
                     line: line,
+                    content: parsed.segments,
                     onNavigateNote: onNavigateNote,
                     onSelectCitation: onSelectCitation
                 )
             }
+            .padding(.leading, CGFloat(parsed.indentLevel) * 20)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             #if os(macOS)
-                if isHovering || isSelected {
-                    Button {
-                        onEdit()
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Edit line")
-                    .accessibilityLabel("Edit line")
+                Button {
+                    onEdit()
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
                 }
+                .buttonStyle(.plain)
+                .help("Edit line")
+                .accessibilityLabel("Edit line")
+                .opacity(isHovering || isSelected ? 1 : 0)
             #endif
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, line.isHeading ? 4 : 3)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(isSelected ? ZweiTheme.accent.opacity(0.10) : (isHovering ? ZweiTheme.surface : Color.clear))
@@ -212,101 +236,168 @@ private struct NoteDocumentLineRow: View {
         )
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
+        .padding(.top, line.isHeading && !isFirst ? 14 : 0)
         #if os(macOS)
             .onHover { hovering in isHovering = hovering }
         #endif
     }
 }
 
-/// Renders one line's text with clickable `[[Note]]` links (via custom URLs in `AttributedString`) and inline
-/// numbered citation pills (`[1]`, `[2]`) or hand-edit badge (`✎`).
-struct InlineLineTextView: View {
-    let line: NoteDocument.Line
-    let onNavigateNote: (String) -> Void
-    let onSelectCitation: (EntryID) -> Void
+/// The Markdown shape of one note line: list marker, nesting level, and the inline content after the marker.
+struct NoteLineMarkdown {
+    /// `•` for a bullet, `1.` for a numbered item, `nil` otherwise.
+    let marker: String?
+    let indentLevel: Int
+    /// The line's segments with the heading or list prefix removed.
+    let segments: [NoteDocument.InlineSegment]
 
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(attributedContent)
-                .font(lineFont)
-                .foregroundStyle(.primary)
-                .environment(\.openURL, OpenURLAction { url in
-                    guard url.scheme == "zwei-note",
-                        let noteID = url.host(percentEncoded: false)
-                    else { return .systemAction }
-                    onNavigateNote(noteID)
-                    return .handled
-                })
+    /// Plain text of ``segments`` (wiki links as their target).
+    var content: String {
+        segments.map { segment in
+            switch segment {
+            case .text(let text): text
+            case .wikiLink(let target, _): target
+            }
+        }.joined()
+    }
 
-            if !line.citations.isEmpty {
-                HStack(spacing: 4) {
-                    ForEach(line.citations) { citation in
-                        Button {
-                            onSelectCitation(citation.entryID)
-                        } label: {
-                            CitationBadgeView(citation: citation)
-                        }
-                        .buttonStyle(.plain)
-                        .help(citation.isHandEdit ? "Your edit" : "Citation [\(citation.number ?? 0)]")
-                    }
-                }
+    static func parse(_ line: NoteDocument.Line) -> NoteLineMarkdown {
+        guard let first = line.segments.first, case .text(let leading) = first else {
+            return NoteLineMarkdown(marker: nil, indentLevel: 0, segments: line.segments)
+        }
+        let leadingWhitespace = leading.prefix { $0 == " " || $0 == "\t" }
+        let indent = leadingWhitespace.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } / 2
+        var rest = Substring(leading.dropFirst(leadingWhitespace.count))
+        var marker: String?
+
+        if line.isHeading {
+            rest = rest.drop { $0 == "#" }.drop { $0 == " " }
+        } else if rest.hasPrefix("- ") || rest.hasPrefix("* ") || rest.hasPrefix("+ ") {
+            marker = "•"
+            rest = rest.dropFirst(2)
+        } else {
+            let digits = rest.prefix(while: \.isNumber)
+            let afterDigits = rest.dropFirst(digits.count)
+            if (1...3).contains(digits.count), afterDigits.hasPrefix(". ") || afterDigits.hasPrefix(") ") {
+                marker = "\(digits)."
+                rest = afterDigits.dropFirst(2)
             }
         }
+
+        var segments = line.segments
+        segments[0] = .text(String(rest))
+        return NoteLineMarkdown(marker: marker, indentLevel: line.isHeading ? 0 : indent, segments: segments)
+    }
+}
+
+/// Renders one line's inline Markdown (bold, italics, code) with clickable `[[Note]]` links and its citations set
+/// small and raised at the end of the text. Up to three citations show as numbers that each open their source; more
+/// collapse to one "N sources" that shows them all.
+struct InlineLineTextView: View {
+    let line: NoteDocument.Line
+    let content: [NoteDocument.InlineSegment]
+    let onNavigateNote: (String) -> Void
+    let onSelectCitation: (EntryID?) -> Void
+
+    /// Citations beyond this many collapse into one "N sources".
+    static let maxListedCitations = 3
+
+    var body: some View {
+        Text(attributedContent)
+            .font(lineFont)
+            .foregroundStyle(.primary)
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .tint(ZweiTheme.accent)
+            .environment(\.openURL, OpenURLAction { url in
+                switch url.scheme {
+                case "zwei-note":
+                    guard let noteID = url.host(percentEncoded: false) else { return .discarded }
+                    onNavigateNote(noteID)
+                    return .handled
+                case "zwei-cite":
+                    let host = url.host(percentEncoded: false) ?? ""
+                    onSelectCitation(UUID(uuidString: host).map { EntryID($0) })
+                    return .handled
+                default:
+                    return .systemAction
+                }
+            })
     }
 
     private var lineFont: Font {
         if line.isHeading {
             switch line.headingLevel {
-            case 1: return .title3.weight(.semibold)
-            case 2: return .headline
-            default: return .subheadline.weight(.semibold)
+            case 1: return .title2.weight(.semibold)
+            case 2: return .title3.weight(.semibold)
+            default: return .headline
             }
         }
         return .body
     }
 
     private var attributedContent: AttributedString {
-        var result = AttributedString()
-        let segments = strippedDisplaySegments
-        for segment in segments {
+        var result = Self.renderMarkdown(Self.markdownSource(for: content))
+        if !line.citations.isEmpty {
+            result.append(citationsText)
+        }
+        return result
+    }
+
+    /// The line as Markdown, with resolved `[[Note]]` links turned into `zwei-note://` links.
+    private static func markdownSource(for segments: [NoteDocument.InlineSegment]) -> String {
+        segments.map { segment in
             switch segment {
-            case .text(let plain):
-                result.append(AttributedString(plain))
+            case .text(let text):
+                return text
             case .wikiLink(let target, let resolvedID):
-                var linkText = AttributedString(target)
-                linkText.foregroundColor = ZweiTheme.accent
-                linkText.underlineStyle = .single
-                if let resolvedID,
-                    let encoded = resolvedID.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed),
-                    let url = URL(string: "zwei-note://\(encoded)")
-                {
-                    linkText.link = url
-                }
-                result.append(linkText)
+                let label = target.replacingOccurrences(of: "]", with: "\\]")
+                guard let resolvedID,
+                    let encoded = resolvedID.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed)
+                else { return label }
+                return "[\(label)](zwei-note://\(encoded))"
+            }
+        }.joined()
+    }
+
+    private static func renderMarkdown(_ source: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        var result = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+        for run in result.runs {
+            if run.link?.scheme == "zwei-note" {
+                result[run.range].underlineStyle = .single
+            }
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                result[run.range].backgroundColor = ZweiTheme.surface
             }
         }
         return result
     }
 
-    /// Strips leading Markdown `# ` prefix for headings while keeping bullets readable (`• `).
-    private var strippedDisplaySegments: [NoteDocument.InlineSegment] {
-        guard let first = line.segments.first, case .text(let leading) = first else {
-            return line.segments
+    private var citationsText: AttributedString {
+        func styled(_ text: String, link: String?) -> AttributedString {
+            var piece = AttributedString(text)
+            piece.font = .caption2.weight(.semibold).monospacedDigit()
+            piece.baselineOffset = 5
+            piece.foregroundColor = ZweiTheme.accent
+            if let link, let url = URL(string: link) { piece.link = url }
+            return piece
         }
-        var updated = line.segments
-        if line.isHeading {
-            let prefixLen = line.headingLevel + 1
-            let trimmed = leading.trimmingCharacters(in: .whitespaces)
-            if trimmed.count >= prefixLen {
-                updated[0] = .text(String(trimmed.dropFirst(prefixLen)))
-            }
-        } else if line.isBullet {
-            let trimmed = leading.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                updated[0] = .text("• " + String(trimmed.dropFirst(2)))
-            }
+
+        var result = AttributedString("\u{2009}")
+        if line.citations.count > Self.maxListedCitations {
+            result.append(styled("\(line.citations.count) sources", link: "zwei-cite://all"))
+            return result
         }
-        return updated
+        for (offset, citation) in line.citations.enumerated() {
+            if offset > 0 { result.append(styled(",", link: nil)) }
+            let label = citation.isHandEdit ? "✎" : "\(citation.number ?? 0)"
+            result.append(styled(label, link: "zwei-cite://\(citation.entryID.description)"))
+        }
+        return result
     }
 }
 
@@ -443,7 +534,7 @@ struct LineEditorCard: View {
 // MARK: - Sources Pane
 
 /// Column 3 on macOS (and the "Sources" sheet on iOS): lists the Source entries a note or line rests on, each with
-/// "Show in Chat" and "Forget this message".
+/// "Show in Chat" and "Forget this message" icons.
 struct SourcesPaneView: View {
     let sources: [NoteDocument.SourceReference]
     let totalNoteSourceCount: Int
@@ -547,27 +638,17 @@ struct SourceReferenceCard: View {
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 12) {
-                Button {
+            HStack(spacing: 4) {
+                Spacer()
+                SourceCardIconButton(systemImage: "bubble.left.and.bubble.right", label: "Show in Chat") {
                     onShowInChat()
-                } label: {
-                    Label("Show in Chat", systemImage: "bubble.left.and.bubble.right")
-                        .font(.caption.weight(.medium))
                 }
-                .buttonStyle(.borderless)
                 .foregroundStyle(ZweiTheme.accent)
 
-                Spacer()
-
-                Button(role: .destructive) {
+                SourceCardIconButton(systemImage: "trash", label: "Forget this message", role: .destructive) {
                     onForget?()
-                } label: {
-                    Label("Forget this message", systemImage: "trash")
-                        .font(.caption)
                 }
-                .buttonStyle(.borderless)
                 .disabled(onForget == nil)
-                .help("Forget this message")
             }
         }
         .padding(12)
@@ -576,6 +657,26 @@ struct SourceReferenceCard: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(isHighlighted ? ZweiTheme.accent : ZweiTheme.border, lineWidth: isHighlighted ? 1.5 : 1)
         )
+    }
+}
+
+/// A small icon-only action on a Source card; the label is the tooltip and the accessibility label.
+private struct SourceCardIconButton: View {
+    let systemImage: String
+    let label: String
+    var role: ButtonRole? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) {
+            Image(systemName: systemImage)
+                .font(.callout)
+                .frame(width: 28, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 
