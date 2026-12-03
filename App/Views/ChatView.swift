@@ -347,6 +347,12 @@ struct ChatView: View {
                         send()
                         return .handled
                     }
+                #else
+                    // A hardware keyboard's Return adds the line but also submits, which ends editing; stay in the
+                    // field so typing carries on. (The on-screen Return key never submits a vertical field.)
+                    .onSubmit {
+                        Task { @MainActor in isComposerFocused = true }
+                    }
                 #endif
 
             forceChip
