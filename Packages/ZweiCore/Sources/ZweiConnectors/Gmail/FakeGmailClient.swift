@@ -8,6 +8,7 @@ import Synchronization
 public final class FakeGmailClient: GmailClient, Sendable {
     private struct State {
         var messages: [GmailMessage]
+        var attachments: [String: Data]
         var searchCalls: [(query: String, maxResults: Int)] = []
         var readMessageCalls: [String] = []
         var readThreadCalls: [String] = []
@@ -15,8 +16,16 @@ public final class FakeGmailClient: GmailClient, Sendable {
 
     private let state: Mutex<State>
 
-    public init(messages: [GmailMessage] = []) {
-        state = Mutex(State(messages: messages))
+    /// - Parameter attachments: attachment bytes by attachment ID.
+    public init(messages: [GmailMessage] = [], attachments: [String: Data] = [:]) {
+        state = Mutex(State(messages: messages, attachments: attachments))
+    }
+
+    public func attachmentData(messageID: String, attachmentID: String) async throws -> Data {
+        guard let data = state.withLock({ $0.attachments[attachmentID] }) else {
+            throw GmailError.apiError(404, "Attachment not found")
+        }
+        return data
     }
 
     public var searchQueries: [String] { state.withLock { $0.searchCalls.map(\.query) } }

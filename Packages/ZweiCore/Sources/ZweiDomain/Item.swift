@@ -27,6 +27,7 @@ public struct ItemKind: RawRepresentable, Hashable, Codable, Sendable, CustomStr
     public static let post = ItemKind(rawValue: "post")
     public static let list = ItemKind(rawValue: "list")
     public static let event = ItemKind(rawValue: "event")
+    public static let attachment = ItemKind(rawValue: "attachment")
 }
 
 /// Deterministic identity of one stored version of an Item's full text.

@@ -35,7 +35,7 @@ import ZweiEngine
     @Test func gmailToolsAreStrictlyReadOnly() {
         let fake = FakeGmailClient()
         let tools = GmailTools.tools(client: fake)
-        #expect(tools.map(\.name) == ["gmail_search", "gmail_read_message", "gmail_read_thread"])
+        #expect(tools.map(\.name) == ["gmail_search", "gmail_read_message", "gmail_read_thread", "gmail_read_attachment"])
         #expect(GmailOAuth.readOnlyScope == "https://www.googleapis.com/auth/gmail.readonly")
     }
 
