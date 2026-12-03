@@ -63,6 +63,9 @@ public struct WriteToolRegistry: Sendable {
         case .x:
             guard let x else { return nil }
             return try await x.fetchPostFingerprint(postID: ref.serviceID)
+        case .reminders:
+            // The Reminders connector (spec #76) is not wired in yet.
+            return nil
         }
     }
 

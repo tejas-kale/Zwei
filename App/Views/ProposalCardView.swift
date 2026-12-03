@@ -187,6 +187,7 @@ struct ProposalCardView: View {
         case .calendar: "calendar"
         case .github: "chevron.left.forwardslash.chevron.right"
         case .x: "bubble.left"
+        case .reminders: "checklist"
         }
     }
 }
