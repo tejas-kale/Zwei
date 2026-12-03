@@ -249,16 +249,39 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
         }
 
         public func saveIfUnchanged(_ record: MemoryCloudRecord) async throws -> MemoryCloudRecord {
+            try await Self.saveCreatingZoneIfMissing(
+                save: { try await self.performSaveIfUnchanged(record) },
+                ensureZone: { try await self.ensureZone() })
+        }
+
+        /// Runs `save`; if CloudKit says the zone does not exist, creates it and saves once more. `save` must throw
+        /// raw CloudKit errors: mapping them first hides `.zoneNotFound`, and the zone is never created.
+        static func saveCreatingZoneIfMissing(
+            save: () async throws -> MemoryCloudRecord,
+            ensureZone: () async throws -> Void
+        ) async throws -> MemoryCloudRecord {
             do {
-                return try await performSaveIfUnchanged(record)
-            } catch let error as CKError where error.code == .zoneNotFound {
-                try await ensureZone()
-                return try await performSaveIfUnchanged(record)
+                do {
+                    return try await save()
+                } catch where isZoneNotFound(error) {
+                    try await ensureZone()
+                    return try await save()
+                }
             } catch let error as MemoryCloudError {
                 throw error
             } catch {
-                throw Self.mapError(error)
+                throw mapError(error)
             }
+        }
+
+        /// True for `.zoneNotFound`, whether CloudKit reports it directly or inside a `.partialFailure`.
+        static func isZoneNotFound(_ error: Error) -> Bool {
+            guard let ckError = error as? CKError else { return false }
+            if ckError.code == .zoneNotFound { return true }
+            if ckError.code == .partialFailure, let partial = ckError.partialErrorsByItemID {
+                return partial.values.contains { ($0 as? CKError)?.code == .zoneNotFound }
+            }
+            return false
         }
 
         private func performSaveIfUnchanged(_ record: MemoryCloudRecord) async throws -> MemoryCloudRecord {
@@ -281,18 +304,18 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
                         switch perRecord {
                         case .success(let saved):
                             do { continuation.resume(returning: try Self.fromCKRecord(saved)) }
-                            catch { continuation.resume(throwing: Self.mapError(error)) }
+                            catch { continuation.resume(throwing: error) }
                         case .failure(let error):
-                            continuation.resume(throwing: Self.mapError(error))
+                            continuation.resume(throwing: error)
                         }
                         return
                     }
                     switch opResult {
                     case .success:
                         do { continuation.resume(returning: try Self.fromCKRecord(ckRecord)) }
-                        catch { continuation.resume(throwing: Self.mapError(error)) }
+                        catch { continuation.resume(throwing: error) }
                     case .failure(let error):
-                        continuation.resume(throwing: Self.mapError(error))
+                        continuation.resume(throwing: error)
                     }
                 }
                 db.add(operation)
@@ -347,7 +370,7 @@ public final class InMemoryMemoryCloudDatabase: MemoryCloudDatabase, Sendable {
             )
         }
 
-        private static func mapError(_ error: Error) -> MemoryCloudError {
+        static func mapError(_ error: Error) -> MemoryCloudError {
             guard let ckError = error as? CKError else {
                 return .other(error.localizedDescription)
             }
