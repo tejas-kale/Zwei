@@ -17,7 +17,7 @@ One item in Source, such as a message or a tool result.
 _Avoid_: Record, event
 
 **Item**:
-One email, calendar event, PR or similar thing from a connected service that a tool result brought into Source. Zwei holds its text once, with every version it has seen; forgetting an Item removes all of them.
+One email, calendar event, PR, Reminder or similar thing from a connected service that a tool result brought into Source. Zwei holds its text once, with every version it has seen; forgetting an Item removes all of them.
 _Avoid_: Document, record, object
 
 **Topic note**:
@@ -80,6 +80,20 @@ A Post whose content a later Post of the same Workflow has folded in. Acknowledg
 An emoji you attach to a message in the Chat.
 _Avoid_: Like, tapback
 
+## Reminders
+
+**Reminder**:
+A one-off or recurring personal task with a due time, kept in Apple Reminders, whose system alarm is the nudge. Code commitments belong in GitHub Issues and blocks of time in Google Calendar, not here.
+_Avoid_: Task, to-do, action item
+
+**Zwei list**:
+The one Apple Reminders list where Zwei creates Reminders unless you name another. Zwei reads every list.
+_Avoid_: Inbox, Zwei tasks
+
+**Default nudge time**:
+The time of day Zwei gives a Reminder whose message names a date but no time.
+_Avoid_: Default reminder time, alarm time
+
 ## Spending
 
 **Spend**:
@@ -123,7 +137,7 @@ _Avoid_: Fallback, retry
 ## Writes
 
 **Write**:
-Any change Zwei makes at a connected service, such as sending mail, posting, commenting, moving an event or marking mail read. Every Write needs your explicit permission: a message that leaves nothing material to guess, or a confirmed Proposal.
+Any change Zwei makes at a connected service, such as sending mail, posting, commenting, moving an event, marking mail read or setting a Reminder. Every Write needs your explicit permission: a message that leaves nothing material to guess, or a confirmed Proposal.
 _Avoid_: Action, mutation, side effect
 
 **Proposal**:
