@@ -8,7 +8,10 @@ enum ReadItemTool {
     static let name = "read_item"
 
     static let guidance =
-        "Connector tools return details, a preview and an Item ID for each Item. When you need more of an Item's full text, call read_item(id, page) with its Item ID and a 1-based page number."
+        "Connector tools return details, a preview and an Item ID for each Item. When you need more of an Item's full text, call read_item(id, page) with its Item ID and a 1-based page number. "
+        + "The person already sees every tool call's results as a collapsed card they can open, so never reproduce "
+        + "a result list in your reply: answer the question in a few lines and mention only the Items that matter "
+        + "to it, citing those as the connector's guidance asks."
 
     static func make(source: SourceStore, pageSize: Int = ItemPaging.defaultPageSizeChars) -> ChatTool {
         ChatTool(

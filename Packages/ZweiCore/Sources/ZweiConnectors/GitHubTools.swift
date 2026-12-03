@@ -7,7 +7,7 @@ import ZweiDomain
 public enum GitHubTools {
     /// System-prompt guidance included when GitHub tools are registered.
     public static let citationGuidance =
-        "When you answer using GitHub repositories, issues, pull requests or notifications, always include the canonical https://github.com/... link for each item you used."
+        "When you answer using GitHub repositories, issues, pull requests or notifications, always include the canonical https://github.com/... link for each item you cite."
 
     private static let notConnectedMessage =
         "GitHub is not connected. Add a read-only Personal Access Token in Settings → Connections to read repositories, issues, PRs, or notifications."

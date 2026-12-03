@@ -8,7 +8,7 @@ import ZweiDomain
 public enum GmailTools {
     /// System-prompt guidance included when Gmail tools are registered.
     public static let citationGuidance =
-        "When you answer using emails from Gmail, always list the sender, subject and date of each email you used."
+        "When you answer using emails from Gmail, always list the sender, subject and date of each email you cite."
 
     /// Returns the read-only Gmail tools: search messages, read message and read thread.
     public static func tools(client: any GmailClient) -> [ChatTool] {

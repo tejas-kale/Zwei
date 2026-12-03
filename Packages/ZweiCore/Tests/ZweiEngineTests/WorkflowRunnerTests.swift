@@ -41,7 +41,8 @@ import ZweiSource
         workflow: Workflow? = nil, notes: [TopicNote] = [], tools: [ChatTool] = [], writes: WriteToolRegistry? = nil,
         contextCap: Int = WorkflowRunner.defaultContextCap, retryPolicy: WorkflowRetryPolicy = WorkflowRetryPolicy(),
         source existing: SourceStore? = nil, cloud: InMemoryMemoryCloudDatabase = InMemoryMemoryCloudDatabase(),
-        device: DeviceID? = nil, overdueAfter: TimeInterval = 0
+        device: DeviceID? = nil, overdueAfter: TimeInterval = 0,
+        onRunActivity: (@Sendable (WorkflowRunActivity) async -> Void)? = nil
     ) throws -> Setup {
         let clock = Clock(at(1, 9))
         let source = try existing ?? SourceStore.open(at: nil, device: device ?? mac, clock: clock.read)
@@ -52,7 +53,8 @@ import ZweiSource
             WorkflowRunner.Configuration(
                 source: source, notes: InMemoryNoteStore(notes: notes), cloud: cloud, providers: .scripted([gemini]),
                 router: router, tools: tools, writeRegistry: writes, contextCap: contextCap,
-                retryPolicy: retryPolicy, overdueAfter: overdueAfter, calendar: calendar, clock: clock.read))
+                retryPolicy: retryPolicy, overdueAfter: overdueAfter, calendar: calendar, clock: clock.read,
+                onRunActivity: onRunActivity))
         return Setup(source: source, cloud: cloud, gemini: gemini, router: router, clock: clock, runner: runner)
     }
 
@@ -124,6 +126,20 @@ import ZweiSource
         #expect(secondPrompt.contains("Anna asks about the budget."))
         let timeline = ChatTimeline(try setup.source.newest(200))
         #expect(timeline.postState(for: firstPost.id) == .superseded(by: second.id))
+    }
+
+    @Test func eachRunReportsItsStartAndHowItEnded() async throws {
+        let reported = Mutex<[WorkflowRunActivity]>([])
+        let setup = try setUp(workflow: brief(connectors: [])) { activity in reported.withLock { $0.append(activity) } }
+        setup.gemini.script(.text("Monday."), .text(WorkflowRunner.nothingToPost))
+        setup.clock.set(at(2, 8))
+        _ = await setup.runner.runDue()
+        setup.clock.set(at(3, 8))
+        _ = await setup.runner.runDue()
+        #expect(reported.withLock { $0 } == [
+            .started(workflowID: "brief", workflowName: "Morning brief"), .ended(workflowID: "brief", ending: .posted),
+            .started(workflowID: "brief", workflowName: "Morning brief"), .ended(workflowID: "brief", ending: .quiet),
+        ])
     }
 
     @Test func anAcknowledgedPostIsNotFoldedIntoTheNextRun() async throws {

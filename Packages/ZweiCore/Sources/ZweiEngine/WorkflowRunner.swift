@@ -21,6 +21,24 @@ public enum WorkflowRunOutcome: Hashable, Sendable {
     case gaveUp(ZweiDomain.EntryID)
 }
 
+/// What a device's ``WorkflowRunner`` is doing right now, reported so the app can show a Run in progress.
+public enum WorkflowRunActivity: Hashable, Sendable {
+    /// How a Run ended, as far as the person watching needs to know.
+    public enum Ending: Hashable, Sendable {
+        /// It wrote its Post, which now shows in the Chat.
+        case posted
+        /// It found nothing worth posting.
+        case quiet
+        /// The attempt failed; another may follow, and the last one posts a failure notice.
+        case failed
+    }
+
+    /// A Run of this Workflow started on this device.
+    case started(workflowID: String, workflowName: String)
+    /// The Run of this Workflow on this device ended.
+    case ended(workflowID: String, ending: Ending)
+}
+
 /// Runs Workflows on their Schedule (§5.3–5.7, §5.9): one Run per due time, claimed through CloudKit so only one
 /// device runs it, in a fresh throwaway context, ending in at most one Post.
 ///
@@ -71,6 +89,8 @@ public actor WorkflowRunner {
         public var overdueAfter: TimeInterval
         public var calendar: Calendar
         public var clock: @Sendable () -> Date
+        /// Told when a Run starts and ends on this device (scheduled and Watch Runs alike), awaited in order.
+        public var onRunActivity: (@Sendable (WorkflowRunActivity) async -> Void)?
 
         public init(
             source: SourceStore, notes: any NoteStore = EmptyNoteStore(), cloud: any MemoryCloudDatabase,
@@ -81,7 +101,8 @@ public actor WorkflowRunner {
             claimDuration: TimeInterval = WorkflowClaim.defaultDuration,
             renewalInterval: Duration = WorkflowClaim.defaultRenewalInterval, lateAfter: TimeInterval = 15 * 60,
             overdueAfter: TimeInterval = 0, calendar: Calendar = .current, clock: @escaping @Sendable () -> Date = Date.init,
-            watchPoller: WatchPoller? = nil, watchDevice: WatchDevice = .mac
+            watchPoller: WatchPoller? = nil, watchDevice: WatchDevice = .mac,
+            onRunActivity: (@Sendable (WorkflowRunActivity) async -> Void)? = nil
         ) {
             self.source = source
             self.notes = notes
@@ -102,6 +123,7 @@ public actor WorkflowRunner {
             self.overdueAfter = overdueAfter
             self.calendar = calendar
             self.clock = clock
+            self.onRunActivity = onRunActivity
         }
     }
 
@@ -426,7 +448,21 @@ public actor WorkflowRunner {
         case failed(String)
     }
 
+    /// One Run, reported to ``Configuration/onRunActivity`` as it starts and ends.
     private func execute(_ workflow: Workflow, claim: WorkflowClaim, postID: SourceEntryID, matched: [ItemDraft] = []) async -> RunResult {
+        await configuration.onRunActivity?(.started(workflowID: workflow.id, workflowName: workflow.name))
+        let result = await performRun(workflow, claim: claim, postID: postID, matched: matched)
+        let ending: WorkflowRunActivity.Ending =
+            switch result {
+            case .post: .posted
+            case .quiet: .quiet
+            case .failed: .failed
+            }
+        await configuration.onRunActivity?(.ended(workflowID: workflow.id, ending: ending))
+        return result
+    }
+
+    private func performRun(_ workflow: Workflow, claim: WorkflowClaim, postID: SourceEntryID, matched: [ItemDraft] = []) async -> RunResult {
         let source = configuration.source
         let now = configuration.clock()
         let due = claim.dueAt
