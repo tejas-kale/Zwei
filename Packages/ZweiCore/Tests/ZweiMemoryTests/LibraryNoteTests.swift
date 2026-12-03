@@ -8,6 +8,15 @@ import ZweiSource
     let mac = DeviceID("test-mac")
     let iphone = DeviceID("test-iphone")
 
+    @Test func strippingCitationsRemovesARunOfCitationsWithItsSeparators() {
+        let a = "11111111-1111-1111-1111-111111111111"
+        let b = "22222222-2222-2222-2222-222222222222"
+        #expect(NoteDocument.strippingCitations(from: "- Rent is €987 [\(a)], [\(b)].") == "- Rent is €987.")
+        #expect(NoteDocument.strippingCitations(from: "- Rent is €987 [\(a), \(b)], paid monthly.")
+            == "- Rent is €987, paid monthly.")
+        #expect(NoteDocument.strippingCitations(from: "- Rent [\(a)][\(b)] is due") == "- Rent is due")
+    }
+
     @Test func noteDocumentParsesHeaderMetadataNumberedCitationsWikiLinksAndHandEdits() throws {
         let source = try SourceStore.open(at: nil, device: mac)
         let e1 = try source.append(.message("Moved to Berlin in November"))
