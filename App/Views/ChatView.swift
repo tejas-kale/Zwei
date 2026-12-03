@@ -55,10 +55,11 @@ struct ChatView: View {
                         }
                         ForEach(timeline.days) { day in
                             DaySeparator(day: day.day)
-                            ForEach(day.entries) { entry in
+                            ForEach(day.entries.filter { isShownAsRow($0, in: timeline) }) { entry in
                                 EntryRow(
                                     entry: entry,
                                     items: timeline.items(for: entry.id),
+                                    toolGroup: toolGroup(startingAt: entry, in: timeline),
                                     reactions: timeline.reactionEmojis(for: entry.id),
                                     alwaysShowActions: entry.id == timeline.newestReplyID
                                         || timeline.isUnacknowledgedPost(entry),
@@ -97,7 +98,11 @@ struct ChatView: View {
                                 .onAppear { model.loadNewer() }
                         }
                         if let reply = model.inFlight, !model.hasNewer {
-                            InFlightRow(reply: reply)
+                            InFlightRow(
+                                reply: reply,
+                                toolCalls: toolCalls(forTurn: reply.message, in: timeline),
+                                activeToolName: model.activeToolName,
+                                loadItemContent: { model.itemContent(for: $0) })
                         }
                         if !model.hasNewer {
                             ForEach(model.workflowRuns) { run in
@@ -140,6 +145,11 @@ struct ChatView: View {
                 .onChange(of: model.workflowRuns) {
                     if !model.hasNewer {
                         withAnimation { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+                    }
+                }
+                .onChange(of: model.activeToolName) {
+                    if !model.hasNewer {
+                        proxy.scrollTo(Self.bottom, anchor: .bottom)
                     }
                 }
                 .onChange(of: model.inFlight?.text) {
@@ -254,6 +264,34 @@ struct ChatView: View {
         timeline.needsYouPosts
     }
 
+    /// A Turn's tool calls show as one line: at the first of them once the Turn has ended, and below the message (in
+    /// the in-flight row) while it runs. The other tool calls of the Turn are not rows of their own.
+    private func isShownAsRow(_ entry: SourceEntry, in timeline: ChatTimeline) -> Bool {
+        guard entry.kind == .toolCall else { return true }
+        if let turn = entry.target, turn == model.inFlight?.message { return false }
+        return firstToolCall(of: entry, in: timeline)?.id == entry.id
+    }
+
+    private func firstToolCall(of entry: SourceEntry, in timeline: ChatTimeline) -> SourceEntry? {
+        guard let turn = entry.target else { return entry }
+        return timeline.entries.first { $0.kind == .toolCall && $0.target == turn }
+    }
+
+    /// Every tool call of `entry`'s Turn with its results, when `entry` is a tool call.
+    private func toolGroup(startingAt entry: SourceEntry, in timeline: ChatTimeline) -> [ToolCallResults] {
+        guard entry.kind == .toolCall else { return [] }
+        guard let turn = entry.target else {
+            return [ToolCallResults(toolCall: entry, items: timeline.items(for: entry.id))]
+        }
+        return toolCalls(forTurn: turn, in: timeline)
+    }
+
+    private func toolCalls(forTurn turn: EntryID, in timeline: ChatTimeline) -> [ToolCallResults] {
+        timeline.entries.filter { $0.kind == .toolCall && $0.target == turn }.map {
+            ToolCallResults(toolCall: $0, items: timeline.items(for: $0.id))
+        }
+    }
+
     /// Retry is offered only on the newest reply, when it was stopped or failed.
     private func lastRetryableReply(in timeline: ChatTimeline) -> EntryID? {
         guard let last = timeline.entries.last(where: { $0.kind == .reply }),
@@ -298,15 +336,18 @@ struct ChatView: View {
                 .textFieldStyle(.plain)
                 .font(EntryRow.messageFont)
                 .padding(.vertical, 4)
-                .submitLabel(.send)
-                .onSubmit(send)
-                .onKeyPress(keys: [.return], phases: .down) { press in
-                    if press.modifiers.contains(.shift) {
-                        return .ignored
+                #if os(macOS)
+                    // On the Mac, Return sends and Shift-Return adds a line. On the iPhone, Return adds a line and
+                    // the arrow button sends.
+                    .onSubmit(send)
+                    .onKeyPress(keys: [.return], phases: .down) { press in
+                        if press.modifiers.contains(.shift) {
+                            return .ignored
+                        }
+                        send()
+                        return .handled
                     }
-                    send()
-                    return .handled
-                }
+                #endif
 
             forceChip
 
@@ -446,6 +487,8 @@ private struct DaySeparator: View {
 struct EntryRow: View {
     let entry: SourceEntry
     let items: [SourceEntry]
+    /// Every tool call of the Turn with its results, when this row is the Turn's first tool call.
+    var toolGroup: [ToolCallResults] = []
     let reactions: [String]
     let alwaysShowActions: Bool
     let isSelected: Bool
@@ -555,9 +598,9 @@ struct EntryRow: View {
                 }
             }
         case .toolCall:
-            ToolCardView(toolCall: entry, items: items, loadContent: loadItemContent)
+            ToolCardView(calls: toolGroup, loadContent: loadItemContent)
         case .item:
-            ToolCardView(toolCall: nil, items: [entry], loadContent: loadItemContent)
+            ToolCardView(calls: [ToolCallResults(toolCall: nil, items: [entry])], loadContent: loadItemContent)
         case .reply:
             VStack(alignment: .leading, spacing: 6) {
                 ReplyBubble {
@@ -820,16 +863,27 @@ extension EntryID: @retroactive Identifiable {
 }
 
 /// The reply of the Turn running now, before it is in Source.
+/// While it runs, the Turn's tool calls show above it as one ticker naming the tool called last.
 private struct InFlightRow: View {
     let reply: InFlightReply
+    let toolCalls: [ToolCallResults]
+    let activeToolName: String?
+    let loadItemContent: (ItemVersionID) -> ItemContent?
 
     var body: some View {
-        if reply.text.isEmpty {
-            RespondingIndicator()
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                ReplyBubble { MarkdownText(text: reply.text) }
-                StreamingPulse()
+        VStack(alignment: .leading, spacing: 10) {
+            if activeToolName != nil || !toolCalls.isEmpty {
+                ToolCardView(
+                    calls: toolCalls, liveToolName: reply.text.isEmpty ? activeToolName : nil,
+                    loadContent: loadItemContent)
+            }
+            if reply.text.isEmpty {
+                RespondingIndicator()
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ReplyBubble { MarkdownText(text: reply.text) }
+                    StreamingPulse()
+                }
             }
         }
     }

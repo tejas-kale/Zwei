@@ -40,6 +40,8 @@ final class AppModel {
     var libraryFocusEntryID: EntryID?
     /// The reply of the Turn running on this device, if any.
     private(set) var inFlight: InFlightReply?
+    /// The tool the running Turn called last, named as the engine names it; nil once the reply ends.
+    private(set) var activeToolName: String?
     /// The last intent that failed, for an alert.
     var lastError: String?
     /// Claim state shown before the other device's Confirm and result entries reach Source.
@@ -522,16 +524,20 @@ final class AppModel {
             insert(entry)
         case .replyStarted(let reply):
             inFlight = reply
+            activeToolName = nil
         case .replyDelta(let message, let delta):
             if inFlight?.message == message { inFlight?.text += delta }
         case .replyRewritten(let message, let text):
             if inFlight?.message == message { inFlight?.text = text }
         case .replyEnded(let message):
-            if inFlight?.message == message { inFlight = nil }
+            if inFlight?.message == message {
+                inFlight = nil
+                activeToolName = nil
+            }
         case .setupStatusChanged(let gaps):
             missingSetup = gaps
-        case .toolCalled:
-            break
+        case .toolCalled(let turn, let name):
+            if inFlight?.message == turn { activeToolName = name }
         }
     }
 
