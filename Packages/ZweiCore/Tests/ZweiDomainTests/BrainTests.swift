@@ -43,15 +43,15 @@ import ZweiDomain
         #expect(GeminiPricing.estimateCostUSD(brain: .private, inputTokens: 10_000, outputTokens: 2_000) == 0)
     }
 
-    @Test func paletteExcludesPrivateBrainForNow() {
-        let parsed = PaletteQuery.parse("brain:private")
-        #expect(parsed.brain == nil)
+    @Test func paletteOffersPrivateAfterTheGeminiBrains() {
+        #expect(PaletteQuery.parse("brain:Private").brain == .private)
 
         let emptySuggestions = PaletteSuggester.suggestions(for: "")
-        #expect(!emptySuggestions.contains(where: { $0.title == "brain:private" }))
+        #expect(emptySuggestions.contains(where: { $0.title == "brain:private" }))
 
         let brainSuggestions = PaletteSuggester.suggestions(for: "brain:")
-        #expect(brainSuggestions.map(\.title) == ["brain:lite", "brain:hydrogen", "brain:neon"])
+        #expect(brainSuggestions.map(\.title) == ["brain:lite", "brain:hydrogen", "brain:neon", "brain:private"])
+        #expect(PaletteSuggester.suggestions(for: "brain:pr").map(\.title) == ["brain:private"])
     }
 
     @Test func turnMetadataOriginLabelsMatchSpec() {

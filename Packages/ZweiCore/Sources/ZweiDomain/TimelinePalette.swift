@@ -3,7 +3,7 @@ import Foundation
 /// A parsed query from the Chat's "Search or go to date" palette (§8 Chat 7).
 ///
 /// Supports free words (FTS5), dates in plain words ("14 sep", "yesterday", "last friday", ISO dates),
-/// `brain:lite|hydrogen|neon`, and `from:"Workflow name"`, combined with AND.
+/// `brain:lite|hydrogen|neon|private`, and `from:"Workflow name"`, combined with AND.
 public struct PaletteQuery: Hashable, Sendable {
     public var freeWords: [String]
     /// Start of the requested day, in the parsing calendar.
@@ -157,7 +157,7 @@ public struct PaletteQuery: Hashable, Sendable {
         let lower = token.lowercased()
         guard lower.hasPrefix("brain:") else { return nil }
         let name = String(lower.dropFirst("brain:".count))
-        guard let brain = Brain(rawValue: name), brain.isGemini else { return nil }
+        guard let brain = Brain(rawValue: name) else { return nil }
         return brain
     }
 
@@ -338,7 +338,7 @@ public enum PaletteSuggester {
                 PaletteSuggestion(title: "yesterday", subtitle: "Jump to yesterday", completion: "yesterday"),
                 PaletteSuggestion(title: "last friday", subtitle: "Jump to last Friday", completion: "last friday"),
             ]
-            for brain in Brain.geminiBrains {
+            for brain in Brain.allCases {
                 items.append(
                     PaletteSuggestion(
                         title: "brain:\(brain.rawValue)",
@@ -378,7 +378,7 @@ public enum PaletteSuggester {
             let filter = lowerTrailing.hasPrefix("brain:")
                 ? String(lowerTrailing.dropFirst("brain:".count))
                 : ""
-            for brain in Brain.geminiBrains where filter.isEmpty || brain.rawValue.hasPrefix(filter) {
+            for brain in Brain.allCases where filter.isEmpty || brain.rawValue.hasPrefix(filter) {
                 let token = "brain:\(brain.rawValue)"
                 if token != lowerTrailing {
                     results.append(
