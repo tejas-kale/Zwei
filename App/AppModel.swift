@@ -787,12 +787,7 @@ final class AppModel {
 
     /// Whether the toggle can be switched on: this device has a runtime and its weights are downloaded and verified
     /// (in memory or not; after a failed load too, so the next send can try again).
-    var isLocalModelAvailable: Bool {
-        guard localModel != nil else { return false }
-        if localModelState.downloadedBytes != nil { return true }
-        if case .failed(.loadFailed) = localModelState { return true }
-        return false
-    }
+    var isLocalModelAvailable: Bool { localModel != nil && localModelState.isModelAvailable }
 
     /// Private is on and the model is being read into memory: the Chat shows "warming up". Sends meanwhile wait for
     /// the load.

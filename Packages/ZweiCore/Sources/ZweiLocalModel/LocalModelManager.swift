@@ -26,6 +26,14 @@ public enum LocalModelState: Sendable, Hashable {
         default: nil
         }
     }
+
+    /// Whether the weights are downloaded and verified: what the Private toggle needs. Still true after a failed
+    /// load, so the next send can try again.
+    public var isModelAvailable: Bool {
+        if downloadedBytes != nil { return true }
+        if case .failed(.loadFailed) = self { return true }
+        return false
+    }
 }
 
 /// How far a download has got, across all of the model's files.
@@ -173,13 +181,8 @@ public final class LocalModelManager {
             repository: .private, folder: try LocalModelFolder.standard().url, downloader: downloader, loader: loader)
     }
 
-    /// Whether the weights are downloaded and verified: what the Private toggle needs. Still true after a failed
-    /// load, so the next send can try again.
-    public var isModelAvailable: Bool {
-        if state.downloadedBytes != nil { return true }
-        if case .failed(.loadFailed) = state { return true }
-        return false
-    }
+    /// Whether the weights are downloaded and verified (``LocalModelState/isModelAvailable``).
+    public var isModelAvailable: Bool { state.isModelAvailable }
 
     // MARK: Loading
 
