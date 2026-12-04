@@ -109,4 +109,46 @@ private struct InMemoryDownloader: LocalModelDownloader {
         #expect(gemini.requests.isEmpty)
         #expect(runtime.scripted.prompts.isEmpty)
     }
+
+    @Test func aColdLoadLongerThanTheIdleTimeoutStillReplies() async throws {
+        let runtime = SlowLoadingRuntime()
+        runtime.scripted.script(.text("Loaded at last."))
+        runtime.state.withLock { $0.holding = true }
+        let manager = await downloadedManager(runtime)
+        let harness = try await EngineHarness.make(
+            providers: [ScriptedProvider.gemini()],
+            callTimeout: CallTimeout(idle: .milliseconds(300), total: .seconds(20)),
+            localModel: await manager.runtime(runtime))
+
+        try await harness.engine.send("Hello", force: .private)
+        try await Task.sleep(for: .seconds(1))
+        runtime.state.withLock { $0.holding = false }
+        let reply = try await harness.settledReply()
+
+        #expect(reply.status == .complete, "loading the model is not a call that has gone quiet")
+        #expect(reply.text == "Loaded at last.")
+    }
+
+    @Test func stopDuringWarmUpEndsTheTurnAtOnceAndTheLoadCarriesOn() async throws {
+        let runtime = SlowLoadingRuntime()
+        runtime.state.withLock { $0.holding = true }
+        let manager = await downloadedManager(runtime)
+        let harness = try await EngineHarness.make(
+            providers: [ScriptedProvider.gemini()], localModel: await manager.runtime(runtime))
+        await manager.warmUp()
+        try await harness.engine.send("Hello", force: .private)
+        try await Task.sleep(for: .milliseconds(100))
+        // Bounds the test if Stop does wait for the load.
+        Task {
+            try await Task.sleep(for: .seconds(3))
+            runtime.state.withLock { $0.holding = false }
+        }
+
+        let start = ContinuousClock.now
+        try await harness.engine.stop()
+        #expect(ContinuousClock.now - start < .seconds(1), "Stop doesn't wait for the model to load")
+        let reply = try await harness.settledReply()
+        #expect(reply.status == .stopped)
+        #expect(await manager.state == .loading(bytes: 2), "the model goes on warming up")
+    }
 }

@@ -198,6 +198,8 @@ public actor TurnRunner {
         let hadOutput = Mutex(false)
         let hadToolCall = Mutex(false)
         let conversation = Mutex<Conversation?>(nil)
+        /// The Private model's load the Turn is waiting for, so Stop can stop waiting.
+        let localModelLoad = Mutex<Task<Void, any Error>?>(nil)
         init(
             message: SourceEntry, forced: Bool, corePlacement: CorePlacement,
             startedAt: ContinuousClock.Instant = .now
@@ -542,6 +544,7 @@ public actor TurnRunner {
     public func stop() async throws {
         guard let turn else { return }
         turn.stopRequested.withLock { $0 = true }
+        turn.localModelLoad.withLock { $0 }?.cancel()
         if let conversation = turn.conversation.withLock({ $0 }) {
             // The kit's abort returns once the provider call ends, which a hung provider may never do; the watchdog
             // bounds the wait below instead.
@@ -607,9 +610,27 @@ public actor TurnRunner {
         let reply = InFlightReply(message: message.id, author: initialBrain.model, text: "")
         inFlight = reply
         emit(.replyStarted(reply))
-        // The first call is submitted before this returns; streaming, retries and Step-up run in the background.
-        let firstCall = await call(initialBrain.model, for: turn, retrying: retrying)
-        Task { await self.finish(turn, initialBrain: initialBrain, firstCall: firstCall) }
+        // The first call is submitted before this returns; streaming, retries and Step-up run in the background. A
+        // Private Turn first waits for the model to load, in the background too.
+        let firstCall = initialBrain == .private ? nil : await call(initialBrain.model, for: turn, retrying: retrying)
+        Task { await self.finish(turn, initialBrain: initialBrain, firstCall: firstCall, retrying: retrying) }
+    }
+
+    /// Waits for this device's Private model to load before a Private call is submitted, so a cold load (tens of
+    /// seconds for a large model) isn't counted as the call going quiet (``CallTimeout``). Stop ends the wait at once;
+    /// the load carries on. Returns the failure when the model won't load.
+    private func loadLocalModel(for turn: Turn) async -> Outcome? {
+        guard let localModel = configuration.localModel else { return nil }
+        let loading = Task { try await localModel.load() }
+        turn.localModelLoad.withLock { $0 = loading }
+        defer { turn.localModelLoad.withLock { $0 = nil } }
+        if turn.stopRequested.withLock({ $0 }) { loading.cancel() }
+        do {
+            try await loading.value
+            return nil
+        } catch {
+            return .failed(String(describing: error))
+        }
     }
 
     /// One model call for a Turn: submitted, or failed before anything was sent.
@@ -660,7 +681,7 @@ public actor TurnRunner {
     }
 
     /// Drives the Turn through its retry and Step-up policy, then writes the settled reply to Source.
-    private func finish(_ turn: Turn, initialBrain: Brain, firstCall: Call) async {
+    private func finish(_ turn: Turn, initialBrain: Brain, firstCall: Call?, retrying: Bool) async {
         let chain: [Brain] = turn.forced ? [initialBrain] : initialBrain.stepUpChain
         var lastBrain = initialBrain
         var lastOutcome: Outcome = .failed("The reply ended without an answer")
@@ -677,15 +698,22 @@ public actor TurnRunner {
             for attempt in 0...1 {
                 if turn.stopRequested.withLock({ $0 }) { break brainLoop }
 
+                let first = brainIndex == 0 && attempt == 0
                 let currentCall: Call
-                if brainIndex == 0 && attempt == 0 {
+                if first, let firstCall {
                     currentCall = firstCall
                 } else {
                     if let current = inFlight, !current.text.isEmpty {
                         inFlight?.text = ""
                         emit(.replyRewritten(message: turn.message.id, ""))
                     }
-                    currentCall = await call(brain.model, for: turn, retrying: true)
+                    if brain == .private, let failure = await loadLocalModel(for: turn) {
+                        currentCall = .settled(failure)
+                    } else if turn.stopRequested.withLock({ $0 }) {
+                        break brainLoop
+                    } else {
+                        currentCall = await call(brain.model, for: turn, retrying: first ? retrying : true)
+                    }
                 }
 
                 let outcome: Outcome
