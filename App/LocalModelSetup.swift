@@ -1,4 +1,5 @@
 import Foundation
+import ZweiDomain
 import ZweiLocalMLX
 import ZweiLocalModel
 
@@ -9,11 +10,7 @@ enum LocalModelSetup {
     /// first Private send and stay loaded (lifecycle comes with #98).
     static func runtime() -> (any LocalModelRuntime)? {
         guard let folder = try? LocalModelFolder.standard() else { return nil }
-        #if os(macOS)
-            // The Mac's model reasons before answering; the iPhone's answers straight away.
-            return MLXLocalModelRuntime(folder: folder.url, thinking: true)
-        #else
-            return MLXLocalModelRuntime(folder: folder.url, thinking: false)
-        #endif
+        // The Mac's model reasons before answering; the iPhone's answers straight away.
+        return MLXLocalModelRuntime(folder: folder.url, thinking: Brain.privateModelThinks)
     }
 }

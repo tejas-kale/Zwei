@@ -46,6 +46,19 @@ public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
     /// The Private model id used on iOS.
     public static let iOSPrivateModelID = "mlx-community/Qwen3.5-4B-MLX-4bit"
 
+    /// Whether the Private model reasons before answering (its chat template's thinking switch): on for the Mac's
+    /// larger model, off for the iPhone's, which answers straight away.
+    public static func privateModelThinks(macOS: Bool) -> Bool { macOS }
+
+    /// Whether this device's Private model reasons before answering.
+    public static var privateModelThinks: Bool {
+        #if os(macOS)
+            privateModelThinks(macOS: true)
+        #else
+            privateModelThinks(macOS: false)
+        #endif
+    }
+
     /// Whether this Brain runs on Gemini (rather than locally on the device).
     public var isGemini: Bool { self != .private }
 
