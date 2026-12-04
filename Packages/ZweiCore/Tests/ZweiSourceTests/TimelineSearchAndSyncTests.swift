@@ -94,6 +94,24 @@ import ZweiSource
         #expect(try store.knownWorkflowNames() == ["GitHub triage", "Morning brief"])
     }
 
+    @Test func brainPrivateFindsRepliesTheLocalModelWrote() throws {
+        let store = try SourceStore.open(at: nil, device: mac)
+        let message = SourceEntry(kind: .message, writtenAt: date(2026, 11, 3, 9), device: mac, text: "Plan the trip")
+        let privateReply = SourceEntry(
+            kind: .reply, writtenAt: date(2026, 11, 3, 10), device: mac, target: message.id,
+            text: "Trip plan written on this Mac.", status: .complete, author: Brain.private.model)
+        let geminiReply = SourceEntry(
+            kind: .reply, writtenAt: date(2026, 11, 4, 10), device: mac, target: message.id,
+            text: "Trip plan from Gemini.", status: .complete, author: Brain.hydrogen.model)
+        for entry in [message, privateReply, geminiReply] { try store.insert(entry) }
+
+        let query = PaletteQuery.parse("trip brain:private", now: date(2026, 12, 2, 15), calendar: calendar)
+        let results = try store.searchPalette(query, calendar: calendar)
+
+        #expect(query.brain == .private)
+        #expect(results.map(\.entry.id) == [privateReply.id])
+    }
+
     @Test func reactionsSyncBetweenTwoDevicesAndFoldOntoTheirTarget() async throws {
         let server = FakeSyncServer()
         let clock = TestClock()

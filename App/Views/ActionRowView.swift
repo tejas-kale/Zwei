@@ -122,6 +122,7 @@ struct ActionRowView: View {
             if entry.kind == .reply, let brain = entry.author?.brain {
                 BrainDotButton(
                     brain: brain,
+                    model: entry.author?.model,
                     writtenAt: entry.writtenAt,
                     metadata: entry.turn,
                     turnID: entry.target,
@@ -159,9 +160,11 @@ struct ActionRowView: View {
 }
 
 /// Coloured Brain dot under each reply; tapping or clicking opens a pop-up with the Brain, origin, time, tokens,
-/// estimated cost and "Show calls".
+/// estimated cost and "Show calls". A Private reply also names the on-device model that wrote it.
 struct BrainDotButton: View {
     let brain: Brain
+    /// The reply author's model id; shown for Private, whose model differs per device.
+    var model: String? = nil
     let writtenAt: Date
     let metadata: TurnMetadata?
     let turnID: EntryID?
@@ -204,6 +207,14 @@ struct BrainDotButton: View {
                 Divider()
 
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                    if brain == .private, let model {
+                        GridRow {
+                            Text("Model")
+                                .foregroundStyle(.secondary)
+                            Text(model)
+                                .lineLimit(2)
+                        }
+                    }
                     GridRow {
                         Text("Time")
                             .foregroundStyle(.secondary)
