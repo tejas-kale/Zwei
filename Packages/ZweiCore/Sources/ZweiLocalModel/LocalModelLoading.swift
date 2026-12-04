@@ -139,11 +139,15 @@ final class LocalModelLoading {
 
     /// See ``LocalModelManager/prepareForCall()``.
     func prepareForCall() async throws {
+        guard callsInFlight == 0 else {
+            throw LocalModelError("The previous Private reply is still stopping. Try again in a moment.")
+        }
         callsInFlight += 1
         idleTimer?.cancel()
         idleTimer = nil
         do {
             try await load()
+            try Task.checkCancellation()
         } catch {
             callFinished()
             throw error

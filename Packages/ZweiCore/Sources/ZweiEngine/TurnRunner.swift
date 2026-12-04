@@ -140,6 +140,12 @@ public actor TurnRunner {
     /// Entries this runner appended and already announced, so the Source forwarder skips them.
     private var announced: Set<SourceEntryID> = []
     private var turn: Turn?
+    private struct PendingPrivateTurn: Codable {
+        let message: SourceEntryID
+        let previousReply: SourceEntryID?
+    }
+
+    private static let pendingPrivateTurnKey = "engine.pendingPrivateTurn"
     /// The reply of the Turn in flight, if any.
     public private(set) var inFlight: InFlightReply?
 
@@ -425,7 +431,19 @@ public actor TurnRunner {
         forwarder = Task { [weak self] in
             for await entry in changes { await self?.forward(entry) }
         }
-        // Only one Turn runs per device at a time, so only this device's newest message can be left unanswered.
+        let marker = try source.localValue(for: Self.pendingPrivateTurnKey)
+        if let marker, let pending = try? JSONDecoder().decode(PendingPrivateTurn.self, from: marker) {
+            if let message = try source.entry(pending.message),
+                message.kind == .message, message.device == source.device, !message.isForgotten,
+                try lastLocalReply(to: pending.message)?.id == pending.previousReply
+            {
+                try append(NewEntry(
+                    kind: .reply, target: pending.message, text: "", status: .failed(.interrupted),
+                    author: Brain.private.model, turn: TurnMetadata(origin: .private)))
+            }
+            try source.setLocalValue(nil, for: Self.pendingPrivateTurnKey)
+        }
+        // Legacy messages can have no saved origin.
         if let message = try source.newest(.message, by: source.device),
             try source.entries(targeting: message.id).allSatisfy({ $0.kind != .reply })
         {
@@ -567,7 +585,7 @@ public actor TurnRunner {
         {
             return message
         }
-        await startTurn(for: message, choice: choice, retrying: false)
+        try await startTurn(for: message, choice: choice, previousReply: nil)
         return message
     }
 
@@ -590,24 +608,29 @@ public actor TurnRunner {
     ///
     /// - Parameter force: Optional Gemini Brain to Force for this retry.
     /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
-    public func retry(force: Brain? = nil) async throws {
-        try await retry(choice: BrainChoice(force: force))
+    public func retry(force: Brain? = nil, replyID: ZweiDomain.EntryID? = nil) async throws {
+        try await retry(choice: BrainChoice(force: force), replyID: replyID)
     }
 
     /// Retries while this device's Private toggle is on: the last message is answered again on the Private Brain.
     ///
     /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
-    public func retryPrivately() async throws {
-        try await retry(choice: .private)
+    public func retryPrivately(replyID: ZweiDomain.EntryID? = nil) async throws {
+        try await retry(choice: .private, replyID: replyID)
     }
 
-    private func retry(choice: BrainChoice) async throws {
+    private func lastLocalReply(to message: SourceEntryID) throws -> SourceEntry? {
+        try source.entries(targeting: message).last { $0.kind == .reply && $0.device == source.device }
+    }
+
+    private func retry(choice: BrainChoice, replyID: SourceEntryID?) async throws {
         guard turn == nil else { throw TurnError.replyInProgress }
         guard let message = try source.newest(.message, by: source.device),
-            let reply = try source.entries(targeting: message.id).last(where: { $0.kind == .reply }),
+            !message.isForgotten, let reply = try lastLocalReply(to: message.id), !reply.isForgotten,
+            replyID == nil || reply.id == replyID,
             reply.status?.isRetryable == true
         else { throw TurnError.nothingToRetry }
-        await startTurn(for: message, choice: choice, retrying: true)
+        try await startTurn(for: message, choice: choice, previousReply: reply.id)
     }
 
     /// "Send with Gemini" on a failed Private reply: answers this device's last message again as an ordinary routed
@@ -615,8 +638,8 @@ public actor TurnRunner {
     /// It changes nothing else: the device's Private toggle (kept by the app) stays as it was.
     ///
     /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
-    public func sendWithGemini() async throws {
-        try await retry(force: nil)
+    public func sendWithGemini(replyID: ZweiDomain.EntryID? = nil) async throws {
+        try await retry(replyID: replyID)
     }
 
     // MARK: Turns
@@ -633,7 +656,12 @@ public actor TurnRunner {
         }
     }
 
-    private func startTurn(for message: SourceEntry, choice: BrainChoice, retrying: Bool) async {
+    private func startTurn(for message: SourceEntry, choice: BrainChoice, previousReply: SourceEntryID?) async throws {
+        if case .private = choice {
+            let pending = PendingPrivateTurn(message: message.id, previousReply: previousReply)
+            try source.setLocalValue(JSONEncoder().encode(pending), for: Self.pendingPrivateTurnKey)
+        }
+        let retrying = previousReply != nil
         let turn = Turn(
             message: message,
             choice: choice,
@@ -931,6 +959,10 @@ public actor TurnRunner {
         }
         do {
             let reply = try append(draft)
+            if case .private = turn.choice {
+                // A stale marker is harmless if the new reply has already committed.
+                try? source.setLocalValue(nil, for: Self.pendingPrivateTurnKey)
+            }
             if let conversation {
                 recordFed(
                     conversation, before: fedBefore, turn: turn.message, reply: reply,

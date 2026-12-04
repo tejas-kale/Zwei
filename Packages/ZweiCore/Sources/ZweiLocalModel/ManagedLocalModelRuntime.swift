@@ -29,13 +29,15 @@ private struct ManagedLocalModelRuntime: LocalModelRuntime {
                     continuation.finish(throwing: error)
                     return
                 }
+                let failure: (any Error)?
                 do {
                     for try await event in runtime.generate(prompt) { continuation.yield(event) }
-                    continuation.finish()
+                    failure = nil
                 } catch {
-                    continuation.finish(throwing: error)
+                    failure = error
                 }
                 await manager.callFinished()
+                continuation.finish(throwing: failure)
             }
             continuation.onTermination = { _ in task.cancel() }
         }

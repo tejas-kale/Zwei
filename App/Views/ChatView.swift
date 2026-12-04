@@ -14,7 +14,12 @@ struct ChatView: View {
     var openMemory: () -> Void = {}
     var openLibrary: (EntryID) -> Void = { _ in }
     @State private var draft = ""
-    @State private var forcedBrain: Brain?
+    private enum GeminiOverride {
+        case auto
+        case force(Brain)
+    }
+
+    @State private var geminiOverride: GeminiOverride?
     /// Shows the one-line Private note from switching Private on until the next send.
     @State private var showingPrivateNote = false
     @State private var inspectingTurnCalls: EntryID?
@@ -48,7 +53,7 @@ struct ChatView: View {
 
     var body: some View {
         let timeline = model.timeline
-        let retryableReply = lastRetryableReply(in: timeline)
+        let retryableReply = model.retryableReply(in: timeline)
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -75,9 +80,10 @@ struct ChatView: View {
                                     isHighlighted: highlightedEntryID == entry.id,
                                     timeRevealOffset: currentTimeRevealOffset,
                                     loadItemContent: { model.itemContent(for: $0) },
-                                    canRetry: entry.id == retryableReply && model.canRetry(entry),
-                                    retry: { model.retry(privately: entry.author?.brain == .private ? true : nil) },
-                                    sendWithGemini: { model.sendWithGemini() },
+                                    canRetry: entry.id == retryableReply?.id && model.canRetryOnOriginalBrain(entry),
+                                    canSendWithGemini: entry.id == retryableReply?.id && model.wasPrivate(entry),
+                                    retry: { model.retry(entry) },
+                                    sendWithGemini: { model.sendWithGemini(entry) },
                                     openSettings: openSettings,
                                     showCalls: { inspectingTurnCalls = $0 },
                                     onTapToggleActions: {
@@ -266,7 +272,7 @@ struct ChatView: View {
             composer
         }
         .onChange(of: model.privateSwitchedOnCount) { _, _ in
-            forcedBrain = nil
+            geminiOverride = nil
             withAnimation { showingPrivateNote = true }
         }
         .background(ZweiTheme.canvas)
@@ -369,14 +375,6 @@ struct ChatView: View {
         timeline.toolCalls(for: turn).map {
             ToolCallResults(toolCall: $0, items: timeline.items(for: $0.id))
         }
-    }
-
-    /// Retry is offered only on the newest reply, when it was stopped or failed.
-    private func lastRetryableReply(in timeline: ChatTimeline) -> EntryID? {
-        guard let last = timeline.entries.last(where: { $0.kind == .reply }),
-            last.status?.isRetryable == true
-        else { return nil }
-        return last.id
     }
 
     private var emptyState: some View {
@@ -493,16 +491,22 @@ struct ChatView: View {
             .contentShape(Rectangle())
     }
 
-    /// The Brain chip: Auto or a forced Gemini Brain, and the device's Private toggle. While Private is on, the chip
-    /// shows it (lock and Private colour) and hides the Gemini choices and Force.
+    private var usesPrivate: Bool { model.isPrivateActive && geminiOverride == nil }
+
+    private var forcedBrain: Brain? {
+        if case .force(let brain) = geminiOverride { return brain }
+        return nil
+    }
+
+    /// Auto and the Gemini Brains are explicit choices for the next message, even when Private is the device default.
     private var forceChip: some View {
         Menu {
             Toggle(
                 isOn: Binding(
-                    get: { model.isPrivateActive },
+                    get: { usesPrivate },
                     set: { on in
-                        model.setPrivate(on)
-                        forcedBrain = nil
+                        if model.isPrivateOn != on { model.setPrivate(on) }
+                        geminiOverride = nil
                     })
             ) {
                 Label("Private", systemImage: "lock.fill")
@@ -511,32 +515,30 @@ struct ChatView: View {
             if !model.isLocalModelAvailable {
                 Text("Download the local model in Settings")
             }
-            if !model.isPrivateActive {
-                Divider()
-                Button {
-                    forcedBrain = nil
-                } label: {
-                    if forcedBrain == nil {
-                        Label("Auto", systemImage: "checkmark")
-                    } else {
-                        Text("Auto")
-                    }
+            Divider()
+            Button {
+                geminiOverride = .auto
+            } label: {
+                if !usesPrivate && forcedBrain == nil {
+                    Label("Auto", systemImage: "checkmark")
+                } else {
+                    Text("Auto")
                 }
-                ForEach(Brain.geminiBrains, id: \.self) { brain in
-                    Button {
-                        forcedBrain = brain
-                    } label: {
-                        if forcedBrain == brain {
-                            Label(brain.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(brain.displayName)
-                        }
+            }
+            ForEach(Brain.geminiBrains, id: \.self) { brain in
+                Button {
+                    geminiOverride = .force(brain)
+                } label: {
+                    if forcedBrain == brain {
+                        Label(brain.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(brain.displayName)
                     }
                 }
             }
         } label: {
             HStack(spacing: 4) {
-                if model.isPrivateActive {
+                if usesPrivate {
                     Image(systemName: "lock.fill")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(ZweiTheme.brainColor(.private))
@@ -545,12 +547,12 @@ struct ChatView: View {
                         .fill(ZweiTheme.brainColor(forcedBrain))
                         .frame(width: 6, height: 6)
                 }
-                Text(model.isPrivateActive ? Brain.private.displayName : forcedBrain?.displayName ?? "Auto")
+                Text(usesPrivate ? Brain.private.displayName : forcedBrain?.displayName ?? "Auto")
                     .font(Self.chipFont)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 8, weight: .semibold))
             }
-            .foregroundStyle(forcedBrain == nil && !model.isPrivateActive ? .secondary : .primary)
+            .foregroundStyle(forcedBrain == nil && !usesPrivate ? .secondary : .primary)
             .padding(.horizontal, 8)
             .frame(minHeight: Self.composerControlHeight)
             .contentShape(Rectangle())
@@ -562,7 +564,7 @@ struct ChatView: View {
         .disabled(model.isReplying)
         .help("Choose the Brain for the next message")
         .accessibilityLabel(
-            model.isPrivateActive
+            usesPrivate
                 ? "Private: replies run on this device" : forcedBrain.map { "Force \($0.displayName)" } ?? "Brain routing: Auto")
     }
 
@@ -572,10 +574,9 @@ struct ChatView: View {
     private func send() {
         let text = trimmedDraft
         guard canSend, !model.isReplying else { return }
-        let forced = forcedBrain
         showingPrivateNote = false
-        forcedBrain = nil
-        model.send(text, force: forced)
+        model.send(text, force: forcedBrain, usePrivate: usesPrivate)
+        geminiOverride = nil
         draft = ""
         #if os(iOS)
             isComposerFocused = false
@@ -620,6 +621,7 @@ struct EntryRow: View {
     let timeRevealOffset: CGFloat
     let loadItemContent: (ItemVersionID) -> ItemContent?
     let canRetry: Bool
+    let canSendWithGemini: Bool
     let retry: () -> Void
     /// Retries a failed Private reply as an ordinary routed Turn.
     let sendWithGemini: () -> Void
@@ -812,14 +814,14 @@ struct EntryRow: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(Self.text(for: status)).font(.caption).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
-                if canRetry || opensLocalSettings {
+                if canRetry || canSendWithGemini || opensLocalSettings {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) {
-                            failureActions(status, opensLocalSettings: opensLocalSettings)
+                            failureActions(opensLocalSettings: opensLocalSettings)
                         }
                         .fixedSize(horizontal: true, vertical: false)
                         VStack(alignment: .leading, spacing: 8) {
-                            failureActions(status, opensLocalSettings: opensLocalSettings)
+                            failureActions(opensLocalSettings: opensLocalSettings)
                         }
                     }
                 }
@@ -831,13 +833,13 @@ struct EntryRow: View {
     }
 
     @ViewBuilder
-    private func failureActions(_ status: ReplyStatus, opensLocalSettings: Bool) -> some View {
+    private func failureActions(opensLocalSettings: Bool) -> some View {
         if canRetry {
             Button("Retry", systemImage: "arrow.clockwise", action: retry)
                 .buttonStyle(.borderedProminent)
-            if case .failed = status, entry.author?.brain == .private {
-                Button("Send with Gemini", systemImage: "cloud", action: sendWithGemini)
-            }
+        }
+        if canSendWithGemini {
+            Button("Send with Gemini", systemImage: "cloud", action: sendWithGemini)
         }
         if opensLocalSettings {
             Button("Settings", systemImage: "gearshape", action: openSettings)
