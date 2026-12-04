@@ -242,7 +242,8 @@ its seam rather than reaching across.
   (`mlx`) with `Brain.private.modelID` (`LocalModelProvider.swift`): the kit takes in-process models only through its
   Foundation Models provider, so the runtime is wrapped as a Foundation Models `LanguageModel` whose executor turns
   the transcript into a `LocalPrompt` and streams back; Activity, usage, stop and the watchdog work as for Gemini.
-  `send(_:force: .private)` is the Private toggle: no Routing, no Step-up, origin `private`; a Private Call is a
+  `sendPrivately(_:)` / `retryPrivately()` are the Private toggle (not a Force; `send(_:force:)` takes Gemini Brains
+  only): no Routing, no Step-up, origin `private`; a Private Call is a
   `.gemini(brain: .private)` Activity Call at $0 and adds nothing to Spend. `Packages/ZweiLocalMLX`
   (`MLXLocalModelRuntime`) is the only code importing MLX: mlx-swift-lm 3.33.0 and swift-transformers 1.4.0, pinned;
   model-agnostic (loads whatever the folder holds); thinking through the chat template's `enable_thinking` (on for

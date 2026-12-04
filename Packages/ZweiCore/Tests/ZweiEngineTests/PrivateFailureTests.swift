@@ -15,7 +15,7 @@ import ZweiSource
         local.script(.failure("503 UNAVAILABLE"), .failure("503 UNAVAILABLE"))
         let harness = try await EngineHarness.make(providers: [gemini], localModel: local)
 
-        try await harness.engine.send("Hello", force: .private)
+        try await harness.engine.sendPrivately("Hello")
         let reply = try await harness.settledReply()
 
         #expect(gemini.requests.isEmpty, "no Gemini Brain was called")
@@ -37,7 +37,7 @@ import ZweiSource
         local.script(.failure("503 UNAVAILABLE"), .failure("503 UNAVAILABLE"))
         let harness = try await EngineHarness.make(providers: [gemini], router: router, localModel: local)
 
-        let message = try await harness.engine.send("Hello", force: .private)
+        let message = try await harness.engine.sendPrivately("Hello")
         _ = try await harness.settledReply()
         try await harness.engine.sendWithGemini()
         let reply = try await harness.settledReply(number: 2)
@@ -59,7 +59,7 @@ import ZweiSource
             providers: [gemini], callTimeout: CallTimeout(idle: .milliseconds(200), total: .seconds(1)),
             localModel: local)
 
-        try await harness.engine.send("Hello", force: .private)
+        try await harness.engine.sendPrivately("Hello")
         let reply = try await harness.settledReply()
 
         #expect(reply.status == .failed(.timedOut))

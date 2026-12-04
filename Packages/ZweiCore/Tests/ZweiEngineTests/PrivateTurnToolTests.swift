@@ -18,7 +18,7 @@ import ZweiSource
         local.script(.toolCall("echo", ["q": "hi"]), .text("The tool said echo:hi."))
         let harness = try await EngineHarness.make(providers: [.gemini()], tools: [echo], localModel: local)
 
-        _ = try await harness.engine.send("Use echo", force: .private)
+        _ = try await harness.engine.sendPrivately("Use echo")
         let reply = try await harness.settledReply()
 
         #expect(reply.status == .complete)
@@ -62,7 +62,7 @@ import ZweiSource
         let (runner, source, gmailWrite) = try await gmailRunner(local: local, messageID: "m-clear")
         defer { Task { try? await runner.close() } }
 
-        _ = try await runner.send("Archive Anna's last email", force: .private)
+        _ = try await runner.sendPrivately("Archive Anna's last email")
         let reply = try await eventually(.seconds(10)) { try source.newest(20).last { $0.kind == .reply } }
 
         #expect(reply.author?.brain == .private)
@@ -82,7 +82,7 @@ import ZweiSource
         let (runner, source, gmailWrite) = try await gmailRunner(local: local, messageID: "m-unclear")
         defer { Task { try? await runner.close() } }
 
-        _ = try await runner.send("Handle Anna's email for me", force: .private)
+        _ = try await runner.sendPrivately("Handle Anna's email for me")
         let proposal = try await eventually(.seconds(10)) { try source.newest(20).last { $0.kind == .proposal } }
 
         #expect(gmailWrite.labels(for: "m-unclear").contains("INBOX"), "no Write ran during the Turn")
@@ -100,7 +100,7 @@ import ZweiSource
         let (runner, source, gmailWrite) = try await gmailRunner(local: local, messageID: "m-bad")
         defer { Task { try? await runner.close() } }
 
-        _ = try await runner.send("Archive Anna's last email", force: .private)
+        _ = try await runner.sendPrivately("Archive Anna's last email")
         let reply = try await eventually(.seconds(10)) { try source.newest(20).last { $0.kind == .reply } }
 
         #expect(reply.author?.brain == .private)
@@ -120,7 +120,7 @@ import ZweiSource
         local.script(unoffered, unoffered)
         let harness = try await EngineHarness.make(providers: [.gemini()], tools: [echo], localModel: local)
 
-        _ = try await harness.engine.send("Use echo", force: .private)
+        _ = try await harness.engine.sendPrivately("Use echo")
         let reply = try await harness.settledReply()
 
         guard case .failed(.providerError(let detail)) = reply.status else {

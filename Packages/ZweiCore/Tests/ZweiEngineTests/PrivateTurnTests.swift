@@ -25,7 +25,7 @@ import ZweiSource
         local.script(.text("Answered on this device."))
         let harness = try await harness(local: local, router: router)
 
-        let message = try await harness.engine.send("Hello", force: .private)
+        let message = try await harness.engine.sendPrivately("Hello")
         let reply = try await harness.settledReply()
 
         #expect(router.requests.isEmpty)
@@ -38,12 +38,28 @@ import ZweiSource
         #expect(withoutNow(local.prompts.first?.messages.last?.text ?? "") == "Hello")
     }
 
+    @Test func privateIsNotAForceSoForcingItRoutesAsUsual() async throws {
+        let router = ScriptedRouter()
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(.text("Routed to Gemini."))
+        let local = ScriptedLocalModelRuntime()
+        let harness = try await harness(local: local, gemini: gemini, router: router)
+
+        try await harness.engine.send("Hello", force: .private)
+        let reply = try await harness.settledReply()
+
+        #expect(router.requests.count == 1)
+        #expect(local.prompts.isEmpty)
+        #expect(reply.author?.brain?.isGemini == true)
+        #expect(reply.turn?.origin == .routed)
+    }
+
     @Test func privateReplyStreamsAndCanBeStoppedMidGeneration() async throws {
         let local = ScriptedLocalModelRuntime(delay: .milliseconds(40))
         local.script(.text((1...200).map { "word\($0)" }.joined(separator: " ")))
         let harness = try await harness(local: local)
 
-        let message = try await harness.engine.send("Tell me a long story", force: .private)
+        let message = try await harness.engine.sendPrivately("Tell me a long story")
         _ = try await eventually(.seconds(10)) {
             harness.textAsShown(of: message.id).last.map { $0.split(separator: " ").count >= 10 ? true : nil } ?? nil
         }
@@ -67,7 +83,7 @@ import ZweiSource
         local.script(.text("Local answer."), usage: LocalTokenUsage(inputTokens: 1_200, outputTokens: 300))
         let harness = try await harness(local: local, activity: activity)
 
-        let message = try await harness.engine.send("Hello", force: .private)
+        let message = try await harness.engine.sendPrivately("Hello")
         let reply = try await harness.settledReply()
 
         let calls = try activity.calls(forTurn: message.id)
@@ -102,7 +118,7 @@ import ZweiSource
         local.script(.text("Written on the Mac."))
         let mac = try await harness(local: local, source: macStore)
 
-        let message = try await mac.engine.send("Hello from the Mac", force: .private)
+        let message = try await mac.engine.sendPrivately("Hello from the Mac")
         _ = try await eventually(.seconds(15)) {
             try macStore.entries(targeting: message.id).first { $0.kind == .reply }
         }

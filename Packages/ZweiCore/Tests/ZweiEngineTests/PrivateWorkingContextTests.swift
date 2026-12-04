@@ -65,18 +65,18 @@ import ZweiSource
             writerCursor: { passed.id }, clock: clock.read, localModel: local))
         defer { Task { try? await engine.close() } }
 
-        let first = try await engine.send("TURN_ONE", force: .private)
+        let first = try await engine.sendPrivately("TURN_ONE")
         _ = try await waitForReply(to: first.id, in: source)
 
         // One minute later, after a Call with no cached tokens: not cold.
         clock.advance(60)
-        let second = try await engine.send("TURN_TWO", force: .private)
+        let second = try await engine.sendPrivately("TURN_TWO")
         _ = try await waitForReply(to: second.id, in: source)
         #expect(text(of: local.prompts.last).contains("OLD_ONE"))
 
         // Two hours idle: not cold either.
         clock.advance(2 * 60 * 60)
-        let third = try await engine.send("TURN_THREE", force: .private)
+        let third = try await engine.sendPrivately("TURN_THREE")
         _ = try await waitForReply(to: third.id, in: source)
         #expect(local.prompts.count == 3)
         #expect(text(of: local.prompts.last).contains("OLD_ONE"))
@@ -107,7 +107,7 @@ import ZweiSource
             writerCursor: { passed }, clock: clock.read, localModel: local))
         defer { Task { try? await engine.close() } }
 
-        let message = try await engine.send("CURRENT_QUESTION", force: .private)
+        let message = try await engine.sendPrivately("CURRENT_QUESTION")
         _ = try await waitForReply(to: message.id, in: source)
 
         let context = text(of: local.prompts.first)
@@ -166,7 +166,7 @@ import ZweiSource
 
         // Gemini -> Private: cold, so it compacts what the Writer has passed before sending.
         clock.advance(60)
-        let second = try await engine.send("TURN_TWO", force: .private)
+        let second = try await engine.sendPrivately("TURN_TWO")
         _ = try await waitForReply(to: second.id, in: source)
         #expect(compactions.withLock { $0 } == 1)
         let privateContext = text(of: local.prompts.first)

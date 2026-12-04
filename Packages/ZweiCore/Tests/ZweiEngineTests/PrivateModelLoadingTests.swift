@@ -74,7 +74,7 @@ private struct InMemoryDownloader: LocalModelDownloader {
             providers: [ScriptedProvider.gemini()], localModel: await manager.runtime(runtime))
 
         await manager.warmUp()
-        try await harness.engine.send("Hello", force: .private)
+        try await harness.engine.sendPrivately("Hello")
         try await Task.sleep(for: .milliseconds(100))
         #expect(await manager.state == .loading(bytes: 2))
         #expect(runtime.scripted.prompts.isEmpty, "nothing is generated before the model has loaded")
@@ -95,7 +95,7 @@ private struct InMemoryDownloader: LocalModelDownloader {
         let manager = await downloadedManager(runtime)
         let harness = try await EngineHarness.make(providers: [gemini], localModel: await manager.runtime(runtime))
 
-        try await harness.engine.send("Hello", force: .private)
+        try await harness.engine.sendPrivately("Hello")
         let reply = try await harness.settledReply()
 
         guard case .failed(let failure) = reply.status else {
@@ -120,7 +120,7 @@ private struct InMemoryDownloader: LocalModelDownloader {
             callTimeout: CallTimeout(idle: .milliseconds(300), total: .seconds(20)),
             localModel: await manager.runtime(runtime))
 
-        try await harness.engine.send("Hello", force: .private)
+        try await harness.engine.sendPrivately("Hello")
         try await Task.sleep(for: .seconds(1))
         runtime.state.withLock { $0.holding = false }
         let reply = try await harness.settledReply()
@@ -136,7 +136,7 @@ private struct InMemoryDownloader: LocalModelDownloader {
         let harness = try await EngineHarness.make(
             providers: [ScriptedProvider.gemini()], localModel: await manager.runtime(runtime))
         await manager.warmUp()
-        try await harness.engine.send("Hello", force: .private)
+        try await harness.engine.sendPrivately("Hello")
         try await Task.sleep(for: .milliseconds(100))
         // Bounds the test if Stop does wait for the load.
         Task {

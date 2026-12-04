@@ -67,7 +67,7 @@ public actor TurnRunner {
         public var clock: @Sendable () -> Date
         /// The time zone each Turn's message gives the current time in (the device's by default).
         public var timeZone: TimeZone
-        /// The model on this device that runs Private Turns (`send(_:force: .private)`), if any.
+        /// The model on this device that runs Private Turns (``sendPrivately(_:)``), if any.
         public var localModel: (any LocalModelRuntime)?
 
         public init(
@@ -191,7 +191,7 @@ public actor TurnRunner {
 
     private final class Turn: Sendable {
         let message: SourceEntry
-        let forced: Bool
+        let choice: BrainChoice
         let corePlacement: CorePlacement
         let startedAt: ContinuousClock.Instant
         let stopRequested = Mutex(false)
@@ -201,11 +201,11 @@ public actor TurnRunner {
         /// The Private model's load the Turn is waiting for, so Stop can stop waiting.
         let localModelLoad = Mutex<Task<Void, any Error>?>(nil)
         init(
-            message: SourceEntry, forced: Bool, corePlacement: CorePlacement,
+            message: SourceEntry, choice: BrainChoice, corePlacement: CorePlacement,
             startedAt: ContinuousClock.Instant = .now
         ) {
             self.message = message
-            self.forced = forced
+            self.choice = choice
             self.corePlacement = corePlacement
             self.startedAt = startedAt
         }
@@ -522,11 +522,22 @@ public actor TurnRunner {
     ///
     /// - Parameters:
     ///   - text: The message text.
-    ///   - force: A Brain to Force for this message only, skipping Routing and disabling Step-up. `.private` is the
-    ///     device's Private toggle: the Turn runs on ``Configuration/localModel`` and its reply's origin is `private`.
+    ///   - force: A Gemini Brain to Force for this message only, skipping Routing and disabling Step-up. Private is not
+    ///     a Force: it is the device's toggle (``sendPrivately(_:)``), so `.private` here routes as unforced.
     /// - Throws: ``TurnError/replyInProgress`` while this device's previous Turn is still running.
     @discardableResult
     public func send(_ text: String, force: Brain? = nil) async throws -> SourceEntry {
+        try await send(text, choice: BrainChoice(force: force))
+    }
+
+    /// Sends while this device's Private toggle is on: the Turn runs on ``Configuration/localModel``, without Routing
+    /// or Step-up, and its reply's origin is `private`. Otherwise as ``send(_:force:)``.
+    @discardableResult
+    public func sendPrivately(_ text: String) async throws -> SourceEntry {
+        try await send(text, choice: .private)
+    }
+
+    private func send(_ text: String, choice: BrainChoice) async throws -> SourceEntry {
         guard turn == nil else { throw TurnError.replyInProgress }
         let message = try append(.message(text))
         // A reply that plainly accepts the latest open Proposal confirms it; if it cannot, the Brain answers it.
@@ -535,7 +546,7 @@ public actor TurnRunner {
         {
             return message
         }
-        await startTurn(for: message, force: force, retrying: false)
+        await startTurn(for: message, choice: choice, retrying: false)
         return message
     }
 
@@ -556,15 +567,26 @@ public actor TurnRunner {
 
     /// Answers this device's last message again, after its reply was stopped or failed.
     ///
-    /// - Parameter force: Optional Brain to Force for this retry.
+    /// - Parameter force: Optional Gemini Brain to Force for this retry.
     /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
     public func retry(force: Brain? = nil) async throws {
+        try await retry(choice: BrainChoice(force: force))
+    }
+
+    /// Retries while this device's Private toggle is on: the last message is answered again on the Private Brain.
+    ///
+    /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
+    public func retryPrivately() async throws {
+        try await retry(choice: .private)
+    }
+
+    private func retry(choice: BrainChoice) async throws {
         guard turn == nil else { throw TurnError.replyInProgress }
         guard let message = try source.newest(.message, by: source.device),
             let reply = try source.entries(targeting: message.id).last(where: { $0.kind == .reply }),
             reply.status?.isRetryable == true
         else { throw TurnError.nothingToRetry }
-        await startTurn(for: message, force: force, retrying: true)
+        await startTurn(for: message, choice: choice, retrying: true)
     }
 
     /// "Send with Gemini" on a failed Private reply: answers this device's last message again as an ordinary routed
@@ -578,16 +600,31 @@ public actor TurnRunner {
 
     // MARK: Turns
 
-    private func startTurn(for message: SourceEntry, force: Brain?, retrying: Bool) async {
+    /// How a Turn's Brain is chosen: by Routing, by your Force, or by this device's Private toggle.
+    private enum BrainChoice: Sendable {
+        case routed
+        case forced(Brain)
+        case `private`
+
+        /// Force takes a Gemini Brain; anything else routes as unforced.
+        init(force: Brain?) {
+            if let force, force.isGemini { self = .forced(force) } else { self = .routed }
+        }
+    }
+
+    private func startTurn(for message: SourceEntry, choice: BrainChoice, retrying: Bool) async {
         let turn = Turn(
             message: message,
-            forced: force != nil,
+            choice: choice,
             corePlacement: configuration.workingContext.corePlacement())
         self.turn = turn
         let initialBrain: Brain
-        if let force {
-            initialBrain = force
-        } else {
+        switch choice {
+        case .forced(let brain):
+            initialBrain = brain
+        case .private:
+            initialBrain = .private
+        case .routed:
             let recent = (try? source.page(before: message.id, limit: Decision1Router.defaultRecentEntriesLimit)) ?? []
             let routeStart = ContinuousClock.now
             do {
@@ -682,7 +719,8 @@ public actor TurnRunner {
 
     /// Drives the Turn through its retry and Step-up policy, then writes the settled reply to Source.
     private func finish(_ turn: Turn, initialBrain: Brain, firstCall: Call?, retrying: Bool) async {
-        let chain: [Brain] = turn.forced ? [initialBrain] : initialBrain.stepUpChain
+        // Only a routed Turn steps up: a forced or Private one stays on its Brain.
+        let chain: [Brain] = if case .routed = turn.choice { initialBrain.stepUpChain } else { [initialBrain] }
         var lastBrain = initialBrain
         var lastOutcome: Outcome = .failed("The reply ended without an answer")
         var lastFed: SourceEntryID?
@@ -762,14 +800,10 @@ public actor TurnRunner {
         }
 
         let origin: TurnMetadata.Origin =
-            if initialBrain == .private {
-                .private
-            } else if turn.forced {
-                .forced
-            } else if lastBrain != initialBrain {
-                .steppedUp(from: initialBrain)
-            } else {
-                .routed
+            switch turn.choice {
+            case .private: .private
+            case .forced: .forced
+            case .routed: lastBrain != initialBrain ? .steppedUp(from: initialBrain) : .routed
             }
         await end(turn, brain: lastBrain, origin: origin, outcome: lastOutcome, fedBefore: lastFed)
     }

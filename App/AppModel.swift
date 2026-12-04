@@ -848,8 +848,12 @@ final class AppModel {
 
     func send(_ text: String, force: Brain? = nil) {
         if hasNewer { jumpToLatest() }
-        let choice: Brain? = isPrivateActive ? Brain.private : force
-        Task { await perform { try await $0.send(text, force: choice) } }
+        let privately = isPrivateActive
+        Task {
+            await perform { engine in
+                if privately { try await engine.sendPrivately(text) } else { try await engine.send(text, force: force) }
+            }
+        }
     }
 
     func stop() {
@@ -859,8 +863,8 @@ final class AppModel {
     /// Answers the last message again: on the Private Brain while Private is on, so a failed Private reply's Retry
     /// never reaches Google.
     func retry() {
-        let choice: Brain? = isPrivateActive ? Brain.private : nil
-        Task { await perform { try await $0.retry(force: choice) } }
+        let privately = isPrivateActive
+        Task { await perform { if privately { try await $0.retryPrivately() } else { try await $0.retry() } } }
     }
 
     /// "Send with Gemini" on a failed Private reply: retries that one Turn as an ordinary routed Turn. Private stays on.
