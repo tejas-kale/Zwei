@@ -655,8 +655,8 @@ public actor TurnRunner {
 
     /// Waits for this device's Private model to load before a Private call is submitted, so a cold load (tens of
     /// seconds for a large model) isn't counted as the call going quiet (``CallTimeout``). Stop ends the wait at once;
-    /// the load carries on. Returns the failure when the model won't load.
-    private func loadLocalModel(for turn: Turn) async -> Outcome? {
+    /// the load carries on. Returns why when the model won't load (nothing when stopped).
+    private func loadLocalModel(for turn: Turn) async -> String? {
         guard let localModel = configuration.localModel else { return nil }
         let loading = Task { try await localModel.load() }
         turn.localModelLoad.withLock { $0 = loading }
@@ -666,7 +666,7 @@ public actor TurnRunner {
             try await loading.value
             return nil
         } catch {
-            return .failed(String(describing: error))
+            return turn.stopRequested.withLock({ $0 }) ? nil : String(describing: error)
         }
     }
 
@@ -724,6 +724,8 @@ public actor TurnRunner {
         var lastBrain = initialBrain
         var lastOutcome: Outcome = .failed("The reply ended without an answer")
         var lastFed: SourceEntryID?
+        // Why this device's Private model wouldn't load. The Turn ends at once: loading again now would fail alike.
+        var localModelFailure: String?
 
         brainLoop: for (brainIndex, brain) in chain.enumerated() {
             lastBrain = brain
@@ -746,7 +748,8 @@ public actor TurnRunner {
                         emit(.replyRewritten(message: turn.message.id, ""))
                     }
                     if brain == .private, let failure = await loadLocalModel(for: turn) {
-                        currentCall = .settled(failure)
+                        localModelFailure = failure
+                        break brainLoop
                     } else if turn.stopRequested.withLock({ $0 }) {
                         break brainLoop
                     } else {
@@ -805,7 +808,9 @@ public actor TurnRunner {
             case .forced: .forced
             case .routed: lastBrain != initialBrain ? .steppedUp(from: initialBrain) : .routed
             }
-        await end(turn, brain: lastBrain, origin: origin, outcome: lastOutcome, fedBefore: lastFed)
+        await end(
+            turn, brain: lastBrain, origin: origin, outcome: lastOutcome, fedBefore: lastFed,
+            localModelFailure: localModelFailure)
     }
 
     /// Shows the reply's text so far: a delta when it only grew, else the whole text.
@@ -826,7 +831,8 @@ public actor TurnRunner {
 
     /// Ends the Turn: writes its reply to Source and records how far the kit conversation now holds Source.
     private func end(
-        _ turn: Turn, brain: Brain, origin: TurnMetadata.Origin, outcome: Outcome, fedBefore: SourceEntryID?
+        _ turn: Turn, brain: Brain, origin: TurnMetadata.Origin, outcome: Outcome, fedBefore: SourceEntryID?,
+        localModelFailure: String? = nil
     ) async {
         let stopped = turn.stopRequested.withLock { $0 }
         let conversation = turn.conversation.withLock { $0 }
@@ -887,6 +893,9 @@ public actor TurnRunner {
             }
         case _ where stopped:
             draft.status = .stopped
+        case _ where localModelFailure != nil:
+            draft.text = ""
+            draft.status = .failed(.localModelUnavailable(localModelFailure ?? ""))
         case .timedOut:
             draft.status = .failed(.timedOut)
         case .failed(let detail):

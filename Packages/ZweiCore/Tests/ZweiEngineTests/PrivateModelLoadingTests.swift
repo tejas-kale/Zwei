@@ -98,11 +98,12 @@ private struct InMemoryDownloader: LocalModelDownloader {
         try await harness.engine.sendPrivately("Hello")
         let reply = try await harness.settledReply()
 
-        guard case .failed(let failure) = reply.status else {
-            Issue.record("expected a failed reply, got \(String(describing: reply.status))")
+        guard case .failed(let failure) = reply.status, case .localModelUnavailable = failure else {
+            Issue.record("expected the local model to be unavailable, got \(String(describing: reply.status))")
             return
         }
         #expect(reply.status?.isRetryable == true)
+        #expect(runtime.state.withLock { $0.loads } == 1, "a model that won't load isn't tried again within the Turn")
         #expect(failure.pointsToLocalModelSettings)
         #expect(failure.message.contains("not enough memory"))
         #expect(failure.message.contains("Settings"))

@@ -70,24 +70,22 @@ public enum ReplyFailure: Hashable, Codable, Sendable {
     case providerError(String)
     /// The app stopped while the reply was being written.
     case interrupted
+    /// This device's Private model wouldn't load (not enough memory, missing files); the text says why.
+    case localModelUnavailable(String)
 
     /// What the reply shows in place of an answer.
     public var message: String {
         switch self {
         case .timedOut: "The model took too long to answer"
-        case .providerError(let detail): "Failed: \(detail)"
+        case .providerError(let detail), .localModelUnavailable(let detail): "Failed: \(detail)"
         case .interrupted: "Interrupted when Zwei closed"
         }
     }
 
-    /// How the error starts when this device's Private model won't load (not enough memory, missing files).
-    public static let localModelLoadFailedPrefix = "The local model couldn't load"
-
     /// Whether the reply failed because this device's Private model wouldn't load: the Chat points to Settings'
     /// Local model row as well as offering Retry.
     public var pointsToLocalModelSettings: Bool {
-        if case .providerError(let detail) = self { return detail.contains(Self.localModelLoadFailedPrefix) }
-        return false
+        if case .localModelUnavailable = self { true } else { false }
     }
 }
 

@@ -255,10 +255,13 @@ its seam rather than reaching across.
   Settings' "Local model" pane (`LocalModelSection`) downloads, cancels and deletes.
   Loading (#96): the manager also owns `downloaded -> loading -> loaded` and back (unload), with
   `failed(.loadFailed)`, driving the runtime as a `LocalModelLoader`. Switching Private on calls `warmUp()` (the Chat
-  shows "warming up"); switching it off unloads at once; after 15 minutes with no Private call (an injected clock in
-  tests) it unloads itself. Private Turns use `manager.runtime(mlx)`, whose every call first awaits
-  `prepareForCall()` (joins a warm-up, reloads silently after an unload, holds off the idle unload until the call
-  ends). A load failure fails the call with a message starting `ReplyFailure.localModelLoadFailedPrefix`; the failed
+  shows "warming up"); switching it off unloads at once, or when the last Private call ends if one is running; after
+  15 minutes with no Private call (an injected clock in tests) it unloads itself. Loads and unloads reach the loader
+  one at a time, in order, so an abandoned warm-up never frees a newer load. A Private Turn first awaits
+  `localModel.load()` before submitting its call, so a cold load doesn't count against `CallTimeout`'s idle clock;
+  Stop ends that wait at once and the load carries on. Private Turns use `manager.runtime(mlx)`, whose every call
+  also awaits `prepareForCall()` (joins a warm-up, reloads silently after an unload, holds off the idle unload until
+  the call ends). A model that won't load ends the Turn at once with `ReplyFailure.localModelUnavailable`; the failed
   reply offers Retry and a Settings button (`ReplyFailure.pointsToLocalModelSettings`).
 
 ## Review fixes and persistence

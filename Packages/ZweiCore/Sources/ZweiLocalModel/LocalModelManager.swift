@@ -68,7 +68,7 @@ public enum LocalModelFailure: Sendable, Hashable {
         case .wifiRequired:
             return "Connect to Wi-Fi to download the local model; it doesn't download over mobile data."
         case .loadFailed(let reason):
-            return "\(ReplyFailure.localModelLoadFailedPrefix): \(reason)"
+            return "The local model couldn't load: \(reason)"
         }
     }
 }
