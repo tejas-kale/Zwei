@@ -7,7 +7,8 @@ import PackageDescription
 // - ZweiSource: Source on disk: the per-device Zwei SQLite file (entries, FTS5, per-device local state).
 // - ZweiMemory: Topic notes, Core and the Writer (empty until those tickets land).
 // - ZweiConnectors: Gmail, GitHub and X clients, their OAuth and Keychain stores, their tools, and the Gemini key store.
-// - ZweiLocalModel: on-device models in Zwei's terms: the LocalModelRuntime seam, its fake and the weights folder.
+// - ZweiLocalModel: on-device models in Zwei's terms: the LocalModelRuntime seam and its fake, the weights folder,
+//   LocalModelManager (download from Hugging Face, verify, delete; load into memory and unload).
 //   No MLX: the MLX runtime lives in the sibling package Packages/ZweiLocalMLX, which only the app links, so
 //   `swift test` here never builds MLX or its Metal shaders.
 // - ZweiEngine: the Turn runner. The ONLY module that imports PiDurableKit; its public API uses Zwei types only.

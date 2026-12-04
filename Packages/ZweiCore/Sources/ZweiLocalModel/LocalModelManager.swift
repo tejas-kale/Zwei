@@ -50,7 +50,7 @@ public struct LocalDownloadProgress: Sendable, Hashable {
     public var fraction: Double { totalBytes > 0 ? min(1, Double(receivedBytes) / Double(totalBytes)) : 0 }
 }
 
-/// Why a download stopped.
+/// Why a download stopped, or why the downloaded weights wouldn't load.
 public enum LocalModelFailure: Sendable, Hashable {
     /// The device lacks the free space the rest of the download needs.
     case insufficientSpace(needed: Int64, available: Int64)
