@@ -352,7 +352,7 @@ func eventually(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocati
         call.cancel()
         // Bounds the test if the call does wait for the load.
         Task {
-            try await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .seconds(1))
             loader.state.withLock { $0.holding = false }
         }
         let ended = Task { (try? await call.value) == nil }

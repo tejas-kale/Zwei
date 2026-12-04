@@ -83,7 +83,8 @@ public enum LocalModelFailure: Sendable, Hashable {
 
 /// Gets this device's Private model onto the device and off it again: downloads from a ``LocalModelDownloader``,
 /// resumes partial files, checks free space first, verifies every file against the repository's published size and
-/// hash, keeps the folder out of backups, and deletes it on request.
+/// hash, keeps the folder out of backups, and deletes it on request. It also puts the weights into memory and takes
+/// them out again, through ``LocalModelLoading``.
 ///
 /// The folder holds the files under their repository paths, `<path>.partial` while one is arriving, and a manifest
 /// written last: the model counts as downloaded only once the manifest is there.
@@ -110,33 +111,15 @@ public final class LocalModelManager {
 
     private nonisolated static let manifestName = ".zwei-manifest.json"
 
-    // Loading
-    private let loader: (any LocalModelLoader)?
-    private let clock: any Clock<Duration>
-    private let idleTimeout: Duration
-    private var loadingTask: Task<Void, any Error>?
-    /// Counts unloads, so a load that ends after an unload knows it was let go.
-    private var unloadCount = 0
-    /// The loader's loads and unloads run one after another, in the order asked: an unload never overlaps a load,
-    /// so an abandoned load can't free a newer one's weights.
-    private var loaderQueue: Task<Void, Never>?
-    /// Whether the loader may hold weights: a load was started and no unload has been queued since.
-    private var weightsMayBeInMemory = false
-    private var idleTimer: Task<Void, Never>?
-    /// Private calls running now; the idle countdown starts when the last one ends.
-    private var callsInFlight = 0
-    /// Private was switched off during a call: the model is unloaded when the last call ends.
-    private var unloadWhenCallsEnd = false
-
     // The device's rules
     private let requiresWiFi: Bool
     private let isOnWiFi: @Sendable () async -> Bool
-    private let unloadsInBackground: Bool
+
+    /// Puts the downloaded weights into memory and takes them out again.
+    private var loading: LocalModelLoading!
 
     /// How long the model stays in memory without a Private Turn before it is unloaded.
     public nonisolated static let defaultIdleTimeout: Duration = .seconds(15 * 60)
-    /// Ends a load failure's error, so the failed reply says where to look.
-    private nonisolated static let settingsPointer = ". Check the Local model in Settings."
 
     /// - Parameters:
     ///   - safetyMargin: Free space to leave on top of the download itself.
@@ -160,16 +143,17 @@ public final class LocalModelManager {
     ) {
         self.requiresWiFi = requiresWiFi
         self.isOnWiFi = isOnWiFi
-        self.unloadsInBackground = unloadsInBackground
         self.repository = repository
         self.folder = folder
         self.downloader = downloader
         self.safetyMargin = safetyMargin
         self.freeSpace = freeSpace
-        self.loader = loader
-        self.clock = clock
-        self.idleTimeout = idleTimeout
         state = Self.installedBytes(in: folder, repository: repository).map { .downloaded(bytes: $0) } ?? .notDownloaded
+        loading = LocalModelLoading(
+            loader: loader, clock: clock, idleTimeout: idleTimeout, unloadsInBackground: unloadsInBackground,
+            state: { [unowned self] in self.state },
+            setState: { [unowned self] in self.state = $0 },
+            installedBytes: { Self.installedBytes(in: folder, repository: repository) })
     }
 
     /// This device's manager: its Private model, from Hugging Face, into ``LocalModelFolder/standard()``, loaded by
@@ -184,169 +168,34 @@ public final class LocalModelManager {
     /// Whether the weights are downloaded and verified (``LocalModelState/isModelAvailable``).
     public var isModelAvailable: Bool { state.isModelAvailable }
 
-    // MARK: Loading
+    // MARK: Loading (LocalModelLoading)
 
     /// Starts reading the weights into memory ("warming up"), as Private is switched on. A send meanwhile waits for
     /// the load (``prepareForCall()``).
-    public func warmUp() {
-        guard isModelAvailable else { return }
-        _ = startLoading()
-    }
+    public func warmUp() { loading.warmUp() }
 
     /// Loads the weights if they aren't in memory, joining a load already under way. Throws the load's failure,
     /// which also becomes ``state``. Cancelling the caller returns at once with `CancellationError`; the load itself
     /// carries on, so a send stopped during warm-up doesn't wait for it.
-    public func load() async throws {
-        guard let task = startLoading() else { return }
-        try await Self.value(of: task)
-    }
-
-    /// Starts a load (``state`` becomes `loading` at once), or returns the one under way; `nil` when loaded.
-    private func startLoading() -> Task<Void, any Error>? {
-        // Switched on again (or a call came in) before a deferred unload: keep the model.
-        unloadWhenCallsEnd = false
-        if case .loaded = state { return nil }
-        if let loadingTask { return loadingTask }
-        guard let loader, let bytes = Self.installedBytes(in: folder, repository: repository) else {
-            let failure = LocalModelFailure.loadFailed("its files are missing")
-            state = .failed(failure)
-            return Task { throw LocalModelError(failure.message + Self.settingsPointer) }
-        }
-        state = .loading(bytes: bytes)
-        weightsMayBeInMemory = true
-        let loading = enqueue { try await loader.load() }
-        let unloads = unloadCount
-        let task = Task {
-            do {
-                try await loading.value
-            } catch {
-                guard unloads == self.unloadCount else { throw Self.unloadedWhileLoading }
-                self.loadingTask = nil
-                self.weightsMayBeInMemory = false
-                let failure = LocalModelFailure.loadFailed(Self.describe(error))
-                self.state = .failed(failure)
-                throw LocalModelError(failure.message + Self.settingsPointer)
-            }
-            // Unloaded meanwhile: the unload queued behind this load frees what it read in.
-            guard unloads == self.unloadCount else { throw Self.unloadedWhileLoading }
-            self.loadingTask = nil
-            self.state = .loaded(bytes: bytes)
-            self.restartIdleTimer()
-        }
-        loadingTask = task
-        return task
-    }
-
-    private nonisolated static var unloadedWhileLoading: LocalModelError {
-        LocalModelError("The local model was unloaded before it finished loading.")
-    }
-
-    /// Runs `operation` on the loader after every load and unload queued before it.
-    private func enqueue(_ operation: @escaping @Sendable () async throws -> Void) -> Task<Void, any Error> {
-        let previous = loaderQueue
-        let task = Task {
-            await previous?.value
-            try await operation()
-        }
-        loaderQueue = Task { _ = try? await task.value }
-        return task
-    }
+    public func load() async throws { try await loading.load() }
 
     /// Frees the weights' memory, as Private is switched off. While a Private call is running, the reply keeps its
     /// model and the weights are freed when the last call ends.
-    public func unload() async {
-        guard callsInFlight == 0 else {
-            unloadWhenCallsEnd = true
-            return
-        }
-        idleTimer?.cancel()
-        idleTimer = nil
-        let abandonedLoad = loadingTask != nil
-        loadingTask = nil
-        unloadCount += 1
-        guard weightsMayBeInMemory, let loader else { return }
-        weightsMayBeInMemory = false
-        state = Self.installedBytes(in: folder, repository: repository).map { .downloaded(bytes: $0) } ?? .notDownloaded
-        let unloading = enqueue { await loader.unload() }
-        // An abandoned load may go on reading for a while; its weights are freed when it ends, without waiting here.
-        if !abandonedLoad { _ = try? await unloading.value }
-    }
+    public func unload() async { await loading.unload() }
 
     /// Frees the weights' memory as the app goes to the background, on a device that does so (the iPhone, so iOS
     /// doesn't end Zwei for its memory). The next Private send reloads them.
-    public func enteredBackground() async {
-        guard unloadsInBackground else { return }
-        await unload()
-    }
+    public func enteredBackground() async { await loading.enteredBackground() }
 
     /// Readies the model for one Private call: loads it (silently, if the idle unload took it out) and holds off the
     /// idle unload until ``callFinished()``. Cancelling the caller returns at once (see ``load()``).
-    public func prepareForCall() async throws {
-        callsInFlight += 1
-        idleTimer?.cancel()
-        idleTimer = nil
-        do {
-            try await load()
-        } catch {
-            callFinished()
-            throw error
-        }
-    }
+    public func prepareForCall() async throws { try await loading.prepareForCall() }
 
     /// Marks a Private call as over; the idle countdown starts once none is running, or the model is unloaded if
     /// Private was switched off meanwhile.
-    public func callFinished() {
-        callsInFlight = max(0, callsInFlight - 1)
-        if callsInFlight == 0, unloadWhenCallsEnd {
-            unloadWhenCallsEnd = false
-            Task { await unload() }
-            return
-        }
-        restartIdleTimer()
-    }
+    public func callFinished() { loading.callFinished() }
 
-    /// Waits for `task`, but returns at once with `CancellationError` if the caller is cancelled (the task runs on).
-    private nonisolated static func value(of task: Task<Void, any Error>) async throws {
-        let waiter = Waiter()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                waiter.continuation.withLock { $0 = continuation }
-                Task { waiter.resume(with: await task.result) }
-                if Task.isCancelled { waiter.resume(with: .failure(CancellationError())) }
-            }
-        } onCancel: {
-            waiter.resume(with: .failure(CancellationError()))
-        }
-    }
-
-    /// Resumes a wait once, by whichever comes first: the task's end or the caller's cancellation.
-    private final class Waiter: Sendable {
-        let continuation = Mutex<CheckedContinuation<Void, any Error>?>(nil)
-
-        func resume(with result: Result<Void, any Error>) {
-            continuation.withLock { continuation in
-                defer { continuation = nil }
-                return continuation
-            }?.resume(with: result)
-        }
-    }
-
-    private func restartIdleTimer() {
-        idleTimer?.cancel()
-        idleTimer = nil
-        guard callsInFlight == 0, case .loaded = state else { return }
-        let clock = clock
-        let timeout = idleTimeout
-        idleTimer = Task { [weak self] in
-            do { try await clock.sleep(for: timeout) } catch { return }
-            await self?.unloadWhenIdle()
-        }
-    }
-
-    private func unloadWhenIdle() async {
-        guard callsInFlight == 0 else { return }
-        await unload()
-    }
+    // MARK: Downloading
 
     /// Downloads the model, resuming whatever is already on disk, and returns when it is downloaded, has failed or
     /// was cancelled. Does nothing while a download runs or once downloaded.
@@ -480,7 +329,7 @@ public final class LocalModelManager {
         return size
     }
 
-    private nonisolated static func describe(_ error: any Error) -> String {
+    nonisolated static func describe(_ error: any Error) -> String {
         if let error = error as? URLError { return error.localizedDescription }
         return String(describing: error)
     }

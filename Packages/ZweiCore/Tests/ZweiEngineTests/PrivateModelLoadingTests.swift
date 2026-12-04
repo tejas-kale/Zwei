@@ -141,7 +141,7 @@ private struct InMemoryDownloader: LocalModelDownloader {
         try await Task.sleep(for: .milliseconds(100))
         // Bounds the test if Stop does wait for the load.
         Task {
-            try await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(3))
             runtime.state.withLock { $0.holding = false }
         }
 
