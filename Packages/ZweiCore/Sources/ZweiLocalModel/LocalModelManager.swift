@@ -273,7 +273,7 @@ public final class LocalModelManager {
                 let path = file.path
                 try await downloader.download(
                     file, of: repository, from: offset, appendingTo: partial,
-                    progress: { bytes in Task { @MainActor [weak self] in self?.record(bytes, of: path) } })
+                    progress: { [weak self] bytes in Task { @MainActor in self?.record(bytes, of: path) } })
                 try Task.checkCancellation()
 
                 guard try await Self.verify(partial, against: file) else {
