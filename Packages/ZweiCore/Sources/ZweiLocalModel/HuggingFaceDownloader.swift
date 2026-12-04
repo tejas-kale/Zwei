@@ -24,6 +24,23 @@ public struct HuggingFaceDownloader: LocalModelDownloader {
         self.configuration = configuration
     }
 
+    /// This device's downloader: Wi-Fi only on the iPhone, any network on the Mac.
+    public static var standard: HuggingFaceDownloader {
+        HuggingFaceDownloader(configuration: configuration(wifiOnly: LocalModelManager.defaultRequiresWiFi))
+    }
+
+    /// A session configuration that, when `wifiOnly`, never uses mobile data (a personal hotspot included) or a Low
+    /// Data network, so a dropped Wi-Fi connection stops the download instead of moving it to cellular.
+    public static func configuration(wifiOnly: Bool) -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.default
+        if wifiOnly {
+            configuration.allowsCellularAccess = false
+            configuration.allowsExpensiveNetworkAccess = false
+            configuration.allowsConstrainedNetworkAccess = false
+        }
+        return configuration
+    }
+
     public func files(of repository: LocalModelRepository) async throws -> [LocalModelFile] {
         var components = URLComponents(
             url: host.appendingPathComponent("api/models/\(repository.modelID)/tree/\(repository.revision)"),

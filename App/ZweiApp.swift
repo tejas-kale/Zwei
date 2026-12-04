@@ -57,6 +57,7 @@ struct ZweiApp: App {
                     if newPhase == .background {
                         BackgroundProcessingTask.memoryWriter.schedule()
                         model.bookWorkflowBackgroundTask()
+                        model.enteredBackground()
                     } else if newPhase == .active {
                         Task { await PostAlerts.register() }
                         model.refreshRemindersAccess()

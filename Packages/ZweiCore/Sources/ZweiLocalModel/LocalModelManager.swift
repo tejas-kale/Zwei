@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import Network
+import Synchronization
 import ZweiDomain
 
 /// Where this device's Private model is in its life: `notDownloaded → downloading(progress) → downloaded`, then
@@ -48,6 +50,8 @@ public enum LocalModelFailure: Sendable, Hashable {
     case verificationFailed(file: String)
     /// The connection or the server failed.
     case downloadFailed(String)
+    /// The device isn't on Wi-Fi, and this device downloads its model only on Wi-Fi (the iPhone).
+    case wifiRequired
     /// The downloaded weights couldn't be read into memory (not enough memory, missing or damaged files).
     case loadFailed(String)
 
@@ -61,6 +65,8 @@ public enum LocalModelFailure: Sendable, Hashable {
             return "\(file) didn't match the published checksum, so it was discarded."
         case .downloadFailed(let reason):
             return "The download stopped: \(reason)"
+        case .wifiRequired:
+            return "Connect to Wi-Fi to download the local model; it doesn't download over mobile data."
         case .loadFailed(let reason):
             return "\(ReplyFailure.localModelLoadFailedPrefix): \(reason)"
         }
@@ -105,6 +111,11 @@ public final class LocalModelManager {
     /// Private calls running now; the idle countdown starts when the last one ends.
     private var callsInFlight = 0
 
+    // The device's rules
+    private let requiresWiFi: Bool
+    private let isOnWiFi: @Sendable () async -> Bool
+    private let unloadsInBackground: Bool
+
     /// How long the model stays in memory without a Private Turn before it is unloaded.
     public nonisolated static let defaultIdleTimeout: Duration = .seconds(15 * 60)
     /// Ends a load failure's error, so the failed reply says where to look.
@@ -116,14 +127,23 @@ public final class LocalModelManager {
     ///   - loader: Reads the downloaded weights into memory and frees them (the device's runtime).
     ///   - clock: Times the idle unload.
     ///   - idleTimeout: How long the model stays loaded with no Private call.
+    ///   - requiresWiFi: Download only on Wi-Fi (the iPhone).
+    ///   - isOnWiFi: Whether the device is on Wi-Fi now, not mobile data or a Low Data network.
+    ///   - unloadsInBackground: Unload when the app goes to the background (the iPhone).
     public init(
         repository: LocalModelRepository, folder: URL, downloader: any LocalModelDownloader,
         safetyMargin: Int64 = 1_000_000_000,
         freeSpace: @escaping @Sendable (URL) throws -> Int64 = LocalModelManager.volumeFreeSpace,
         loader: (any LocalModelLoader)? = nil,
         clock: any Clock<Duration> = ContinuousClock(),
-        idleTimeout: Duration = LocalModelManager.defaultIdleTimeout
+        idleTimeout: Duration = LocalModelManager.defaultIdleTimeout,
+        requiresWiFi: Bool = LocalModelManager.defaultRequiresWiFi,
+        isOnWiFi: @escaping @Sendable () async -> Bool = LocalModelManager.currentlyOnWiFi,
+        unloadsInBackground: Bool = LocalModelManager.defaultUnloadsInBackground
     ) {
+        self.requiresWiFi = requiresWiFi
+        self.isOnWiFi = isOnWiFi
+        self.unloadsInBackground = unloadsInBackground
         self.repository = repository
         self.folder = folder
         self.downloader = downloader
@@ -138,7 +158,7 @@ public final class LocalModelManager {
     /// This device's manager: its Private model, from Hugging Face, into ``LocalModelFolder/standard()``, loaded by
     /// `loader`.
     public static func standard(
-        downloader: any LocalModelDownloader = HuggingFaceDownloader(), loader: (any LocalModelLoader)? = nil
+        downloader: any LocalModelDownloader = HuggingFaceDownloader.standard, loader: (any LocalModelLoader)? = nil
     ) throws -> LocalModelManager {
         LocalModelManager(
             repository: .private, folder: try LocalModelFolder.standard().url, downloader: downloader, loader: loader)
@@ -218,6 +238,13 @@ public final class LocalModelManager {
         guard wasInMemory, let loader else { return }
         await loader.unload()
         state = Self.installedBytes(in: folder, repository: repository).map { .downloaded(bytes: $0) } ?? .notDownloaded
+    }
+
+    /// Frees the weights' memory as the app goes to the background, on a device that does so (the iPhone, so iOS
+    /// doesn't end Zwei for its memory). The next Private send reloads them.
+    public func enteredBackground() async {
+        guard unloadsInBackground else { return }
+        await unload()
     }
 
     /// Readies the model for one Private call: loads it (silently, if the idle unload took it out) and holds off the
@@ -302,6 +329,10 @@ public final class LocalModelManager {
     // MARK: Downloading
 
     private func run() async {
+        if requiresWiFi, await !isOnWiFi() {
+            state = .failed(.wifiRequired)
+            return
+        }
         state = .downloading(LocalDownloadProgress(receivedBytes: 0, totalBytes: repository.approximateBytes))
         do {
             let files = try await downloader.files(of: repository).filter { repository.needs($0.path) }
@@ -459,6 +490,44 @@ public final class LocalModelManager {
 
     private nonisolated static func hex(_ digest: some Sequence<UInt8>) -> String {
         digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Whether this device downloads its model only on Wi-Fi: the iPhone does, the Mac doesn't.
+    public nonisolated static var defaultRequiresWiFi: Bool {
+        #if os(macOS)
+            false
+        #else
+            true
+        #endif
+    }
+
+    /// Whether this device unloads the model in the background: the iPhone does; the Mac unloads after idling.
+    public nonisolated static var defaultUnloadsInBackground: Bool {
+        #if os(macOS)
+            false
+        #else
+            true
+        #endif
+    }
+
+    /// Whether the device is on Wi-Fi now, and not on mobile data (a personal hotspot counts as mobile data) or a
+    /// Low Data network.
+    public nonisolated static func currentlyOnWiFi() async -> Bool {
+        let monitor = NWPathMonitor()
+        let waiting = Mutex<CheckedContinuation<NWPath, Never>?>(nil)
+        let path = await withCheckedContinuation { continuation in
+            waiting.withLock { $0 = continuation }
+            monitor.pathUpdateHandler = { path in
+                let continuation = waiting.withLock { waiting in
+                    defer { waiting = nil }
+                    return waiting
+                }
+                continuation?.resume(returning: path)
+            }
+            monitor.start(queue: DispatchQueue(label: "zwei.local-model.wifi-check"))
+        }
+        monitor.cancel()
+        return path.status == .satisfied && path.usesInterfaceType(.wifi) && !path.isExpensive && !path.isConstrained
     }
 
     /// The space the system will let a user-requested download use on the volume holding `url`.

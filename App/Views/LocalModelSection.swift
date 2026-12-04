@@ -20,8 +20,9 @@ struct LocalModelSection: View {
             Text("Local model")
         } footer: {
             Text(
-                "Private replies run on this model, on this device. It downloads from Hugging Face once, "
-                    + "stays out of backups, and is checked before use.")
+                "Private replies run on this model, on this device. It downloads from Hugging Face once"
+                    + (LocalModelManager.defaultRequiresWiFi ? ", only on Wi-Fi," : "")
+                    + " stays out of backups, and is checked before use.")
         }
     }
 
@@ -70,12 +71,15 @@ struct LocalModelSection: View {
         return "about \(Self.format(model.localModelRepository.approximateBytes))"
     }
 
-    /// Whether the model is in memory: it loads when Private is switched on and unloads when it's switched off or
-    /// after 15 minutes without a Private reply.
+    /// Whether the model is in memory: it loads when Private is switched on and unloads when it's switched off, after
+    /// 15 minutes without a Private reply (Mac) or when Zwei goes to the background (iPhone).
     private var memoryText: String {
         switch model.localModelState {
         case .loading: "Loading into memory…"
-        case .loaded: "In memory. Unloads when Private is off or after 15 minutes unused."
+        case .loaded:
+            LocalModelManager.defaultUnloadsInBackground
+                ? "In memory. Unloads when Private is off or Zwei goes to the background."
+                : "In memory. Unloads when Private is off or after 15 minutes unused."
         default: "Not in memory. Loads when Private is switched on."
         }
     }

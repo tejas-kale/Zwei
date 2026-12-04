@@ -84,6 +84,15 @@ import ZweiSource
         }
     }
 
+    @Test func theIPhonesPrivateBudgetIs8KAndTheMacs32K() {
+        let iPhone = WorkingContextPolicy.privateBudget(macOS: false)
+        #expect(iPhone.maxTokens == 8_000)
+        #expect(iPhone.keepRecentTokens == 2_000)
+        let mac = WorkingContextPolicy.privateBudget(macOS: true)
+        #expect(mac.maxTokens == 32_000)
+        #expect(mac.keepRecentTokens == 8_000)
+    }
+
     @Test func workingContextBudgetIsPerBrainWithPlatformPrivateDefaults() {
         let defaultPolicy = WorkingContextPolicy()
         for brain in Brain.geminiBrains {

@@ -837,6 +837,13 @@ final class AppModel {
         }
     }
 
+    /// Zwei went to the background: the iPhone frees the Private model's memory so iOS doesn't end Zwei for it (the
+    /// next Private send reloads it); the Mac keeps it until its idle unload.
+    func enteredBackground() {
+        guard let localModelManager else { return }
+        Task { await localModelManager.enteredBackground() }
+    }
+
     // MARK: Intents
 
     func send(_ text: String, force: Brain? = nil) {

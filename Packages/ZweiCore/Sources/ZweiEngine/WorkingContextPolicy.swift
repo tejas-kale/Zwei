@@ -55,12 +55,17 @@ public struct WorkingContextPolicy: Sendable {
     public static let macOSPrivateBudget = Budget(maxTokens: 32_000, keepRecentTokens: 8_000)
     /// Default working-context budget for the Private Brain on iOS (8K max, 2K verbatim tail).
     public static let iOSPrivateBudget = Budget(maxTokens: 8_000, keepRecentTokens: 2_000)
+    /// The Private Brain's working-context budget on the Mac (32K) or the iPhone (8K), whose smaller model has a
+    /// small context to spare.
+    public static func privateBudget(macOS: Bool) -> Budget {
+        macOS ? macOSPrivateBudget : iOSPrivateBudget
+    }
     /// Default working-context budget for the Private Brain on the current platform.
     public static var defaultPrivateBudget: Budget {
         #if os(macOS)
-            macOSPrivateBudget
+            privateBudget(macOS: true)
         #else
-            iOSPrivateBudget
+            privateBudget(macOS: false)
         #endif
     }
     /// Default cache-idle threshold (~60 minutes).
