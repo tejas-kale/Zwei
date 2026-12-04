@@ -118,7 +118,9 @@ struct LocalRuntimeExecutor: LanguageModelExecutor {
     }
 
     /// Throws unless `call` names an offered tool and its arguments are a JSON object: anything else is a malformed
-    /// reply, which fails the Turn as a provider error.
+    /// reply, which fails the Turn as a provider error. This is Zwei's one check, for every runtime: mlx-swift-lm's
+    /// parser also rejects undeclared tools (it needs the specs to normalise arguments), and Foundation Models would
+    /// reject the call too, but only as an unreadable "ParsingError".
     static func validate(_ call: LocalToolCall, offered tools: [LocalToolDefinition]) throws {
         guard tools.contains(where: { $0.name == call.name }) else {
             throw LocalModelError("The local model called a tool it wasn't offered: \(call.name)")
