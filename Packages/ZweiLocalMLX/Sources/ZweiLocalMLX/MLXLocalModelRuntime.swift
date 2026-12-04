@@ -17,6 +17,8 @@ public actor MLXLocalModelRuntime: LocalModelRuntime {
     private let maxOutputTokens: Int
     private var container: ModelContainer?
     private var loading: Task<ModelContainer, any Error>?
+    /// Counts unloads, so a load that finishes after one knows to drop what it read.
+    private var unloads = 0
 
     /// - Parameters:
     ///   - folder: The weights folder (``LocalModelFolder/url``).
@@ -34,6 +36,7 @@ public actor MLXLocalModelRuntime: LocalModelRuntime {
     }
 
     public func unload() async {
+        unloads += 1
         loading?.cancel()
         loading = nil
         container = nil
@@ -54,20 +57,31 @@ public actor MLXLocalModelRuntime: LocalModelRuntime {
         }
     }
 
+    /// The loaded model, loading it (or joining the load under way) when needed. A load that ends after an
+    /// ``unload()`` is discarded rather than kept, and leaves a newer load alone.
     private func loadedContainer() async throws -> ModelContainer {
         if let container { return container }
-        if let loading { return try await loading.value }
-        let folder = folder
-        let task = Task {
-            do {
-                return try await loadModelContainer(from: folder, using: TransformersTokenizerLoader())
-            } catch {
-                throw LocalModelError("The local model could not be loaded: \(error)")
+        let generation = unloads
+        let task: Task<ModelContainer, any Error>
+        if let loading {
+            task = loading
+        } else {
+            let folder = folder
+            task = Task {
+                do {
+                    return try await loadModelContainer(from: folder, using: TransformersTokenizerLoader())
+                } catch {
+                    throw LocalModelError("The local model could not be loaded: \(error)")
+                }
             }
+            loading = task
         }
-        loading = task
-        defer { loading = nil }
-        let loaded = try await task.value
+        let result = await task.result
+        guard generation == unloads else {
+            throw LocalModelError("The local model was unloaded before it finished loading.")
+        }
+        if loading == task { loading = nil }
+        let loaded = try result.get()
         container = loaded
         return loaded
     }
