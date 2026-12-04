@@ -385,11 +385,8 @@ public final class ActivityStore: Sendable {
         var byCategory: [SpendCategory: Double] = [:]
         for category in SpendCategory.allCases { byCategory[category] = 0 }
         var byBrain: [Brain: Double] = [:]
-        var tokensByBrain: [Brain: Int] = [:]
-        for brain in Brain.allCases {
-            byBrain[brain] = 0
-            tokensByBrain[brain] = 0
-        }
+        var privateTokens = 0
+        for brain in Brain.allCases { byBrain[brain] = 0 }
         var routingTotal: Double = 0
         var grandTotal: Double = 0
 
@@ -403,7 +400,7 @@ public final class ActivityStore: Sendable {
             grandTotal += total.estimatedCostUSD
             if let brain = total.bucket.brain {
                 byBrain[brain, default: 0] += total.estimatedCostUSD
-                tokensByBrain[brain, default: 0] += total.inputTokens + total.cachedTokens + total.outputTokens
+                if brain == .private { privateTokens += total.inputTokens + total.cachedTokens + total.outputTokens }
             } else {
                 routingTotal += total.estimatedCostUSD
                 byCategory[.routing] = total.estimatedCostUSD
@@ -416,7 +413,7 @@ public final class ActivityStore: Sendable {
             totalEstimatedUSD: grandTotal,
             byCategory: byCategory,
             byBrain: byBrain,
-            tokensByBrain: tokensByBrain,
+            privateTokens: privateTokens,
             routingEstimatedUSD: routingTotal
         )
     }

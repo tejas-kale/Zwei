@@ -69,7 +69,7 @@ import ZweiSource
 
         let empty = try store.spendSummary(for: month, budgetUSD: 50)
         #expect(empty.byBrain[.private] == 0)
-        #expect(empty.tokensByBrain[.private] == 0)
+        #expect(empty.privateTokens == 0)
 
         for (offset, tokens) in [(0, (1_200, 300)), (60, (800, 200))] {
             try store.record(ActivityCall(
@@ -84,14 +84,13 @@ import ZweiSource
 
         let summary = try store.spendSummary(for: month, budgetUSD: 50)
         #expect(summary.byBrain[.private] == 0)
-        #expect(summary.tokensByBrain[.private] == 2_500)
-        #expect(summary.tokensByBrain[.lite] == 600_000)
+        #expect(summary.privateTokens == 2_500)
         #expect(abs(summary.totalEstimatedUSD - 0.09) < 0.0001, "Private adds nothing to Spend")
         #expect(abs((summary.byCategory[.chat] ?? 0) - 0.09) < 0.0001)
 
         // The tokens survive pruning, like any Brain's monthly total.
         try store.pruneCallsOlderThan(days: 90, now: date(2027, 6, 1))
-        #expect(try store.spendSummary(for: month, budgetUSD: 50).tokensByBrain[.private] == 2_500)
+        #expect(try store.spendSummary(for: month, budgetUSD: 50).privateTokens == 2_500)
     }
 
     @Test func pruningDeletesCallsOlderThan90DaysButKeepsMonthlyPerBrainTotalsForever() throws {

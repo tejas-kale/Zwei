@@ -189,8 +189,9 @@ public struct SpendSummary: Hashable, Sendable {
     public let totalEstimatedUSD: Double
     public let byCategory: [SpendCategory: Double]
     public let byBrain: [Brain: Double]
-    /// Tokens (input, cached input and output) per Brain this month, including Private, whose cost is always zero.
-    public let tokensByBrain: [Brain: Int]
+    /// The Private Brain's tokens (input, cached input and output) this month: its cost is always zero, so Spend
+    /// shows the work it took off Gemini in tokens instead.
+    public let privateTokens: Int
     public let routingEstimatedUSD: Double
 
     public init(
@@ -199,7 +200,7 @@ public struct SpendSummary: Hashable, Sendable {
         totalEstimatedUSD: Double,
         byCategory: [SpendCategory: Double],
         byBrain: [Brain: Double],
-        tokensByBrain: [Brain: Int] = [:],
+        privateTokens: Int = 0,
         routingEstimatedUSD: Double
     ) {
         self.month = month
@@ -207,7 +208,7 @@ public struct SpendSummary: Hashable, Sendable {
         self.totalEstimatedUSD = totalEstimatedUSD
         self.byCategory = byCategory
         self.byBrain = byBrain
-        self.tokensByBrain = tokensByBrain
+        self.privateTokens = privateTokens
         self.routingEstimatedUSD = routingEstimatedUSD
     }
 

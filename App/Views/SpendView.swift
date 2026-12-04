@@ -131,7 +131,7 @@ struct SpendView: View {
                 LabeledContent {
                     if brain == .private {
                         // Private runs on this device: show the work it took off Gemini, at no cost.
-                        Text("\((summary.tokensByBrain[brain] ?? 0).formatted()) tokens · \(SpendFormatter.estimatedUSD(0))")
+                        Text("\(summary.privateTokens.formatted()) tokens · \(SpendFormatter.estimatedUSD(0))")
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     } else {
