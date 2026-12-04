@@ -129,7 +129,7 @@ final class AppModel {
     init(
         geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live,
         localModel: (any LocalModelRuntime)? = nil,
-        localModelManager: LocalModelManager? = try? LocalModelManager.standard()
+        localModelManager: LocalModelManager? = nil
     ) {
         self.localModel = localModel
         self.localModelManager = localModelManager
@@ -768,7 +768,7 @@ final class AppModel {
 
     /// The model on this device that runs Private Turns (`nil` in tests and previews without one).
     private let localModel: (any LocalModelRuntime)?
-    /// Downloads, verifies and deletes this device's Private weights (`nil` without an Application Support folder).
+    /// Downloads, verifies and deletes this device's Private weights (`nil` in tests and previews, which inject one).
     private let localModelManager: LocalModelManager?
     /// Where this device's Private weights are, shown in Settings' Local model row.
     private(set) var localModelState: LocalModelState
