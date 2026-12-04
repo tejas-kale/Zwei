@@ -43,8 +43,9 @@ struct LocalModelSection: View {
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             Button("Cancel", role: .cancel) { model.cancelLocalModelDownload() }
-        case .downloaded(let bytes):
+        case .downloaded(let bytes), .loading(let bytes), .loaded(let bytes):
             Label("Downloaded", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            Text(memoryText).font(.caption).foregroundStyle(.secondary)
             Button("Delete (frees \(Self.format(bytes)))", role: .destructive) { confirmingDelete = true }
                 .confirmationDialog(
                     "Delete the local model?", isPresented: $confirmingDelete, titleVisibility: .visible
@@ -64,10 +65,18 @@ struct LocalModelSection: View {
 
     /// The model's size: exact once downloaded or listed, else the size Hugging Face publishes.
     private var sizeText: String {
+        if let bytes = model.localModelState.downloadedBytes { return Self.format(bytes) }
+        if case .downloading(let progress) = model.localModelState { return Self.format(progress.totalBytes) }
+        return "about \(Self.format(model.localModelRepository.approximateBytes))"
+    }
+
+    /// Whether the model is in memory: it loads when Private is switched on and unloads when it's switched off or
+    /// after 15 minutes without a Private reply.
+    private var memoryText: String {
         switch model.localModelState {
-        case .downloaded(let bytes): Self.format(bytes)
-        case .downloading(let progress): Self.format(progress.totalBytes)
-        default: "about \(Self.format(model.localModelRepository.approximateBytes))"
+        case .loading: "Loading into memory…"
+        case .loaded: "In memory. Unloads when Private is off or after 15 minutes unused."
+        default: "Not in memory. Loads when Private is switched on."
         }
     }
 

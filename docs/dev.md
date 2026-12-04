@@ -249,11 +249,16 @@ its seam rather than reaching across.
   the Mac's Qwen3.5-35B-A3B, off for the iPhone's Qwen3.5-4B). It is its own package because SwiftPM cannot build
   MLX's Metal shaders, so `swift test` on ZweiCore never builds it; building the app needs Xcode's Metal Toolchain
   (`xcodebuild -downloadComponent MetalToolchain`), and MLX runs only on a Mac or a device, not in the Simulator.
-  The app: `LocalModelSetup.runtime()` makes the runtime; `AppModel.isPrivateOn` is per device (UserDefaults
-  `privateBrainOn`), and the toggle is enabled once
-  `AppModel.localModelState` is `downloaded`; Settings' "Local model" pane (`LocalModelSection`) downloads, cancels
-  and deletes. The model loads on the first
-  Private send and stays loaded (lifecycle: #98).
+  The app: `LocalModelSetup.make()` makes the MLX runtime and a manager that loads it; `AppModel.isPrivateOn` is per
+  device (UserDefaults `privateBrainOn`), and the toggle is enabled once the weights are downloaded;
+  Settings' "Local model" pane (`LocalModelSection`) downloads, cancels and deletes.
+  Loading (#96): the manager also owns `downloaded -> loading -> loaded` and back (unload), with
+  `failed(.loadFailed)`, driving the runtime as a `LocalModelLoader`. Switching Private on calls `warmUp()` (the Chat
+  shows "warming up"); switching it off unloads at once; after 15 minutes with no Private call (an injected clock in
+  tests) it unloads itself. Private Turns use `manager.runtime(mlx)`, whose every call first awaits
+  `prepareForCall()` (joins a warm-up, reloads silently after an unload, holds off the idle unload until the call
+  ends). A load failure fails the call with a message starting `ReplyFailure.localModelLoadFailedPrefix`; the failed
+  reply offers Retry and a Settings button (`ReplyFailure.pointsToLocalModelSettings`).
 
 ## Review fixes and persistence
 

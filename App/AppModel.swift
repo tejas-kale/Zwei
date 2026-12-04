@@ -785,9 +785,19 @@ final class AppModel {
     /// The line shown each time Private is switched on.
     static let privateNote = "Replies run on this device; memory still uses Gemini."
 
-    /// Whether the toggle can be switched on: this device has a runtime and its weights are downloaded and verified.
+    /// Whether the toggle can be switched on: this device has a runtime and its weights are downloaded and verified
+    /// (in memory or not; after a failed load too, so the next send can try again).
     var isLocalModelAvailable: Bool {
-        guard localModel != nil, case .downloaded = localModelState else { return false }
+        guard localModel != nil else { return false }
+        if localModelState.downloadedBytes != nil { return true }
+        if case .failed(.loadFailed) = localModelState { return true }
+        return false
+    }
+
+    /// Private is on and the model is being read into memory: the Chat shows "warming up". Sends meanwhile wait for
+    /// the load.
+    var isPrivateWarmingUp: Bool {
+        guard isPrivateActive, case .loading = localModelState else { return false }
         return true
     }
 
@@ -819,6 +829,12 @@ final class AppModel {
         isPrivateOn = on
         UserDefaults.standard.set(on, forKey: Self.privateOnKey)
         if on { privateSwitchedOnCount += 1 }
+        // The model is in memory only while Private is in use: load it now, free it now.
+        if on {
+            localModelManager?.warmUp()
+        } else if let localModelManager {
+            Task { await localModelManager.unload() }
+        }
     }
 
     // MARK: Intents

@@ -79,6 +79,7 @@ struct ChatView: View {
                                     canRetry: entry.id == lastRetryableReply(in: timeline) && !model.isReplying,
                                     retry: { model.retry() },
                                     sendWithGemini: { model.sendWithGemini() },
+                                    openSettings: openSettings,
                                     showCalls: { inspectingTurnCalls = $0 },
                                     onTapToggleActions: {
                                         withAnimation(.easeInOut(duration: 0.15)) {
@@ -237,6 +238,18 @@ struct ChatView: View {
                     .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
                     .padding(.horizontal, 24)
                     .transition(.opacity)
+            }
+            if model.isPrivateWarmingUp {
+                // You can type and send meanwhile; the send waits for the model.
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("Warming up the local model…")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
+                .padding(.horizontal, 24)
+                .transition(.opacity)
             }
             composer
         }
@@ -583,6 +596,8 @@ struct EntryRow: View {
     let retry: () -> Void
     /// Retries a failed Private reply as an ordinary routed Turn.
     let sendWithGemini: () -> Void
+    /// Opens Settings, where a Private model that won't load can be checked.
+    let openSettings: () -> Void
     let showCalls: (EntryID) -> Void
     let onTapToggleActions: () -> Void
     let onReact: (String) -> Void
@@ -774,6 +789,12 @@ struct EntryRow: View {
                             .font(.caption.weight(.medium))
                             .buttonStyle(.plain)
                     }
+                }
+                // The model wouldn't load (memory, missing files): its Local model row says why.
+                if case .failed(let failure) = status, failure.pointsToLocalModelSettings {
+                    Button("Settings", systemImage: "gearshape", action: openSettings)
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.plain)
                 }
             }
         }

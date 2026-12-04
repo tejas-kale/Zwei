@@ -3,14 +3,17 @@ import ZweiDomain
 import ZweiLocalMLX
 import ZweiLocalModel
 
-/// This device's Private model: MLX on the weights ``LocalModelManager`` downloads into ``LocalModelFolder``. Kept out of `AppModel` so the
-/// app-model tests compile without MLX.
+/// This device's Private model: MLX on the weights ``LocalModelManager`` downloads into ``LocalModelFolder``, loaded
+/// and unloaded by the manager. Kept out of `AppModel` so the app-model tests compile without MLX.
 enum LocalModelSetup {
-    /// The runtime for this device, or `nil` when there is no Application Support folder. The weights load on the
-    /// first Private send and stay loaded (lifecycle comes with #98).
-    static func runtime() -> (any LocalModelRuntime)? {
+    /// The runtime Private Turns use (each call waits for the manager to load the model) and the manager that
+    /// downloads, loads and unloads it; `nil` when there is no Application Support folder.
+    @MainActor
+    static func make() -> (runtime: any LocalModelRuntime, manager: LocalModelManager)? {
         guard let folder = try? LocalModelFolder.standard() else { return nil }
         // The Mac's model reasons before answering; the iPhone's answers straight away.
-        return MLXLocalModelRuntime(folder: folder.url, thinking: Brain.privateModelThinks)
+        let mlx = MLXLocalModelRuntime(folder: folder.url, thinking: Brain.privateModelThinks)
+        guard let manager = try? LocalModelManager.standard(loader: mlx) else { return nil }
+        return (manager.runtime(mlx), manager)
     }
 }

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ZweiDomain
 
 /// Where this device's Private model is in its life: `notDownloaded → downloading(progress) → downloaded`, then
 /// `downloaded → loading → loaded` and back to `downloaded` when unloaded, with `failed(reason)` when a download stops
@@ -61,7 +62,7 @@ public enum LocalModelFailure: Sendable, Hashable {
         case .downloadFailed(let reason):
             return "The download stopped: \(reason)"
         case .loadFailed(let reason):
-            return "The model couldn't load: \(reason)"
+            return "\(ReplyFailure.localModelLoadFailedPrefix): \(reason)"
         }
     }
 }
@@ -106,6 +107,8 @@ public final class LocalModelManager {
 
     /// How long the model stays in memory without a Private Turn before it is unloaded.
     public nonisolated static let defaultIdleTimeout: Duration = .seconds(15 * 60)
+    /// Ends a load failure's error, so the failed reply says where to look.
+    private nonisolated static let settingsPointer = ". Check the Local model in Settings."
 
     /// - Parameters:
     ///   - safetyMargin: Free space to leave on top of the download itself.
@@ -175,9 +178,9 @@ public final class LocalModelManager {
             // A cancelled load was already let go by ``unload()``; a newer one may be under way.
             defer { if !Task.isCancelled { self.loadingTask = nil } }
             guard let loader, let bytes else {
-                let failure = LocalModelFailure.loadFailed("its files are missing. Download it again in Settings.")
+                let failure = LocalModelFailure.loadFailed("its files are missing")
                 self.state = .failed(failure)
-                throw LocalModelError(failure.message)
+                throw LocalModelError(failure.message + Self.settingsPointer)
             }
             do {
                 try await loader.load()
@@ -194,7 +197,7 @@ public final class LocalModelManager {
             } catch {
                 let failure = LocalModelFailure.loadFailed(Self.describe(error))
                 self.state = .failed(failure)
-                throw LocalModelError(failure.message)
+                throw LocalModelError(failure.message + Self.settingsPointer)
             }
         }
         loadingTask = task

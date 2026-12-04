@@ -79,6 +79,16 @@ public enum ReplyFailure: Hashable, Codable, Sendable {
         case .interrupted: "Interrupted when Zwei closed"
         }
     }
+
+    /// How the error starts when this device's Private model won't load (not enough memory, missing files).
+    public static let localModelLoadFailedPrefix = "The local model couldn't load"
+
+    /// Whether the reply failed because this device's Private model wouldn't load: the Chat points to Settings'
+    /// Local model row as well as offering Retry.
+    public var pointsToLocalModelSettings: Bool {
+        if case .providerError(let detail) = self { return detail.contains(Self.localModelLoadFailedPrefix) }
+        return false
+    }
 }
 
 /// How a Turn ended. A reply is written to Source only once its Turn ends, so it is never "streaming" there.
