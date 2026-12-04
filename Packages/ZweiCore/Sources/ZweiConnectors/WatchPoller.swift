@@ -6,15 +6,33 @@ public struct WatchPoller: Sendable {
     private let gmail: (any GmailClient)?
     private let calendar: (any CalendarClient)?
     private let github: (any GitHubClient)?
+    private let googleAccounts: GoogleAccountProvider?
 
-    public init(gmail: (any GmailClient)? = nil, calendar: (any CalendarClient)? = nil, github: (any GitHubClient)? = nil) {
+    public init(gmail: (any GmailClient)? = nil, calendar: (any CalendarClient)? = nil,
+                github: (any GitHubClient)? = nil, googleAccounts: GoogleAccountProvider? = nil) {
         self.gmail = gmail
         self.calendar = calendar
         self.github = github
+        self.googleAccounts = googleAccounts
     }
 
     /// Reads changes without mutating the caller's stored progress.
     public func poll(_ watch: WatchSpec, cursor: String?) async throws -> WatchPollBatch {
+        if let accounts = try await selectedGoogleAccounts(for: watch) {
+            let previous = cursor.flatMap { try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)) }
+            var cursors = previous ?? [:]
+            var items: [ItemDraft] = []
+            for account in accounts {
+                let key = account.keepsLegacyIDs ? "oauth-tokens" : account.id
+                let oldCursor = previous?[key] ?? (previous == nil && account.keepsLegacyIDs ? cursor : nil)
+                let poller = WatchPoller(gmail: account.gmail, calendar: account.calendar)
+                let batch = try await poller.poll(watch, cursor: oldCursor)
+                cursors[key] = batch.cursor
+                items += batch.items.map(account.item)
+            }
+            let encoded = try JSONEncoder().encode(cursors)
+            return WatchPollBatch(items: items, cursor: String(decoding: encoded, as: UTF8.self))
+        }
         switch watch.service {
         case "gmail":
             guard let gmail else { throw GmailError.notConnected }
@@ -45,6 +63,14 @@ public struct WatchPoller: Sendable {
 
     /// Returns recent matching Items without changing any cursor or handled versions.
     public func preview(_ watch: WatchSpec, limit: Int = 5) async throws -> [ItemDraft] {
+        if let accounts = try await selectedGoogleAccounts(for: watch) {
+            var results: [ItemDraft] = []
+            for account in accounts {
+                let poller = WatchPoller(gmail: account.gmail, calendar: account.calendar)
+                results += try await poller.preview(watch, limit: limit).map(account.item)
+            }
+            return results
+        }
         switch watch.service {
         case "gmail":
             guard let gmail else { throw GmailError.notConnected }
@@ -70,6 +96,21 @@ public struct WatchPoller: Sendable {
             throw WatchPollError.unsupportedService(watch.service)
         }
     }
+    private func selectedGoogleAccounts(for watch: WatchSpec) async throws -> [GoogleConnectorAccount]? {
+        guard let googleAccounts, watch.service == "gmail" || watch.service == "calendar" else { return nil }
+        let requested = watch.account?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let accounts = try await googleAccounts().filter { account in
+            (requested.isEmpty || account.id.lowercased() == requested)
+                && (watch.service == "gmail" ? account.gmail != nil : account.calendar != nil)
+        }
+        guard !accounts.isEmpty else {
+            if !requested.isEmpty { throw GoogleAccountError.unavailable(requested) }
+            if watch.service == "calendar" { throw CalendarError.notConnected }
+            throw GmailError.notConnected
+        }
+        return accounts
+    }
+
 }
 
 public enum WatchPollError: Error, LocalizedError, Sendable {

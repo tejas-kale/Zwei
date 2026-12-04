@@ -21,6 +21,48 @@ import ZweiSource
         )
     }
 
+    @Test(arguments: [true, false])
+    func explicitCorrectionOnlyReportsSuccessWhenCoreIsSaved(save: Bool) async throws {
+        let source = try SourceStore.open(at: nil, device: EngineHarness.device)
+        let cloud = InMemoryMemoryCloudDatabase()
+        let notes = MemoryNoteStore(cloud: cloud, source: source)
+        let previous = try source.append(.message("I work for the old company."))
+        _ = try await notes.saveStrict(
+            TopicNote(id: TopicNote.coreID, title: TopicNote.coreTitle,
+                      body: "- Works for the old company [\(previous.id)]", updatedAt: Date(), isCore: true),
+            expectedChangeTag: nil)
+        let correction = try source.append(.message("Please update your memory. I work for the new company."))
+        var stopped = NewEntry(kind: .reply, target: correction.id, text: "")
+        stopped.status = .stopped
+        _ = try source.append(stopped)
+
+        let writerModel = ScriptedProvider.gemini()
+        if save {
+            writerModel.script(.toolCall("write_core", ["body": "- Works for the new company [\(correction.id)]"]),
+                               .text("Saved."))
+        } else {
+            writerModel.script(.text("Saved."))
+        }
+        let writer = MemoryWriter(.init(source: source, notes: notes, cloud: cloud, providers: .scripted([writerModel])))
+        let reader = ScriptedProvider.gemini()
+        reader.script(.toolCall("update_core_memory", [:]), .text("Finished."))
+        let harness = try await EngineHarness.make(providers: [reader], source: source, tools: [writer.coreUpdateTool()])
+        try await harness.engine.retry(force: .lite)
+        _ = try await harness.settledReply()
+
+        let result = try #require(reader.requests.last?.toolResults.last)
+        let core = try #require(try notes.core())
+        #expect(core.body.contains("new company") == save)
+        #expect(core.body.contains("old company") != save)
+        if save {
+            #expect(result.contains("Saved the update to Core"))
+            #expect(core.body.contains(correction.id.description))
+        } else {
+            #expect(result.contains("Core update was not confirmed"))
+            #expect(await writer.cursor() == nil)
+        }
+    }
+
     @Test func writerTriggersAfterTenMinutesOfQuietOrTwentyNewEntries() async throws {
         let clock = makeClock()
         let source = try SourceStore.open(at: nil, device: mac, clock: clock.read)

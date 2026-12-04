@@ -24,7 +24,8 @@ public enum WriterTools {
     public static func make(
         notes: MemoryNoteStore,
         redactedEntryIDs: @escaping @Sendable () -> Set<EntryID> = { [] },
-        clock: @escaping @Sendable () -> Date = { Date() }
+        clock: @escaping @Sendable () -> Date = { Date() },
+        requiredCoreCitation: EntryID? = nil
     ) -> [ChatTool] {
         // Snapshot the changeTags visible at the start of the Writer run so both same-device and cross-device
         // concurrent hand edits are detected on save.
@@ -110,6 +111,9 @@ public enum WriterTools {
                 guard !rawBody.isEmpty else { return "Please provide a non-empty Markdown body for Core." }
                 let redacted = redactedEntryIDs()
                 let cleanedBody = TopicNote.droppingLinesCiting(redacted, in: rawBody)
+                if let requiredCoreCitation, !LinksView.extractCitedEntryIDs(from: cleanedBody).contains(requiredCoreCitation) {
+                    return "Core was not saved. Cite the requesting Source entry [\(requiredCoreCitation)] on the updated lines."
+                }
                 if cleanedBody.count > TopicNote.coreCharacterLimit {
                     return
                         "Core is \(cleanedBody.count) characters, which exceeds the \(TopicNote.coreCharacterLimit)-character limit. Condense Core to \(TopicNote.coreCharacterLimit) characters or fewer and call write_core again."

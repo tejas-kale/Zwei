@@ -19,6 +19,14 @@ public struct HTTPGmailClient: GmailClient, Sendable {
         self.session = session
     }
 
+    public func accountEmail() async throws -> String {
+        struct Profile: Decodable { let emailAddress: String }
+        let profile = try JSONDecoder().decode(Profile.self, from: await get(path: "/gmail/v1/users/me/profile"))
+        let email = profile.emailAddress.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !email.isEmpty else { throw GmailError.apiError(0, "Google did not return an account email.") }
+        return email
+    }
+
     /// Reads all Gmail history pages since the supplied history ID without advancing any stored cursor.
     public func history(since cursor: String) async throws -> GmailHistoryPage {
         var token: String?

@@ -626,8 +626,8 @@ struct SourceReferenceCard: View {
                 }
             }
 
-            if let text = source.entry?.text, !text.isEmpty {
-                Text(text)
+            if let entry = source.entry, !entry.text.isEmpty {
+                Text(MarkdownFormatting.sourcePreview(entry))
                     .font(.callout)
                     .foregroundStyle(.primary)
                     .lineLimit(5)

@@ -96,7 +96,9 @@ public enum GmailOAuth {
         configuration: GmailOAuthConfiguration,
         scopes: [String]? = nil,
         pkce: GmailPKCE = GmailPKCE(),
-        state: String = randomURLSafeString(byteCount: 16)
+        state: String = randomURLSafeString(byteCount: 16),
+        chooseAccount: Bool = false,
+        loginHint: String? = nil
     ) -> AuthorizationRequest {
         let requestedScopes = scopes ?? configuration.scopes
         var components = URLComponents(url: configuration.authorizationEndpoint, resolvingAgainstBaseURL: false)!
@@ -106,11 +108,12 @@ public enum GmailOAuth {
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "scope", value: requestedScopes.joined(separator: " ")),
             URLQueryItem(name: "access_type", value: "offline"),
-            URLQueryItem(name: "prompt", value: "consent"),
+            URLQueryItem(name: "prompt", value: chooseAccount ? "select_account consent" : "consent"),
             URLQueryItem(name: "code_challenge", value: pkce.codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: pkce.method),
             URLQueryItem(name: "state", value: state),
         ]
+        if let loginHint { components.queryItems?.append(URLQueryItem(name: "login_hint", value: loginHint)) }
         return AuthorizationRequest(url: components.url!, state: state, pkce: pkce, scopes: requestedScopes)
     }
 
@@ -152,19 +155,22 @@ public struct GmailTokens: Hashable, Codable, Sendable {
     /// Public OAuth 2.0 client ID stored alongside tokens so iCloud Keychain-synced devices can refresh tokens
     /// without re-entering the client ID in Settings.
     public var clientID: String?
+    public var accountEmail: String?
 
     public init(
         accessToken: String,
         refreshToken: String?,
         expiresAt: Date,
         scope: String = GmailOAuth.readOnlyScope,
-        clientID: String? = nil
+        clientID: String? = nil,
+        accountEmail: String? = nil
     ) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
         self.expiresAt = expiresAt
         self.scope = scope
         self.clientID = clientID
+        self.accountEmail = accountEmail
     }
 
     /// Whether the access token is expired or within `leeway` seconds of expiring.
@@ -243,13 +249,22 @@ public struct KeychainGmailTokenStore: GmailTokenStore, Sendable {
 
     public func save(_ tokens: GmailTokens) async throws {
         let data = try JSONEncoder().encode(tokens)
-        try await delete()
-        var attributes = baseQuery()
+        var query = baseQuery()
+        query[kSecAttrSynchronizable as String] = synchronizable ? kCFBooleanTrue! : kCFBooleanFalse!
+        let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if update == errSecSuccess { return }
+        guard update == errSecItemNotFound else { throw GmailError.keychainError(update) }
+        var attributes = query
         attributes[kSecValueData as String] = data
         attributes[kSecAttrSynchronizable as String] = synchronizable ? kCFBooleanTrue! : kCFBooleanFalse!
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else { throw GmailError.keychainError(status) }
+        if status == errSecDuplicateItem {
+            let retry = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            guard retry == errSecSuccess else { throw GmailError.keychainError(retry) }
+        } else if status != errSecSuccess {
+            throw GmailError.keychainError(status)
+        }
     }
 
     public func delete() async throws {
@@ -259,6 +274,22 @@ public struct KeychainGmailTokenStore: GmailTokenStore, Sendable {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw GmailError.keychainError(status)
         }
+    }
+
+    static func accountNames(service: String) throws -> [String] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else { throw GmailError.keychainError(status) }
+        return (result as? [[String: Any]] ?? []).compactMap { $0[kSecAttrAccount as String] as? String }
     }
 
     private func baseQuery() -> [String: Any] {
@@ -368,9 +399,7 @@ public actor GmailOAuthClient {
         }
         let configuredClientID = configuration.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveClientID =
-            configuredClientID.isEmpty
-            ? (tokens.clientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            : configuredClientID
+            tokens.clientID ?? configuredClientID
         let body = Self.formEncode([
             ("client_id", effectiveClientID),
             ("grant_type", "refresh_token"),
@@ -384,8 +413,15 @@ public actor GmailOAuthClient {
             refreshToken: payload.refreshToken ?? refreshToken,
             expiresAt: now.addingTimeInterval(TimeInterval(payload.expiresIn ?? 3600)),
             scope: payload.scope ?? tokens.scope,
-            clientID: effectiveClientID.isEmpty ? nil : effectiveClientID)
-        try await tokenStore.save(refreshed)
+            clientID: effectiveClientID.isEmpty ? nil : effectiveClientID,
+            accountEmail: tokens.accountEmail)
+        guard let current = try await tokenStore.load() else { throw GmailError.notConnected }
+        if current == tokens {
+            try await tokenStore.save(refreshed)
+        } else {
+            // A reconnect or a refresh finished while this request was in flight.
+            return try await validAccessToken(requiring: requiredScope, now: now)
+        }
         if let requiredScope, !refreshed.grantedScopes.contains(requiredScope) {
             throw GmailError.missingScope(requiredScope)
         }

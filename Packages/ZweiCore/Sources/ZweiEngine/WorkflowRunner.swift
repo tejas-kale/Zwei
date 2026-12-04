@@ -219,7 +219,7 @@ public actor WorkflowRunner {
             let now = configuration.clock()
             if configuration.watchDevice == .iPhone,
                let existing = try? await claims.fetch(workflowID: workflow.id),
-               let state = existing.watchState, state.service == watch.service, state.filter == watch.filter,
+               let state = existing.watchState, state.service == watch.service, state.filter == watch.filter && state.account == watch.account,
                let last = state.lastMacPollAt, now.timeIntervalSince(last) < 300 { continue }
             let claim: WorkflowClaim
             do {
@@ -241,10 +241,10 @@ public actor WorkflowRunner {
                 }
             }
             let prior = claim.watchState.flatMap { state in
-                state.service == watch.service && state.filter == watch.filter ? state : nil
+                state.service == watch.service && state.filter == watch.filter && state.account == watch.account ? state : nil
             }
             let pending = claim.watchPending.flatMap { saved in
-                saved.spec.service == watch.service && saved.spec.filter == watch.filter ? saved : nil
+                saved.spec.service == watch.service && saved.spec.filter == watch.filter && saved.spec.account == watch.account ? saved : nil
             }
             let batch: WatchPollBatch
             do {
@@ -268,7 +268,7 @@ public actor WorkflowRunner {
                 _ = try? await claims.fail(active.withLock { $0 }, now: configuration.clock(), policy: configuration.retryPolicy)
                 continue
             }
-            var state = prior ?? WatchState(service: watch.service, filter: watch.filter)
+            var state = prior ?? WatchState(service: watch.service, filter: watch.filter, account: watch.account)
             let fresh: [(ItemDraft, WatchHandled)] = batch.items.map { item in
                 let version = ItemContent.make(service: item.service, serviceID: item.serviceID, fullText: item.fullText, url: item.url).versionID.rawValue
                 return (item, WatchHandled(key: "\(item.service.rawValue):\(item.serviceID)", version: version))
@@ -491,11 +491,24 @@ public actor WorkflowRunner {
         let allowed = Set(workflow.connectors.map { $0.lowercased() })
         func permitted(_ tool: ChatTool) -> Bool {
             // Only connector tools of the Workflow's connectors: never the Chat's own tools (drafting Workflows).
+            if tool.name == "google_list_accounts" { return allowed.contains("gmail") || allowed.contains("calendar") }
             guard let service = ActivityRecorder.connectorService(for: tool.name) else { return false }
             return allowed.contains(service)
         }
         var chatTools = ReaderTools.make(source: source, notes: configuration.notes)
-        chatTools += configuration.tools.filter(permitted)
+        chatTools += configuration.tools.filter(permitted).map { tool in
+            guard let account = workflow.selectedGoogleAccount,
+                tool.parameters[GoogleReadTools.accountArgument] != nil, !tool.isWrite
+            else { return tool }
+            var scoped = tool
+            scoped.description += " This Workflow reads Google account \(account)."
+            scoped.execute = { arguments, context in
+                var arguments = arguments
+                arguments[GoogleReadTools.accountArgument] = account
+                return try await tool.execute(arguments, context)
+            }
+            return scoped
+        }
         if let registry = configuration.writeRegistry {
             let names = Set(chatTools.map(\.name))
             chatTools += registry.tools(now: configuration.clock).filter { permitted($0) && !names.contains($0.name) }
@@ -575,7 +588,8 @@ public actor WorkflowRunner {
                     clock: configuration.clock)
             }
             let callSource = CallSource.workflow(id: workflow.id, name: workflow.name)
-            let writes = TurnWriteCoordinator(tools: chatTools, registry: configuration.writeRegistry)
+            let writes = TurnWriteCoordinator(tools: chatTools, registry: configuration.writeRegistry,
+                                              workflowGoogleAccount: workflow.selectedGoogleAccount)
             let kitTools = chatTools.map {
                 $0.kitTool(
                     calls: toolCalls, source: source, activity: activityRecorder, writes: writes,
@@ -694,6 +708,8 @@ public actor WorkflowRunner {
     // MARK: Prompt
 
     static let guidance = """
+        For Gmail searches and Calendar listings, pass an empty account to read every connected account unless the
+        Workflow explicitly names an account. Carry the account from any result into follow-up lookups.
         You are running one of the user's Workflows on its own, with nobody watching. Do what the Workflow asks and \
         write the Post the user will read in their Chat: short, specific, with links where you have them. Write it as \
         your final answer. If there is genuinely nothing worth telling the user, answer exactly \(nothingToPost). You \
@@ -711,6 +727,9 @@ public actor WorkflowRunner {
             sections.append("## Core\n\(core.body)")
         }
         sections.append("## Workflow: \(workflow.name) (\(workflow.triggerSummary))\n\(workflow.prompt)")
+        if let account = workflow.selectedGoogleAccount {
+            sections.append("This Workflow uses Google account \(account).")
+        }
         if !earlier.isEmpty {
             let list = earlier.map { "### Post of \(time.string(from: $0.writtenAt))\n\($0.text)" }
             sections.append(

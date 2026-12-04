@@ -114,6 +114,9 @@ public struct Workflow: Hashable, Sendable, Identifiable {
     }
     /// Connector services its Runs may read, from ``connectorServices``.
     public var connectors: [String]
+    /// Restricts Google reads in a scheduled Run. Older Workflows read all connected accounts.
+    public var googleAccount: String?
+    public var selectedGoogleAccount: String? { watch?.account ?? googleAccount }
     /// A Brain the Workflow always runs on. Unpinned Runs are routed between Lite and Hydrogen; Neon only when pinned.
     public var pinnedBrain: Brain?
     public var isPaused: Bool
@@ -129,7 +132,7 @@ public struct Workflow: Hashable, Sendable, Identifiable {
     public init(
         id: String = UUID().uuidString, name: String, prompt: String, schedule: WorkflowSchedule? = nil,
         connectors: [String] = [], pinnedBrain: Brain? = nil, isPaused: Bool = false, activeSince: Date? = nil,
-        watch: WatchSpec? = nil
+        watch: WatchSpec? = nil, googleAccount: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -137,6 +140,7 @@ public struct Workflow: Hashable, Sendable, Identifiable {
         precondition(watch != nil || schedule != nil, "A Workflow needs a Schedule or a Watch")
         self.trigger = watch.map(Trigger.watch) ?? .schedule(schedule!)
         self.connectors = connectors
+        self.googleAccount = googleAccount
         self.pinnedBrain = pinnedBrain
         self.isPaused = isPaused
         self.activeSince = activeSince
@@ -175,7 +179,7 @@ public struct Workflow: Hashable, Sendable, Identifiable {
 
 extension Workflow: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, prompt, schedule, connectors, pinnedBrain, isPaused, activeSince, watch
+        case id, name, prompt, schedule, connectors, pinnedBrain, isPaused, activeSince, watch, googleAccount
     }
 
     public init(from decoder: any Decoder) throws {
@@ -194,7 +198,7 @@ extension Workflow: Codable {
             pinnedBrain: try container.decodeIfPresent(Brain.self, forKey: .pinnedBrain),
             isPaused: try container.decodeIfPresent(Bool.self, forKey: .isPaused) ?? false,
             activeSince: try container.decodeIfPresent(Date.self, forKey: .activeSince),
-            watch: watch)
+            watch: watch, googleAccount: try container.decodeIfPresent(String.self, forKey: .googleAccount))
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -208,6 +212,7 @@ extension Workflow: Codable {
         try container.encode(isPaused, forKey: .isPaused)
         try container.encodeIfPresent(activeSince, forKey: .activeSince)
         try container.encodeIfPresent(watch, forKey: .watch)
+        try container.encodeIfPresent(googleAccount, forKey: .googleAccount)
     }
 }
 

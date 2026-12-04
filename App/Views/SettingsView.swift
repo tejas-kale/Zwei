@@ -243,64 +243,35 @@ struct SettingsView: View {
 
     private var gmailSection: some View {
         Section {
-            LabeledContent("Status") {
-                HStack(spacing: 10) {
-                    if model.isGmailConnected {
-                        Text("Connected")
-                            .foregroundStyle(ZweiTheme.green)
+            ForEach(model.googleConnections) { connection in
+                LabeledContent(connection.email ?? "Existing Google account") {
+                    HStack(spacing: 10) {
+                        if connection.needsReconsent && connection.email != nil {
+                            Button("Update access") { Task { await model.reconsentGoogle(connection) } }
+                        }
                         Button("Disconnect", role: .destructive) {
-                            Task { await model.disconnectGmail() }
-                        }
-                        .controlSize(.small)
-                    } else {
-                        Text("Not connected")
-                            .foregroundStyle(.secondary)
-                        Button {
-                            Task { await model.connectGmail(clientID: model.gmailClientIDText) }
-                        } label: {
-                            if model.isConnectingGmail {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("Connect")
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(
-                            model.isConnectingGmail
-                                || model.gmailClientIDText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-            }
-
-            if model.isGmailConnected && model.needsGoogleReconsent {
-                LabeledContent("Google Calendar") {
-                    Button {
-                        Task { await model.reconsentGoogle() }
-                    } label: {
-                        if model.isConnectingGmail {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Re-consent")
+                            Task { await model.disconnectGmail(connection) }
                         }
                     }
-                    .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .disabled(model.isConnectingGmail)
                 }
             }
 
-            if !model.isGmailConnected {
-                TextField("OAuth Client ID", text: gmailClientIDBinding, prompt: Text("Google OAuth Client ID"))
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                    #endif
+            TextField("OAuth Client ID", text: gmailClientIDBinding, prompt: Text("Google OAuth Client ID"))
+                .autocorrectionDisabled()
+                #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                #endif
+            Button(model.googleConnections.isEmpty ? "Connect Google Account" : "Add Google Account") {
+                Task { await model.connectGmail(clientID: model.gmailClientIDText) }
             }
+            .disabled(model.isConnectingGmail
+                || model.gmailClientIDText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } header: {
             Text("Gmail & Calendar")
         } footer: {
-            Text("Gmail read-only and Google Calendar access through your Personal-mode Google Cloud project. Tokens stay in your iCloud Keychain.")
+            Text("Workflows read all connected Google accounts unless you specify an account. Tokens stay in your iCloud Keychain.")
         }
     }
 

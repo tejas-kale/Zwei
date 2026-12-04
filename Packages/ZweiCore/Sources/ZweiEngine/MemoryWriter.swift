@@ -156,10 +156,45 @@ public actor MemoryWriter {
         }
     }
 
+    public nonisolated func coreUpdateTool() -> ChatTool {
+        var tool = ChatTool(
+            name: "update_core_memory",
+            description: "Save an explicit user request to remember or correct durable information about themselves in Core. Uses the user's current Chat message as the source."
+        ) { _, context in
+            switch await self.runExplicitUpdate(for: context.turn) {
+            case .completed:
+                return "Saved the update to Core."
+            case .skipped:
+                return "Core could not be updated right now. Tell the user the save was not confirmed."
+            case .failed(let reason, _):
+                return "Core update was not confirmed: \(reason)"
+            }
+        }
+        tool.replaySafe = false
+        return tool
+    }
+
+    private func runExplicitUpdate(for id: SourceEntryID) async -> WriterRunOutcome {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        while isRunning && clock.now < deadline {
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                return .skipped(.alreadyRunning)
+            }
+        }
+        return await run(reason: .manual, coreRequest: id)
+    }
+
     /// Runs the Writer immediately under the CloudKit lease (for example before compaction, from a `BGProcessingTask`,
     /// or after a trigger fires).
     @discardableResult
     public func runNow(reason: WriterTriggerReason = .manual) async -> WriterRunOutcome {
+        await run(reason: reason, coreRequest: nil)
+    }
+
+    private func run(reason: WriterTriggerReason, coreRequest: SourceEntryID?) async -> WriterRunOutcome {
         guard !isRunning else { return .skipped(.alreadyRunning) }
         isRunning = true
         defer { isRunning = false }
@@ -198,14 +233,30 @@ public actor MemoryWriter {
 
         do {
             let unprocessed = try unprocessedEntries(after: lease.cursor)
-            guard let lastEntry = unprocessed.last else {
+            let request = try coreRequest.flatMap { try configuration.source.entry($0) }
+            if coreRequest != nil && (request?.kind != .message || request?.isForgotten != false) {
+                try? await leaseManager.releaseWithoutAdvancingCursor(activeLease.withLock { $0 }, now: clock())
+                return recordFailure(reason: "The requesting Chat message is unavailable.")
+            }
+            guard let lastEntryID = unprocessed.last?.id ?? request.map({ lease.cursor ?? $0.id }) else {
                 try? await leaseManager.releaseWithoutAdvancingCursor(activeLease.withLock { $0 }, now: clock())
                 return .skipped(.noNewEntries)
             }
 
             _ = try await configuration.notes.refresh()
-            let prompt = try buildPrompt(unprocessed: unprocessed)
-            let (author, failureReason) = try await executeHydrogenRun(prompt: prompt)
+            var prompt = try buildPrompt(unprocessed: unprocessed)
+            if let request {
+                prompt += """
+
+                    ## Explicit Core update
+                    The user requested an immediate Core correction in Source message [\(request.id)] below.
+                    Apply the requested change with write_core, replacing any contradicted facts while preserving unrelated facts.
+                    Cite [\(request.id)] on the updated lines. If the save is rejected, resolve the error before finishing.
+
+                    \(request.text)
+                    """
+            }
+            let (author, failureReason) = try await executeHydrogenRun(prompt: prompt, coreRequest: request?.id)
             if let failureReason {
                 try? await leaseManager.releaseWithoutAdvancingCursor(activeLease.withLock { $0 }, now: clock())
                 return recordFailure(reason: failureReason)
@@ -214,6 +265,10 @@ public actor MemoryWriter {
             // Rebuild derived views (Recent, Links, Timeline) by code.
             let derived = try MemoryDerivedViews.rebuild(from: configuration.source, notes: configuration.notes)
             let core = try configuration.notes.core()
+            if let request, !Self.coreCites(core, request.id) {
+                try? await leaseManager.releaseWithoutAdvancingCursor(activeLease.withLock { $0 }, now: clock())
+                return recordFailure(reason: "The Writer did not save a Core change citing the user's request.")
+            }
             let allNotesSorted = try configuration.notes.topicNotes()
                 .sorted { lhs, rhs in
                     if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
@@ -241,14 +296,14 @@ public actor MemoryWriter {
             // Advance the cursor atomically and release the lease.
             renewer.cancel()
             _ = try await leaseManager.commitAndRelease(
-                activeLease.withLock { $0 }, cursor: lastEntry.id, now: clock())
+                activeLease.withLock { $0 }, cursor: lastEntryID, now: clock())
 
             statusValue.recordSuccess(at: clock())
             statusValue.save(to: configuration.source)
 
             return .completed(
                 processedCount: unprocessed.count,
-                newCursor: lastEntry.id,
+                newCursor: lastEntryID,
                 author: author,
                 memoryUpdatedEntryID: updateEntry.id,
                 derived: derived
@@ -309,7 +364,11 @@ public actor MemoryWriter {
         sections.append("## New Source entries since cursor (\(unprocessed.count))\n\(sourceLines)")
 
         sections.append(
-            "Revise Topic notes and Core using the provided tools so every durable fact cites its Source entry UUID. Open any existing note with read_topic_note before revising it."
+            """
+            Revise Topic notes and Core using the provided tools so every durable fact cites its Source entry UUID.
+            Open any existing note with read_topic_note before revising it. Use the user's explicit corrections
+            about themselves to replace contradictory Core facts and cite the user's message as evidence.
+            """
         )
         return sections.joined(separator: "\n\n")
     }
@@ -324,7 +383,9 @@ public actor MemoryWriter {
     }
 
     /// Runs one throwaway Hydrogen conversation with ``WriterTools`` registered.
-    private func executeHydrogenRun(prompt: String) async throws -> (author: ModelID?, failureReason: String?) {
+    private func executeHydrogenRun(prompt: String, coreRequest: SourceEntryID?) async throws
+        -> (author: ModelID?, failureReason: String?)
+    {
         let models = Models(
             credentials: InMemoryCredentialStore(), builtinProviders: false, catalog: nil, runtime: .shared)
         switch configuration.providers {
@@ -340,7 +401,8 @@ public actor MemoryWriter {
             redactedEntryIDs: { [configuration] in
                 configuration.redactedEntryIDs().union(configuration.source.redactedEntryIDs())
             },
-            clock: configuration.clock
+            clock: configuration.clock,
+            requiredCoreCitation: coreRequest
         ).map { $0.kitTool(calls: toolCalls, source: configuration.source) }
 
         let kitExtension = Extension(
@@ -403,6 +465,11 @@ public actor MemoryWriter {
         case .failed(let detail):
             return (nil, detail)
         }
+    }
+
+    private static func coreCites(_ core: TopicNote?, _ id: SourceEntryID) -> Bool {
+        guard let core else { return false }
+        return LinksView.extractCitedEntryIDs(from: core.body).contains(id)
     }
 
     private func recordFailure(reason: String) -> WriterRunOutcome {

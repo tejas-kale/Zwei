@@ -464,9 +464,10 @@ final class TurnWriteCoordinator: Sendable {
 
     private let writeSpecs: [String: WriteToolSpec]
     private let registry: WriteToolRegistry?
+    private let workflowGoogleAccount: String?
     private let state = Mutex<[ConversationID: TurnState]>([:])
 
-    init(tools: [ChatTool], registry: WriteToolRegistry?) {
+    init(tools: [ChatTool], registry: WriteToolRegistry?, workflowGoogleAccount: String? = nil) {
         var specs: [String: WriteToolSpec] = [:]
         for tool in tools {
             if let spec = tool.writeSpec {
@@ -475,6 +476,7 @@ final class TurnWriteCoordinator: Sendable {
         }
         self.writeSpecs = specs
         self.registry = registry
+        self.workflowGoogleAccount = workflowGoogleAccount
     }
 
     func beginTurn(conversation: ConversationID, turnID: SourceEntryID, userMessage: String) {
@@ -514,6 +516,17 @@ final class TurnWriteCoordinator: Sendable {
         }
 
         let arguments = Self.stringArguments(from: call.arguments)
+        let account = arguments[GoogleReadTools.accountArgument]
+        if let scope = workflowGoogleAccount,
+           spec.service == .gmail || spec.service == .calendar,
+           account?.caseInsensitiveCompare(scope) != .orderedSame {
+            return .block("This Workflow uses Google account \(scope). Use that account for the proposed Write.")
+        }
+        do {
+            try await registry?.validateGoogleAccount(service: spec.service, account: account)
+        } catch {
+            return .block(error.localizedDescription)
+        }
         let (userMessage, readItems, alreadyStaging, toolContext) = state.withLock {
             s -> (String, [ItemPayload], Bool, ToolContext?) in
             guard let turn = s[context.conversationId] else { return ("", [], false, nil) }
@@ -546,7 +559,8 @@ final class TurnWriteCoordinator: Sendable {
             let targetRef = await registry?.captureTargetReference(
                 service: spec.service,
                 serviceID: preview.targetServiceID,
-                secondaryID: preview.targetSecondaryID
+                secondaryID: preview.targetSecondaryID,
+                account: account
             )
             let operation = WriteOperation(
                 service: spec.service,

@@ -251,6 +251,12 @@ public actor TurnRunner {
                     tools: readerTools,
                     sections: [
                         PromptSection("reader-guidance", tag: false, text: ReaderTools.guidance),
+                        PromptSection("core-update-guidance", tag: false, text: """
+                            When the user explicitly asks you to remember or correct durable information about
+                            themselves, call update_core_memory if available. Only confirm a Core update when the
+                            tool reports a successful save. If the tool is unavailable or the save is unconfirmed,
+                            explain that you could not confirm the update.
+                            """),
                         // Placement A puts Core in the system text (loses cache after each Writer run).
                         // Placement B (default) omits Core here so the system text stays fixed and Core arrives in the
                         // appended `.memoryUpdated` Source entry (§3.8).

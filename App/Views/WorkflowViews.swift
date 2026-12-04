@@ -30,6 +30,7 @@ struct WorkflowDraftCard: View {
                 if !payload.isDeletion {
                     if let watch = payload.workflow.watch {
                         Text(watch.filter).font(.caption.monospaced()).textSelection(.enabled)
+                        if let account = watch.account { Text(account).font(.caption) }
                         if let items = payload.previewItems {
                             Text("Recent matches").font(.caption.weight(.semibold))
                             if items.isEmpty { Text("No matching Items found.").font(.caption).foregroundStyle(.secondary) }
@@ -59,7 +60,8 @@ struct WorkflowDraftCard: View {
             workflow.connectors.isEmpty
             ? "No connectors" : "Reads " + workflow.connectors.map(Workflow.connectorDisplayName).joined(separator: ", ")
         let brain = workflow.pinnedBrain.map { "on \($0.displayName)" } ?? "Lite or Hydrogen"
-        return "\(connectors) · \(brain) · runs on your Mac"
+        let account = workflow.watch == nil ? workflow.selectedGoogleAccount : nil
+        return [connectors, account, brain, "runs on your Mac"].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -126,6 +128,10 @@ private struct WorkflowDetail: View {
             Form {
                 Section {
                     LabeledContent("When", value: workflow.isPaused ? "Paused" : workflow.triggerSummary)
+                    if workflow.watch?.service == "gmail" || workflow.watch?.service == "calendar"
+                        || workflow.connectors.contains("gmail") || workflow.connectors.contains("calendar") {
+                        LabeledContent("Google account", value: workflow.selectedGoogleAccount ?? "All connected accounts")
+                    }
                     if !workflow.connectors.isEmpty {
                         LabeledContent("Reads", value: workflow.connectors.map(Workflow.connectorDisplayName).joined(separator: ", "))
                     }
@@ -136,18 +142,28 @@ private struct WorkflowDetail: View {
                 Section {
                     WorkflowRecentRuns(workflowID: workflow.id)
                 }
-                Section {
-                    Button(workflow.isPaused ? "Resume" : "Pause") {
-                        model.setWorkflowPaused(!workflow.isPaused, id: workflow.id)
-                    }
-                    Button("Delete Workflow", role: .destructive) { isConfirmingDelete = true }
-                }
             }
             .formStyle(.grouped)
             .navigationTitle(workflow.name)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) { Button("Edit") { isEditing = true } }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    Divider()
+                    HStack {
+                        Menu("Actions", systemImage: "ellipsis.circle") {
+                            Button(workflow.isPaused ? "Resume" : "Pause") {
+                                model.setWorkflowPaused(!workflow.isPaused, id: workflow.id)
+                            }
+                            Button("Delete Workflow", role: .destructive) { isConfirmingDelete = true }
+                        }
+                        Spacer()
+                        Button("Done") { dismiss() }
+                            .buttonStyle(.bordered)
+                        Button("Edit") { isEditing = true }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .padding()
+                }
+                .background(.bar)
             }
             .navigationDestination(isPresented: $isEditing) { WorkflowEditor(workflow: workflow) }
             .confirmationDialog("Delete \(workflow.name)?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
@@ -223,6 +239,15 @@ private struct WorkflowEditor: View {
             if let watch = workflow.watch {
                 Section("Watch · \(Workflow.connectorDisplayName(watch.service))") {
                     TextField("Plain sentence", text: watchField(\.sentence))
+                    if watch.service != "github" {
+                        googleAccountPicker(selection: Binding(
+                            get: { workflow.watch?.account },
+                            set: {
+                                workflow.watch?.account = $0
+                                previewError = nil
+                            }
+                        ))
+                    }
                     TextField("Service filter", text: watchField(\.filter))
                         .font(.system(.body, design: .monospaced))
                         .autocorrectionDisabled()
@@ -275,6 +300,10 @@ private struct WorkflowEditor: View {
                             if enabled { workflow.connectors.append(service) }
                         }))
                 }
+                if workflow.schedule != nil,
+                    workflow.connectors.contains("gmail") || workflow.connectors.contains("calendar") {
+                    googleAccountPicker(selection: $workflow.googleAccount)
+                }
                 Picker("Brain", selection: $workflow.pinnedBrain) {
                     Text("Auto · Lite or Hydrogen").tag(Brain?.none)
                     ForEach(Brain.geminiBrains, id: \.self) { brain in Text(brain.displayName).tag(Optional(brain)) }
@@ -293,6 +322,19 @@ private struct WorkflowEditor: View {
                         || workflow.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || isPreviewing
                         || (workflow.watch != originalWatch && workflow.watch != previewedWatch))
+            }
+        }
+    }
+
+    private func googleAccountPicker(selection: Binding<String?>) -> some View {
+        let emails = model.googleConnections.compactMap(\.email)
+        return Picker("Google account", selection: selection) {
+            Text("All connected accounts").tag(nil as String?)
+            ForEach(emails, id: \.self) { email in
+                Text(email).tag(Optional(email))
+            }
+            if let account = selection.wrappedValue, !emails.contains(account) {
+                Text(account).tag(Optional(account))
             }
         }
     }
