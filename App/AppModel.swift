@@ -866,6 +866,11 @@ final class AppModel {
 
     // MARK: Intents
 
+    func searchWeb(_ text: String, brain: Brain) async throws -> GeminiSearch.Answer {
+        guard let key = try await geminiKeyStore.load() else { throw GeminiSearch.Failure.missingKey }
+        return try await GeminiSearch.ask(text, brain: brain, apiKey: key)
+    }
+
     func send(_ text: String, force: Brain? = nil, usePrivate: Bool? = nil) {
         if hasNewer { jumpToLatest() }
         let privately = usePrivate ?? isPrivateActive

@@ -25,6 +25,7 @@ struct ChatView: View {
     @State private var inspectingTurnCalls: EntryID?
     @State private var forgetting: ForgetRequest?
     @State private var showingPalette = false
+    @State private var showingWebSearch = false
     @State private var selectedEntryID: EntryID?
     @State private var highlightedEntryID: EntryID?
     @State private var visibleJump: AppModel.JumpRequest?
@@ -314,6 +315,9 @@ struct ChatView: View {
         .sheet(isPresented: $showingPalette) {
             PaletteView()
         }
+        .sheet(isPresented: $showingWebSearch) {
+            GeminiSearchView(prompt: draft, brain: forcedBrain ?? .hydrogen)
+        }
         .sheet(item: $inspectingTurnCalls) { turnID in
             TurnCallsSheet(turnID: turnID)
         }
@@ -443,6 +447,22 @@ struct ChatView: View {
                         Task { @MainActor in isComposerFocused = true }
                     }
                 #endif
+
+            if model.hasGeminiKey && !usesPrivate {
+                Button {
+                    isComposerFocused = false
+                    showingWebSearch = true
+                } label: {
+                    Image(systemName: "globe")
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: Self.composerControlHeight, minHeight: Self.composerControlHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isReplying)
+                .accessibilityLabel("Search the web with Gemini")
+                .help("Search the web with Gemini")
+            }
 
             forceChip
 
