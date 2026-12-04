@@ -79,27 +79,78 @@ public actor MLXLocalModelRuntime: LocalModelRuntime {
         for message in prompt.messages {
             switch message.role {
             case .user: chat.append(.user(message.text))
-            case .assistant: chat.append(.assistant(message.text))
+            case .assistant:
+                let calls = message.toolCalls.map(Self.toolCall)
+                chat.append(.assistant(message.text, toolCalls: calls.isEmpty ? nil : calls))
+            case .tool: chat.append(.tool(message.text, id: message.toolCallID, name: message.toolName))
             }
         }
+        // The model's own chat template renders the tools, and mlx-swift-lm parses its calls back in the model's own
+        // format (Qwen3.5: `.qwen35`), checking each against these specs.
+        let tools: [ToolSpec]? = prompt.tools.isEmpty ? nil : prompt.tools.map(Self.toolSpec)
         let input = try await container.prepare(
-            input: UserInput(chat: chat, additionalContext: ["enable_thinking": thinking]))
+            input: UserInput(chat: chat, tools: tools, additionalContext: ["enable_thinking": thinking]))
         let parameters = GenerateParameters(maxTokens: prompt.maxOutputTokens ?? maxOutputTokens)
-        let stream = try await container.generate(input: input, parameters: parameters)
+        let stream = try await container.generate(input: input, parameters: parameters, tools: tools)
         for await event in stream {
             try Task.checkCancellation()
             switch event {
             case .chunk(let text): emit(.text(text))
             case .reasoning(let text): emit(.reasoning(text))
+            case .toolCall(let call): emit(.toolCall(Self.localToolCall(call)))
+            case .rejectedToolCall(let rejection):
+                // A call the parser couldn't read, or one naming an unoffered tool: a malformed reply.
+                throw LocalModelError(
+                    "The local model made a malformed tool call\(rejection.toolName.map { " to \($0)" } ?? ""): "
+                        + "\(rejection.reason.rawValue)")
             case .info(let info):
                 emit(.usage(LocalTokenUsage(inputTokens: info.promptTokenCount, outputTokens: info.generationTokenCount)))
-            case .toolCall, .rejectedToolCall:
-                // Private Turns offer no tools yet (#95): a call is a malformed reply.
-                throw LocalModelError("The local model asked for a tool, which Private Turns don't offer yet")
             default: continue
             }
         }
         try Task.checkCancellation()
+    }
+
+    /// A tool as mlx-swift-lm's (OpenAI-style) function spec.
+    static func toolSpec(_ tool: LocalToolDefinition) -> ToolSpec {
+        let empty: [String: any Sendable] = ["type": "object", "properties": [String: any Sendable]()]
+        let parameters: any Sendable =
+            (try? JSONSerialization.jsonObject(with: Data(tool.parametersJSON.utf8))).map { sendable($0) } ?? empty
+        let function: [String: any Sendable] = [
+            "name": tool.name, "description": tool.description, "parameters": parameters,
+        ]
+        return ["type": "function", "function": function]
+    }
+
+    /// An earlier call, for the chat template to replay.
+    static func toolCall(_ call: LocalToolCall) -> ToolCall {
+        let arguments = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))) as? [String: Any]
+        return ToolCall(
+            function: ToolCall.Function(name: call.name, arguments: (arguments ?? [:]).mapValues(JSONValue.from)),
+            id: call.id)
+    }
+
+    /// A parsed call as Zwei's; it gets an id when the model's format has none.
+    static func localToolCall(_ call: ToolCall) -> LocalToolCall {
+        let arguments = call.function.arguments.mapValues(\.anyValue)
+        let data = (try? JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys])) ?? Data("{}".utf8)
+        return LocalToolCall(
+            id: call.id ?? "call-\(UUID().uuidString)", name: call.function.name,
+            argumentsJSON: String(decoding: data, as: UTF8.self))
+    }
+
+    /// A JSONSerialization value as the `any Sendable` tree mlx-swift-lm's specs hold.
+    private static func sendable(_ value: Any) -> any Sendable {
+        switch value {
+        case let object as [String: Any]: return object.mapValues(sendable)
+        case let array as [Any]: return array.map(sendable)
+        case let string as String: return string
+        case let number as NSNumber:
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue }
+            if number.doubleValue == Double(number.intValue) { return number.intValue }
+            return number.doubleValue
+        default: return String(describing: value)
+        }
     }
 }
 
