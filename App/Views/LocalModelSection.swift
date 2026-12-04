@@ -10,6 +10,7 @@ struct LocalModelSection: View {
     @State private var confirmingDelete = false
     @State private var token = ""
     @State private var hasToken = false
+    @State private var replacingToken = false
     @State private var updatingToken = true
     @State private var tokenError: String?
 
@@ -33,25 +34,31 @@ struct LocalModelSection: View {
 
     private var tokenSection: some View {
         Section {
-            if hasToken {
-                Label("Token saved", systemImage: "checkmark.circle")
-            }
-            SecureField(hasToken ? "Replacement token" : "Access token", text: $token, prompt: Text("hf_…"))
-                .disabled(updatingToken)
-            Button("Save token") { updateToken(token) }
-                .disabled(updatingToken || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            if hasToken {
-                Button("Remove token", role: .destructive) { updateToken("") }
+            if hasToken && !replacingToken {
+                HStack(spacing: 12) {
+                    Label("Token saved", systemImage: "checkmark.circle")
+                    Spacer()
+                    Menu("Manage") {
+                        Button("Replace token…") { replacingToken = true }
+                        Button("Remove token", role: .destructive) { updateToken("") }
+                    }
+                    .accessibilityLabel("Manage Hugging Face token")
+                    .fixedSize()
                     .disabled(updatingToken)
+                }
+            } else {
+                tokenEditor
             }
             if let tokenError {
                 Label(tokenError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
-            Link("Create a read token", destination: URL(string: "https://huggingface.co/settings/tokens")!)
         } header: {
             Text("Hugging Face")
         } footer: {
-            Text("An optional read token uses your account’s download rate limits. Zwei stores it in your Keychain.")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("An optional read token uses your account’s download rate limits. Zwei stores it in your Keychain.")
+                Link("Create a read token", destination: URL(string: "https://huggingface.co/settings/tokens")!)
+            }
         }
         .task {
             defer { updatingToken = false }
@@ -64,6 +71,30 @@ struct LocalModelSection: View {
         }
     }
 
+    private var canSaveToken: Bool {
+        !updatingToken && !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var tokenEditor: some View {
+        actionLayout {
+            SecureField(replacingToken ? "Replacement token" : "Access token", text: $token, prompt: Text("hf_…"))
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { if canSaveToken { updateToken(token) } }
+            Button("Save") { updateToken(token) }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canSaveToken)
+            if replacingToken {
+                Button("Cancel", role: .cancel) {
+                    token = ""
+                    tokenError = nil
+                    replacingToken = false
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .disabled(updatingToken)
+    }
+
     private func updateToken(_ value: String) {
         updatingToken = true
         Task {
@@ -72,6 +103,7 @@ struct LocalModelSection: View {
                 try await LocalModelSetup.huggingFaceTokenStore.save(value)
                 token = ""
                 hasToken = !value.isEmpty
+                replacingToken = false
                 tokenError = nil
             } catch {
                 tokenError = "Couldn’t update the Hugging Face token in the Keychain."
@@ -140,11 +172,14 @@ struct LocalModelSection: View {
         }
     }
 
-    private var recoveryActions: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
+    private var actionLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
             : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
+    }
+
+    private var recoveryActions: some View {
+        actionLayout {
             Button("Retry") { model.downloadLocalModel() }
                 .buttonStyle(.borderedProminent)
             Button("Discard", role: .destructive) { model.deleteLocalModel() }
