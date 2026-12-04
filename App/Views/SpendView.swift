@@ -302,6 +302,10 @@ struct ActivityCallRow: View {
             Circle()
                 .fill(ZweiTheme.brainColor(brain))
                 .frame(width: 8, height: 8)
+        case .privateModel:
+            Circle()
+                .fill(ZweiTheme.brainColor(.private))
+                .frame(width: 8, height: 8)
         case .routing:
             Image(systemName: "arrow.triangle.branch")
                 .font(.caption)

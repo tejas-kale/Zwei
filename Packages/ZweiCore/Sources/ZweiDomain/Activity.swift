@@ -2,16 +2,27 @@ import Foundation
 
 /// What kind of external call an ``ActivityCall`` represents. Holds no user or model content.
 public enum CallKind: Hashable, Codable, Sendable {
-    /// A model call on a Brain: one of the three Gemini Brains, or Private on the device (always at zero cost).
+    /// A Gemini model call on one of the three Gemini Brains.
     case gemini(brain: Brain)
+    /// A call to this device's Private model, on the Private Brain (always at zero cost).
+    case privateModel
     /// A Decision-1 Routing call (`gemini-decision-1`).
     case routing
     /// A connected service call (Gmail, Calendar, GitHub, X, Reminders), including Watch polls.
     case connector(service: String, operation: String)
 
-    /// The Brain if this was a Gemini Brain call.
+    /// A model call on `brain`: a Gemini call, or a Private model call for the Private Brain.
+    public static func model(_ brain: Brain) -> CallKind {
+        brain.isGemini ? .gemini(brain: brain) : .privateModel
+    }
+
+    /// The Brain if this was a model call (Gemini or Private).
     public var brain: Brain? {
-        if case .gemini(let brain) = self { brain } else { nil }
+        switch self {
+        case .gemini(let brain): brain
+        case .privateModel: .private
+        case .routing, .connector: nil
+        }
     }
 
     /// The connector service name if this was a connector call (for example `"gmail"`, `"x"`, `"github"`, `"calendar"`).
@@ -23,6 +34,7 @@ public enum CallKind: Hashable, Codable, Sendable {
     public var displayTitle: String {
         switch self {
         case .gemini(let brain): brain.displayName
+        case .privateModel: Brain.private.displayName
         case .routing: "Routing (Decision-1)"
         case .connector(let service, let operation): "\(service.capitalized) · \(operation)"
         }
@@ -177,6 +189,7 @@ public struct ActivityCall: Hashable, Codable, Sendable, Identifiable {
     public var modelBucket: ModelBucket? {
         switch kind {
         case .gemini(let brain): ModelBucket(brain: brain)
+        case .privateModel: .private
         case .routing: .routing
         case .connector: nil
         }

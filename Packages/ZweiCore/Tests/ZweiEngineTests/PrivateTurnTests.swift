@@ -89,6 +89,7 @@ import ZweiSource
         let calls = try activity.calls(forTurn: message.id)
         #expect(calls.count == 1, "one generation and no Routing call")
         let call = try #require(calls.first)
+        #expect(call.kind == .privateModel, "a Private Call is not a Gemini call")
         #expect(call.kind.brain == .private)
         #expect(call.inputTokens == 1_200)
         #expect(call.outputTokens == 300)

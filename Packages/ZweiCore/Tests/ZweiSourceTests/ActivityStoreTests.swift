@@ -74,7 +74,7 @@ import ZweiSource
         for (offset, tokens) in [(0, (1_200, 300)), (60, (800, 200))] {
             try store.record(ActivityCall(
                 startedAt: date(2026, 12, 2).addingTimeInterval(TimeInterval(offset)), device: DeviceID("mac"),
-                kind: .gemini(brain: .private), source: .chat, reference: .turn(EntryID()),
+                kind: .privateModel, source: .chat, reference: .turn(EntryID()),
                 inputTokens: tokens.0, outputTokens: tokens.1, estimatedCostUSD: 0, latencyMs: 2_000,
                 outcome: .succeeded))
         }

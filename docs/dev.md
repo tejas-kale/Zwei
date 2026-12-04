@@ -244,7 +244,7 @@ its seam rather than reaching across.
   the transcript into a `LocalPrompt` and streams back; Activity, usage, stop and the watchdog work as for Gemini.
   `sendPrivately(_:)` / `retryPrivately()` are the Private toggle (not a Force; `send(_:force:)` takes Gemini Brains
   only): no Routing, no Step-up, origin `private`; a Private Call is a
-  `.gemini(brain: .private)` Activity Call at $0 and adds nothing to Spend. `Packages/ZweiLocalMLX`
+  `.privateModel` Activity Call (its `brain` is `.private`) at $0 and adds nothing to Spend. `Packages/ZweiLocalMLX`
   (`MLXLocalModelRuntime`) is the only code importing MLX: mlx-swift-lm 3.33.0 and swift-transformers 1.4.0, pinned;
   model-agnostic (loads whatever the folder holds); thinking through the chat template's `enable_thinking` (on for
   the Mac's Qwen3.5-35B-A3B, off for the iPhone's Qwen3.5-4B). It is its own package because SwiftPM cannot build
