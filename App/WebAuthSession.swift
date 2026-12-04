@@ -17,7 +17,9 @@ final class WebAuthSession: NSObject, ASWebAuthenticationPresentationContextProv
             let authSession = ASWebAuthenticationSession(
                 url: url,
                 callback: .customScheme(callbackScheme)
-            ) { [weak self] callbackURL, error in
+            ) { @Sendable [weak self] callbackURL, error in
+                // `@Sendable` keeps this closure off the main actor: on macOS AuthenticationServices calls it on an
+                // XPC reply queue, and an inferred `@MainActor` closure traps there (dispatch_assert_queue).
                 Task { @MainActor in self?.session = nil }
                 if let error {
                     continuation.resume(throwing: error)
