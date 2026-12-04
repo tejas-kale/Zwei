@@ -30,6 +30,33 @@ import ZweiDomain
         #expect(page.lastModified == "Mon, 01 Dec 2025 00:00:00 GMT")
     }
 
+    @Test func commitSearchResolvesAtMeToTheTokensLogin() async throws {
+        let queries = Mutex<[String]>([])
+        let client = LiveGitHubClient(tokenStore: InMemoryGitHubTokenStore(initial: "test")) { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "GET")
+            let json: String
+            if url.path.hasSuffix("/user") {
+                json = #"{"login":"tejas-kale"}"#
+            } else {
+                let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value
+                queries.withLock { $0.append(q ?? "") }
+                json = """
+                    {"items":[{"sha":"abcdef1234567","html_url":"https://github.com/tejas-kale/Zwei/commit/abcdef1234567",
+                    "commit":{"message":"Render notes\\n\\nBody","author":{"name":"Tejas","date":"2026-12-03T10:00:00Z"},
+                    "committer":{"name":"Tejas","date":"2026-12-03T10:05:00Z"}},
+                    "author":{"login":"tejas-kale"},"repository":{"full_name":"tejas-kale/Zwei"}}]}
+                    """
+            }
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let commits = try await client.searchCommits(query: "author:@me committer-date:>=2026-12-03", limit: 10)
+        #expect(queries.withLock { $0 } == ["author:tejas-kale committer-date:>=2026-12-03"])
+        #expect(commits.map(\.repository) == ["tejas-kale/Zwei"])
+        #expect(commits.first?.date == "2026-12-03T10:05:00Z")
+        #expect(commits.first?.htmlURL.absoluteString == "https://github.com/tejas-kale/Zwei/commit/abcdef1234567")
+    }
+
     @Test func throwsNotConnectedWhenNoTokenStored() async {
         let client = LiveGitHubClient(tokenStore: InMemoryGitHubTokenStore()) { _ in
             Issue.record("Should not send HTTP requests without a token")

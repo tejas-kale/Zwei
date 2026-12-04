@@ -38,6 +38,7 @@ import ZweiDomain
         #expect(tools.map(\.name) == [
             "github_list_repos",
             "github_search_issues",
+            "github_search_commits",
             "github_get_issue",
             "github_list_notifications",
         ])

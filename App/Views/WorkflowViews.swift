@@ -38,7 +38,7 @@ struct WorkflowDraftCard: View {
                             }
                         }
                     }
-                    Text(payload.workflow.prompt).font(.callout).foregroundStyle(.secondary)
+                    MarkdownText(text: payload.workflow.prompt, font: .callout, lineSpacing: 3).foregroundStyle(.secondary)
                     Text(details(payload.workflow)).font(.caption).foregroundStyle(.secondary)
                 }
                 if !isConfirmed {
@@ -63,11 +63,10 @@ struct WorkflowDraftCard: View {
     }
 }
 
-/// Settings → Workflows: manage Workflows alongside the Mac's login-item status and wake guide.
+/// Settings → Workflows: one line per Workflow; clicking it opens a dialog to pause, edit or delete it.
 struct WorkflowsSettingsSection: View {
     @Environment(AppModel.self) private var model
-    @State private var editing: Workflow?
-    @State private var deleting: Workflow?
+    @State private var openedID: String?
 
     var body: some View {
         Section {
@@ -81,24 +80,16 @@ struct WorkflowsSettingsSection: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(model.workflows) { workflow in
-                    VStack(alignment: .leading, spacing: 10) {
-                        LabeledContent(workflow.name) {
-                            Text(workflow.isPaused ? "Paused" : workflow.triggerSummary).foregroundStyle(.secondary)
-                        }
-                        Text(workflow.prompt).font(.callout).foregroundStyle(.secondary)
+                    Button { openedID = workflow.id } label: {
                         HStack {
-                            Button(workflow.isPaused ? "Resume" : "Pause") {
-                                model.setWorkflowPaused(!workflow.isPaused, id: workflow.id)
-                            }
-                            Button("Edit") { editing = workflow }
+                            Text(workflow.name).lineLimit(1).foregroundStyle(workflow.isPaused ? .secondary : .primary)
                             Spacer()
-                            Button("Delete", role: .destructive) { deleting = workflow }
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        WorkflowRecentRuns(workflowID: workflow.id)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.vertical, 4)
+                    .buttonStyle(.plain)
+                    .accessibilityHint(workflow.isPaused ? "Paused" : workflow.triggerSummary)
                 }
             }
         } header: {
@@ -108,22 +99,68 @@ struct WorkflowsSettingsSection: View {
                 "Workflows run on your Mac, which opens at login and stays in the menu bar with its window closed. Each Run ends in at most one Post in the Chat. A Run due while the Mac sleeps happens when it wakes, and its Post says it was late; your iPhone also catches up on overdue Runs when you open Zwei. Spend values in recent Runs are estimates."
             )
         }
-        .sheet(item: $editing) { workflow in
-            NavigationStack { WorkflowEditor(workflow: workflow) }
-                .frame(minWidth: 340, minHeight: 450)
+        .sheet(item: Binding(get: { openedID.map(OpenedWorkflow.init) }, set: { openedID = $0?.id })) { opened in
+            NavigationStack { WorkflowDetail(workflowID: opened.id) }
+                #if os(macOS)
+                .frame(minWidth: 460, idealWidth: 540, minHeight: 480, idealHeight: 620)
+                #endif
         }
-        .confirmationDialog("Delete \(deleting?.name ?? "Workflow")?",
-            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-            titleVisibility: .visible) {
-                Button("Delete Workflow", role: .destructive) {
-                    if let deleting { model.deleteWorkflow(id: deleting.id) }
-                    deleting = nil
-                }
-                Button("Cancel", role: .cancel) { deleting = nil }
-            } message: { Text("Its earlier Posts stay in the Chat. It will make no more Runs.") }
         #if os(macOS)
             WakeMacGuideSection()
         #endif
+    }
+
+    private struct OpenedWorkflow: Identifiable { let id: String }
+}
+
+/// The dialog for one Workflow: its trigger, its prompt as Markdown, Pause, Edit, Delete and its recent Runs.
+private struct WorkflowDetail: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let workflowID: String
+    @State private var isEditing = false
+    @State private var isConfirmingDelete = false
+
+    var body: some View {
+        if let workflow = model.workflows.first(where: { $0.id == workflowID }) {
+            Form {
+                Section {
+                    LabeledContent("When", value: workflow.isPaused ? "Paused" : workflow.triggerSummary)
+                    if !workflow.connectors.isEmpty {
+                        LabeledContent("Reads", value: workflow.connectors.map(Workflow.connectorDisplayName).joined(separator: ", "))
+                    }
+                }
+                Section("Prompt") {
+                    MarkdownText(text: workflow.prompt, font: .callout, lineSpacing: 3)
+                }
+                Section {
+                    WorkflowRecentRuns(workflowID: workflow.id)
+                }
+                Section {
+                    Button(workflow.isPaused ? "Resume" : "Pause") {
+                        model.setWorkflowPaused(!workflow.isPaused, id: workflow.id)
+                    }
+                    Button("Delete Workflow", role: .destructive) { isConfirmingDelete = true }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(workflow.name)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) { Button("Edit") { isEditing = true } }
+            }
+            .navigationDestination(isPresented: $isEditing) { WorkflowEditor(workflow: workflow) }
+            .confirmationDialog("Delete \(workflow.name)?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
+                Button("Delete Workflow", role: .destructive) {
+                    model.deleteWorkflow(id: workflow.id)
+                    dismiss()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Its earlier Posts stay in the Chat. It will make no more Runs.") }
+        } else {
+            Text("This Workflow was deleted.").foregroundStyle(.secondary)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+        }
     }
 }
 
@@ -147,7 +184,7 @@ private struct WorkflowRecentRuns: View {
                         Text(run.status).foregroundStyle(run.post?.post?.isFailure == true ? .red : .secondary)
                     }
                     if let post = run.post {
-                        Text(post.text).font(.caption).lineLimit(4).textSelection(.enabled)
+                        MarkdownText(text: post.text, font: .caption, lineSpacing: 2)
                     }
                     if !run.calls.isEmpty {
                         Text("\(run.calls.count) Calls · \(SpendFormatter.estimatedUSD(run.calls.reduce(0) { $0 + $1.estimatedCostUSD }))")
