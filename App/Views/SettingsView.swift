@@ -40,13 +40,8 @@ struct SettingsView: View {
     @State private var isConnectingX = false
     @State private var githubToken = ""
     @State private var geminiKey = ""
-
-    private var gmailClientIDBinding: Binding<String> {
-        Binding(
-            get: { model.gmailClientIDText },
-            set: { model.updateGmailClientID($0) }
-        )
-    }
+    @State private var googleClientIDDraft = ""
+    @State private var editingGoogleClientID = false
 
     private var xClientIDBinding: Binding<String> {
         Binding(
@@ -264,24 +259,62 @@ struct SettingsView: View {
                 }
             }
 
-            Button(model.googleConnections.isEmpty ? "Connect Google Account" : "Add Google Account") {
-                Task { await model.connectGmail(clientID: model.gmailClientIDText) }
-            }
-            .disabled(model.isConnectingGmail
-                || model.gmailClientIDText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-            DisclosureGroup("Google OAuth setup") {
-                TextField("OAuth Client ID", text: gmailClientIDBinding, prompt: Text("Google OAuth Client ID"))
+            if !hasGoogleClientID || editingGoogleClientID {
+                TextField("OAuth Client ID", text: $googleClientIDDraft, prompt: Text("Google OAuth Client ID"))
                     .autocorrectionDisabled()
                     #if os(iOS)
                         .textInputAutocapitalization(.never)
                     #endif
+                    .disabled(model.isConnectingGmail)
+            }
+
+            if editingGoogleClientID {
+                HStack(spacing: 12) {
+                    Button("Save Client ID") {
+                        model.updateGmailClientID(trimmedGoogleClientIDDraft)
+                        finishEditingGoogleClientID()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(trimmedGoogleClientIDDraft.isEmpty || model.isConnectingGmail)
+                    Button("Cancel", role: .cancel, action: finishEditingGoogleClientID)
+                        .buttonStyle(.bordered)
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Button(model.googleConnections.isEmpty ? "Connect Google Account" : "Add Google Account") {
+                        let clientID = hasGoogleClientID ? model.gmailClientIDText : trimmedGoogleClientIDDraft
+                        Task { await model.connectGmail(clientID: clientID) }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!hasGoogleClientID && trimmedGoogleClientIDDraft.isEmpty)
+                    if hasGoogleClientID {
+                        Button("Change Client ID…") {
+                            googleClientIDDraft = model.gmailClientIDText
+                            editingGoogleClientID = true
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                .disabled(model.isConnectingGmail)
             }
         } header: {
             Text("Gmail & Calendar")
         } footer: {
             Text("Workflows read all connected Google accounts unless you specify an account. Tokens stay in your iCloud Keychain.")
         }
+    }
+
+    private var hasGoogleClientID: Bool {
+        !model.gmailClientIDText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var trimmedGoogleClientIDDraft: String {
+        googleClientIDDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func finishEditingGoogleClientID() {
+        googleClientIDDraft = ""
+        editingGoogleClientID = false
     }
 
     private var remindersStatusText: String {
