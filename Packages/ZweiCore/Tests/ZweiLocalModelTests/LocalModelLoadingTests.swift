@@ -67,6 +67,7 @@ final class FakeLoader: LocalModelLoader {
         var loaded = false
         var failure: String?
         var holding = false
+        var holdingUnload = false
     }
 
     let state = Mutex(State())
@@ -86,6 +87,7 @@ final class FakeLoader: LocalModelLoader {
     }
 
     func unload() async {
+        while state.withLock({ $0.holdingUnload }) { try? await Task.sleep(for: .milliseconds(2)) }
         state.withLock { state in
             state.unloads += 1
             state.loaded = false
@@ -267,5 +269,100 @@ func eventually(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocati
 
         await manager.download()
         #expect(manager.state == .downloaded(bytes: totalBytes), "Retry in Settings downloads the files again")
+    }
+
+    // MARK: Switching off and on in quick succession
+
+    @Test func aCallWhileTheModelIsUnloadingLoadsItAgain() async throws {
+        let loader = FakeLoader()
+        let manager = await downloadedManager(loader: loader)
+        try await manager.load()
+        loader.state.withLock { $0.holdingUnload = true }
+
+        let switchingOff = Task { await manager.unload() }
+        try await Task.sleep(for: .milliseconds(20))
+        let call = Task { try await manager.prepareForCall() }
+        try await Task.sleep(for: .milliseconds(20))
+        loader.state.withLock { $0.holdingUnload = false }
+        await switchingOff.value
+        try await call.value
+
+        #expect(manager.state == .loaded(bytes: totalBytes))
+        #expect(loader.isLoaded, "the weights the call needs are in memory")
+        #expect(loader.loads == 2)
+    }
+
+    @Test func switchingOnAgainDuringAnAbandonedWarmUpKeepsTheNewLoad() async throws {
+        let loader = FakeLoader()
+        loader.state.withLock { $0.holding = true }
+        let manager = await downloadedManager(loader: loader)
+        manager.warmUp()
+        await manager.unload()
+
+        let call = Task { try await manager.prepareForCall() }
+        try await Task.sleep(for: .milliseconds(20))
+        loader.state.withLock { $0.holding = false }
+        try await call.value
+
+        #expect(manager.state == .loaded(bytes: totalBytes))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(loader.isLoaded, "the abandoned load must not free the new load's weights")
+        #expect(manager.state == .loaded(bytes: totalBytes))
+    }
+
+    @Test func switchingOffMidCallUnloadsOnceTheCallEnds() async throws {
+        let loader = FakeLoader()
+        let manager = await downloadedManager(loader: loader)
+        try await manager.prepareForCall()
+
+        await manager.unload()
+        #expect(loader.isLoaded, "the reply in progress keeps its model")
+        #expect(manager.state == .loaded(bytes: totalBytes))
+
+        manager.callFinished()
+        await eventually { manager.state == .downloaded(bytes: totalBytes) }
+        #expect(!loader.isLoaded)
+        #expect(loader.unloads == 1)
+    }
+
+    @Test func switchingOnAgainMidCallCancelsTheDeferredUnload() async throws {
+        let loader = FakeLoader()
+        let manager = await downloadedManager(loader: loader)
+        try await manager.prepareForCall()
+        await manager.unload()
+
+        manager.warmUp()
+        manager.callFinished()
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(manager.state == .loaded(bytes: totalBytes))
+        #expect(loader.isLoaded)
+        #expect(loader.unloads == 0)
+    }
+
+    @Test func cancellingACallDuringWarmUpReturnsAtOnceAndTheLoadCarriesOn() async throws {
+        let loader = FakeLoader()
+        loader.state.withLock { $0.holding = true }
+        let clock = TestClock()
+        let manager = await downloadedManager(loader: loader, clock: clock)
+        manager.warmUp()
+
+        let call = Task { try await manager.prepareForCall() }
+        try await Task.sleep(for: .milliseconds(20))
+        call.cancel()
+        // Bounds the test if the call does wait for the load.
+        Task {
+            try await Task.sleep(for: .seconds(1))
+            loader.state.withLock { $0.holding = false }
+        }
+        let ended = Task { (try? await call.value) == nil }
+        let start = ContinuousClock.now
+        #expect(await ended.value, "a cancelled call throws")
+        #expect(ContinuousClock.now - start < .milliseconds(500), "without waiting for the load")
+        #expect(manager.state == .loading(bytes: totalBytes), "the load carries on")
+
+        loader.state.withLock { $0.holding = false }
+        await eventually { manager.state == .loaded(bytes: totalBytes) }
+        await eventually { clock.sleeperCount == 1 }
     }
 }
