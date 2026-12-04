@@ -3,6 +3,7 @@ import PiDurableKit
 import Synchronization
 import ZweiConnectors
 import ZweiDomain
+import ZweiLocalModel
 import ZweiMemory
 import ZweiSource
 
@@ -66,6 +67,8 @@ public actor TurnRunner {
         public var clock: @Sendable () -> Date
         /// The time zone each Turn's message gives the current time in (the device's by default).
         public var timeZone: TimeZone
+        /// The model on this device that runs Private Turns (`send(_:force: .private)`), if any.
+        public var localModel: (any LocalModelRuntime)?
 
         public init(
             source: SourceStore, notes: any NoteStore = EmptyNoteStore(), providers: Providers,
@@ -80,7 +83,8 @@ public actor TurnRunner {
             writeRegistry: WriteToolRegistry? = nil,
             proposalCloud: (any MemoryCloudDatabase)? = nil,
             clock: @escaping @Sendable () -> Date = Date.init,
-            timeZone: TimeZone = .current
+            timeZone: TimeZone = .current,
+            localModel: (any LocalModelRuntime)? = nil
         ) {
             self.source = source
             self.notes = notes
@@ -99,6 +103,7 @@ public actor TurnRunner {
             self.proposalCloud = proposalCloud
             self.clock = clock
             self.timeZone = timeZone
+            self.localModel = localModel
         }
     }
 
@@ -218,6 +223,9 @@ public actor TurnRunner {
                 try await models.register(GeminiProvider.provider(apiKey: apiKey, baseURL: baseURL))
             case .scripted(let providers):
                 for provider in providers { try await provider.install(into: models) }
+            }
+            if let localModel = configuration.localModel {
+                try await models.register(LocalModelProvider.provider(runtime: localModel))
             }
             let storage: PiDurableKit.Storage =
                 if let url = configuration.source.url {
@@ -512,7 +520,8 @@ public actor TurnRunner {
     ///
     /// - Parameters:
     ///   - text: The message text.
-    ///   - force: A Brain to Force for this message only, skipping Routing and disabling Step-up.
+    ///   - force: A Brain to Force for this message only, skipping Routing and disabling Step-up. `.private` is the
+    ///     device's Private toggle: the Turn runs on ``Configuration/localModel`` and its reply's origin is `private`.
     /// - Throws: ``TurnError/replyInProgress`` while this device's previous Turn is still running.
     @discardableResult
     public func send(_ text: String, force: Brain? = nil) async throws -> SourceEntry {
@@ -716,7 +725,9 @@ public actor TurnRunner {
         }
 
         let origin: TurnMetadata.Origin =
-            if turn.forced {
+            if initialBrain == .private {
+                .private
+            } else if turn.forced {
                 .forced
             } else if lastBrain != initialBrain {
                 .steppedUp(from: initialBrain)

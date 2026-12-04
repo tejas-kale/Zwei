@@ -7,13 +7,16 @@ import PackageDescription
 // - ZweiSource: Source on disk: the per-device Zwei SQLite file (entries, FTS5, per-device local state).
 // - ZweiMemory: Topic notes, Core and the Writer (empty until those tickets land).
 // - ZweiConnectors: Gmail, GitHub and X clients, their OAuth and Keychain stores, their tools, and the Gemini key store.
+// - ZweiLocalModel: on-device models in Zwei's terms: the LocalModelRuntime seam and its fake. No MLX.
 // - ZweiEngine: the Turn runner. The ONLY module that imports PiDurableKit; its public API uses Zwei types only.
 let package = Package(
     name: "ZweiCore",
     platforms: [.iOS(.v27), .macOS(.v27)],
     products: [
         .library(
-            name: "ZweiCore", targets: ["ZweiDomain", "ZweiSource", "ZweiMemory", "ZweiConnectors", "ZweiEngine"]),
+            name: "ZweiCore", targets: [
+                "ZweiDomain", "ZweiSource", "ZweiMemory", "ZweiConnectors", "ZweiLocalModel", "ZweiEngine",
+            ]),
     ],
     dependencies: [
         // The PiDurableKit fork, pinned to a commit. Bump deliberately, never by branch.
@@ -24,10 +27,11 @@ let package = Package(
         .target(name: "ZweiSource", dependencies: ["ZweiDomain"]),
         .target(name: "ZweiMemory", dependencies: ["ZweiDomain", "ZweiSource"]),
         .target(name: "ZweiConnectors", dependencies: ["ZweiDomain"]),
+        .target(name: "ZweiLocalModel", dependencies: ["ZweiDomain"]),
         .target(
             name: "ZweiEngine",
             dependencies: [
-                "ZweiDomain", "ZweiSource", "ZweiMemory", "ZweiConnectors",
+                "ZweiDomain", "ZweiSource", "ZweiMemory", "ZweiConnectors", "ZweiLocalModel",
                 .product(name: "PiDurableKit", package: "PiDurableKit"),
             ]
         ),
@@ -39,6 +43,6 @@ let package = Package(
         // ZweiEngine's ScriptedProvider, which plugs into the kit's provider hook so the real agent loop runs.
         .testTarget(
             name: "ZweiEngineTests",
-            dependencies: ["ZweiEngine", "ZweiMemory", "ZweiSource", "ZweiConnectors", "ZweiDomain"]),
+            dependencies: ["ZweiEngine", "ZweiMemory", "ZweiSource", "ZweiConnectors", "ZweiLocalModel", "ZweiDomain"]),
     ]
 )

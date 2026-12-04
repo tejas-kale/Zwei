@@ -115,6 +115,8 @@ public struct TurnMetadata: Hashable, Codable, Sendable {
         case forced
         /// Routed to `from`, then stepped up before any output or tool call.
         case steppedUp(from: Brain)
+        /// Run on the Private Brain because this device's Private toggle was on (no Routing, no Step-up).
+        case `private`
 
         /// The short label shown in the Brain dot pop-up (`nil` when routed without stepping up).
         public var label: String? {
@@ -122,6 +124,7 @@ public struct TurnMetadata: Hashable, Codable, Sendable {
             case .routed: nil
             case .forced: "forced"
             case .steppedUp(let brain): "↑ from \(brain.displayName)"
+            case .private: "private"
             }
         }
     }
