@@ -23,13 +23,15 @@ public enum ModelBucket: String, Hashable, Codable, Sendable, CaseIterable {
     case hydrogen
     case neon
     case routing
+    /// The on-device Private Brain: its tokens are kept like any Brain's, always at zero cost.
+    case `private`
 
     public init?(brain: Brain) {
         switch brain {
         case .lite: self = .lite
         case .hydrogen: self = .hydrogen
         case .neon: self = .neon
-        case .private: return nil
+        case .private: self = .private
         }
     }
 
@@ -39,6 +41,7 @@ public enum ModelBucket: String, Hashable, Codable, Sendable, CaseIterable {
         case .hydrogen: .hydrogen
         case .neon: .neon
         case .routing: nil
+        case .private: .private
         }
     }
 
@@ -48,6 +51,7 @@ public enum ModelBucket: String, Hashable, Codable, Sendable, CaseIterable {
         case .hydrogen: Brain.hydrogen.displayName
         case .neon: Brain.neon.displayName
         case .routing: "Routing"
+        case .private: Brain.private.displayName
         }
     }
 }
@@ -185,6 +189,8 @@ public struct SpendSummary: Hashable, Sendable {
     public let totalEstimatedUSD: Double
     public let byCategory: [SpendCategory: Double]
     public let byBrain: [Brain: Double]
+    /// Tokens (input, cached input and output) per Brain this month, including Private, whose cost is always zero.
+    public let tokensByBrain: [Brain: Int]
     public let routingEstimatedUSD: Double
 
     public init(
@@ -193,6 +199,7 @@ public struct SpendSummary: Hashable, Sendable {
         totalEstimatedUSD: Double,
         byCategory: [SpendCategory: Double],
         byBrain: [Brain: Double],
+        tokensByBrain: [Brain: Int] = [:],
         routingEstimatedUSD: Double
     ) {
         self.month = month
@@ -200,6 +207,7 @@ public struct SpendSummary: Hashable, Sendable {
         self.totalEstimatedUSD = totalEstimatedUSD
         self.byCategory = byCategory
         self.byBrain = byBrain
+        self.tokensByBrain = tokensByBrain
         self.routingEstimatedUSD = routingEstimatedUSD
     }
 
