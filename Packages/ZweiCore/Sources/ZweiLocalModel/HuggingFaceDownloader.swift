@@ -2,7 +2,7 @@ import Foundation
 import ZweiDomain
 
 /// Fetches a model from Hugging Face over HTTPS: the file listing from the Hub API, each file from `resolve/<revision>`,
-/// resuming with a `Range` request. Public repositories need no token, and nothing about the user is sent.
+/// resuming with a `Range` request. Public repositories can also be fetched anonymously.
 public struct HuggingFaceDownloader: LocalModelDownloader {
     /// A response Hugging Face shouldn't have sent.
     public enum Failure: Error, Sendable, CustomStringConvertible {
@@ -11,6 +11,8 @@ public struct HuggingFaceDownloader: LocalModelDownloader {
 
         public var description: String {
             switch self {
+            case .httpStatus(401, _), .httpStatus(403, _):
+                "Hugging Face denied access. Check the access token in Local model settings."
             case .httpStatus(let status, let path): "Hugging Face answered \(status) for \(path)."
             case .unreadableListing: "Hugging Face's file listing couldn't be read."
             }
@@ -18,16 +20,26 @@ public struct HuggingFaceDownloader: LocalModelDownloader {
     }
 
     private let configuration: URLSessionConfiguration
+    private let token: @Sendable () async throws -> String?
     private let host = URL(string: "https://huggingface.co")!
 
     /// - Parameter configuration: The session's configuration; restrict the network here (the iPhone's Wi-Fi only).
-    public init(configuration: URLSessionConfiguration = .default) {
+    public init(
+        configuration: URLSessionConfiguration = .default,
+        token: @escaping @Sendable () async throws -> String? = { nil }
+    ) {
         self.configuration = configuration
+        self.token = token
     }
 
     /// This device's downloader: Wi-Fi only on the iPhone, any network on the Mac.
     public static var standard: HuggingFaceDownloader {
-        HuggingFaceDownloader(configuration: configuration(wifiOnly: PrivateModelProfile.thisDevice.downloadsOnlyOnWiFi))
+        standard(token: { nil })
+    }
+
+    public static func standard(token: @escaping @Sendable () async throws -> String?) -> HuggingFaceDownloader {
+        HuggingFaceDownloader(
+            configuration: configuration(wifiOnly: PrivateModelProfile.thisDevice.downloadsOnlyOnWiFi), token: token)
     }
 
     /// A session configuration that, when `wifiOnly`, never uses mobile data (a personal hotspot included) or a Low
@@ -47,9 +59,10 @@ public struct HuggingFaceDownloader: LocalModelDownloader {
             url: host.appendingPathComponent("api/models/\(repository.modelID)/tree/\(repository.revision)"),
             resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "recursive", value: "true")]
-        let session = URLSession(configuration: configuration)
+        let request = try await request(to: components.url!)
+        let session = URLSession(configuration: configuration, delegate: HuggingFaceRedirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.data(from: components.url!)
+        let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw Failure.httpStatus(status, "the file listing") }
         guard let entries = try? JSONDecoder().decode([TreeEntry].self, from: data) else {
@@ -66,8 +79,8 @@ public struct HuggingFaceDownloader: LocalModelDownloader {
         progress: @escaping @Sendable (Int64) -> Void
     ) async throws {
         // Always ask the Hub, never a remembered CDN link: its signed redirects expire.
-        var request = URLRequest(
-            url: host.appendingPathComponent("\(repository.modelID)/resolve/\(repository.revision)/\(file.path)"))
+        var request = try await request(
+            to: host.appendingPathComponent("\(repository.modelID)/resolve/\(repository.revision)/\(file.path)"))
         if offset > 0 { request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range") }
 
         if !FileManager.default.fileExists(atPath: destination.path) || offset == 0 {
@@ -85,6 +98,14 @@ public struct HuggingFaceDownloader: LocalModelDownloader {
         }
     }
 
+    private func request(to url: URL) async throws -> URLRequest {
+        var request = URLRequest(url: url)
+        if let token = try await token() {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
     private struct TreeEntry: Decodable {
         struct LFS: Decodable { var oid: String }
         var type: String
@@ -95,8 +116,29 @@ public struct HuggingFaceDownloader: LocalModelDownloader {
     }
 }
 
+private class HuggingFaceRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        var request = request
+        guard let url = request.url, url.scheme == "https" else {
+            completionHandler(nil)
+            return
+        }
+        // Signed CDN URLs authorize the transfer themselves. Keep the token on the Hub.
+        if url.host != "huggingface.co" || (url.port ?? 443) != 443 {
+            request.setValue(nil, forHTTPHeaderField: "Authorization")
+        }
+        if let range = task.originalRequest?.value(forHTTPHeaderField: "Range") {
+            request.setValue(range, forHTTPHeaderField: "Range")
+        }
+        completionHandler(request)
+    }
+}
+
 /// Streams one response body to a file as it arrives, appending to a partial file on `206` and starting over on `200`.
-private final class StreamingWriter: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+private final class StreamingWriter: HuggingFaceRedirects, URLSessionDataDelegate, @unchecked Sendable {
     // Touched only from the session's serial delegate queue, after `run` has set the continuation.
     private let handle: FileHandle
     private let path: String
