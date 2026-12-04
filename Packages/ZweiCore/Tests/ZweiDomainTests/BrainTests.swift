@@ -60,6 +60,7 @@ import ZweiDomain
         #expect(TurnMetadata.Origin.steppedUp(from: .lite).label == "↑ from Lite")
         #expect(TurnMetadata.Origin.steppedUp(from: .hydrogen).label == "↑ from Hydrogen")
         #expect(TurnMetadata.Origin.steppedUp(from: .neon).label == "↑ from Neon")
+        #expect(TurnMetadata.Origin.private.label == "private")
     }
 
     @Test func sourceEntryRoundTripsTurnMetadataAndDecodesLegacyJSONWithoutIt() throws {

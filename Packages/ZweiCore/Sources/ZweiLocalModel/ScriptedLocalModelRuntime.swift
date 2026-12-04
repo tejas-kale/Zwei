@@ -18,6 +18,7 @@ public final class ScriptedLocalModelRuntime: LocalModelRuntime {
         var loads = 0
         var unloads = 0
         var loaded = false
+        var generating = 0
     }
 
     private let state = Mutex(State())
@@ -45,6 +46,8 @@ public final class ScriptedLocalModelRuntime: LocalModelRuntime {
     /// How many times the weights were unloaded.
     public var unloadCount: Int { state.withLock { $0.unloads } }
     public var isLoaded: Bool { state.withLock { $0.loaded } }
+    /// Whether a call is still generating: false once every stream has finished, failed or been cancelled.
+    public var isGenerating: Bool { state.withLock { $0.generating > 0 } }
 
     public func load() async throws {
         state.withLock { state in
@@ -65,11 +68,13 @@ public final class ScriptedLocalModelRuntime: LocalModelRuntime {
     public func generate(_ prompt: LocalPrompt) -> AsyncThrowingStream<LocalGenerationEvent, any Error> {
         let next = state.withLock { state -> (reply: Reply, usage: LocalTokenUsage?)? in
             state.prompts.append(prompt)
+            state.generating += 1
             return state.queue.isEmpty ? nil : state.queue.removeFirst()
         }
         let delay = delay
         return AsyncThrowingStream { continuation in
             let task = Task {
+                defer { self.state.withLock { $0.generating -= 1 } }
                 do {
                     try await self.load()
                     guard let next else { throw LocalModelError("No scripted reply") }

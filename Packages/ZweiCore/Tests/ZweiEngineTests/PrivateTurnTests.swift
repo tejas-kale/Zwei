@@ -37,4 +37,86 @@ import ZweiSource
         #expect(local.prompts.count == 1)
         #expect(withoutNow(local.prompts.first?.messages.last?.text ?? "") == "Hello")
     }
+
+    @Test func privateReplyStreamsAndCanBeStoppedMidGeneration() async throws {
+        let local = ScriptedLocalModelRuntime(delay: .milliseconds(40))
+        local.script(.text((1...200).map { "word\($0)" }.joined(separator: " ")))
+        let harness = try await harness(local: local)
+
+        let message = try await harness.engine.send("Tell me a long story", force: .private)
+        _ = try await eventually(.seconds(10)) {
+            harness.textAsShown(of: message.id).last.map { $0.split(separator: " ").count >= 10 ? true : nil } ?? nil
+        }
+        try await harness.engine.stop()
+        let reply = try await harness.settledReply()
+
+        let shown = harness.textAsShown(of: message.id).filter { !$0.isEmpty }
+        #expect(Set(shown).count >= 2, "the reply grew in steps rather than arriving whole")
+        #expect(reply.status == .stopped)
+        #expect(reply.author?.brain == .private)
+        #expect(reply.text.hasPrefix("word1 word2"))
+        #expect(!reply.text.contains("word200"))
+        #expect(!local.isGenerating)
+    }
+
+    @Test func privateCallIsInActivityWithTokensAtZeroCostAndSpendIsUnchanged() async throws {
+        let activity = try ActivityStore.open(at: nil, device: EngineHarness.device)
+        let month = YearMonth.from(Date())
+        let spendBefore = try activity.spendSummary(for: month, budgetUSD: 50)
+        let local = ScriptedLocalModelRuntime()
+        local.script(.text("Local answer."), usage: LocalTokenUsage(inputTokens: 1_200, outputTokens: 300))
+        let harness = try await harness(local: local, activity: activity)
+
+        let message = try await harness.engine.send("Hello", force: .private)
+        let reply = try await harness.settledReply()
+
+        let calls = try activity.calls(forTurn: message.id)
+        #expect(calls.count == 1, "one generation and no Routing call")
+        let call = try #require(calls.first)
+        #expect(call.kind.brain == .private)
+        #expect(call.inputTokens == 1_200)
+        #expect(call.outputTokens == 300)
+        #expect(call.estimatedCostUSD == 0)
+        #expect(call.outcome == .succeeded)
+        #expect(call.latencyMs >= 0)
+
+        #expect(reply.turn?.inputTokens == 1_200)
+        #expect(reply.turn?.outputTokens == 300)
+        #expect(reply.turn?.estimatedCostUSD == 0)
+
+        let spendAfter = try activity.spendSummary(for: month, budgetUSD: 50)
+        #expect(spendAfter.totalEstimatedUSD == spendBefore.totalEstimatedUSD)
+        #expect(spendAfter.byCategory == spendBefore.byCategory)
+        #expect(spendAfter.byBrain.values.reduce(0, +) == 0)
+    }
+
+    @Test func privateReplySyncsAndShowsItsBrainOnTheOtherDevice() async throws {
+        let server = FakeSyncServer()
+        let macStore = try SourceStore.open(at: nil, device: DeviceID("mac"))
+        let phoneStore = try SourceStore.open(at: nil, device: DeviceID("iphone"))
+        let macSync = SourceSync(source: macStore, engineFactory: server.engineFactory())
+        let phoneSync = SourceSync(source: phoneStore, engineFactory: server.engineFactory())
+        try await macSync.start()
+        try await phoneSync.start()
+        let local = ScriptedLocalModelRuntime()
+        local.script(.text("Written on the Mac."))
+        let mac = try await harness(local: local, source: macStore)
+
+        let message = try await mac.engine.send("Hello from the Mac", force: .private)
+        _ = try await eventually(.seconds(15)) {
+            try macStore.entries(targeting: message.id).first { $0.kind == .reply }
+        }
+        try await macSync.syncNow()
+        try await phoneSync.syncNow()
+
+        let onPhone = try #require(
+            ChatTimeline(try phoneStore.newest(10)).entries.first { $0.kind == .reply && $0.target == message.id })
+        #expect(onPhone.text == "Written on the Mac.")
+        #expect(onPhone.author?.brain == .private)
+        #expect(onPhone.turn?.origin == .private)
+
+        try await mac.engine.close()
+        await macSync.stop()
+        await phoneSync.stop()
+    }
 }
