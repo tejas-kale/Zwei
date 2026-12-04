@@ -22,6 +22,13 @@ final class StubHuggingFace: URLProtocol, @unchecked Sendable {
         let answer = Self.respond(request)
         let response = HTTPURLResponse(
             url: request.url!, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
+        if let location = answer.headers["Location"], let url = URL(string: location) {
+            var redirect = request
+            redirect.url = url
+            redirect.setValue(nil, forHTTPHeaderField: "Range")
+            client?.urlProtocol(self, wasRedirectedTo: redirect, redirectResponse: response)
+            return
+        }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: answer.body)
         client?.urlProtocolDidFinishLoading(self)
@@ -33,11 +40,11 @@ final class StubHuggingFace: URLProtocol, @unchecked Sendable {
 @Suite(.serialized) struct HuggingFaceDownloaderTests {
     let repository = LocalModelRepository(modelID: "org/model", revision: "abc123", approximateBytes: 10)
 
-    private func downloader() -> HuggingFaceDownloader {
+    private func downloader(token: @escaping @Sendable () async throws -> String? = { nil }) -> HuggingFaceDownloader {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubHuggingFace.self]
         StubHuggingFace.requests.withLock { $0 = [] }
-        return HuggingFaceDownloader(configuration: configuration)
+        return HuggingFaceDownloader(configuration: configuration, token: token)
     }
 
     private func temporaryFile(_ contents: String?) throws -> URL {
@@ -65,6 +72,7 @@ final class StubHuggingFace: URLProtocol, @unchecked Sendable {
         ])
         let url = try #require(StubHuggingFace.requests.withLock { $0.first?.url })
         #expect(url.absoluteString == "https://huggingface.co/api/models/org/model/tree/abc123?recursive=true")
+        #expect(StubHuggingFace.requests.withLock { $0.first?.value(forHTTPHeaderField: "Authorization") } == nil)
     }
 
     @Test func downloadsAFileFromItsPinnedRevision() async throws {
@@ -97,6 +105,89 @@ final class StubHuggingFace: URLProtocol, @unchecked Sendable {
 
         #expect(try String(contentsOf: destination, encoding: .utf8) == "hello world")
         #expect(StubHuggingFace.requests.withLock { $0.first?.value(forHTTPHeaderField: "Range") } == "bytes=6-")
+    }
+
+    @MainActor
+    @Test(arguments: [6, 11]) func resumesAStagedFile(bytesReceived: Int) async throws {
+        let downloader = downloader()
+        let folder = try temporaryFile(nil)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = LocalModelManager(
+            repository: repository, folder: folder, downloader: downloader, safetyMargin: 0,
+            freeSpace: { _ in .max }, requiresWiFi: false)
+        let contents = Data("hello world".utf8)
+        // A transfer can end before verification even if every byte made it to disk.
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try contents.prefix(bytesReceived).write(to: folder.appendingPathComponent("model.safetensors.partial"))
+        StubHuggingFace.respond = { request in
+            if request.url?.path.hasPrefix("/api/") == true {
+                return .init(status: 200, body: Data("""
+                    [{"type":"file","oid":"b1","size":11,"path":"model.safetensors",
+                      "lfs":{"oid":"b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"}}]
+                    """.utf8))
+            }
+            switch request.value(forHTTPHeaderField: "Range") {
+            case "bytes=6-":
+                return .init(status: 206, headers: ["Content-Range": "bytes 6-10/11"], body: contents.suffix(5))
+            default:
+                return .init(status: 416, headers: ["Content-Range": "bytes */11"], body: Data())
+            }
+        }
+
+        await manager.download()
+
+        #expect(manager.state == .downloaded(bytes: 11))
+        #expect(try Data(contentsOf: folder.appendingPathComponent("model.safetensors")) == contents)
+        let ranges = StubHuggingFace.requests.withLock { $0.compactMap { $0.value(forHTTPHeaderField: "Range") } }
+        #expect(ranges == (bytesReceived == contents.count ? [] : ["bytes=6-"]))
+    }
+
+    @Test func readsTheCurrentTokenForListingsAndResumedTransfers() async throws {
+        let token = Mutex<String?>("listing-token")
+        let downloader = downloader(token: { token.withLock { $0 } })
+        StubHuggingFace.respond = { request in
+            if request.url?.path.hasPrefix("/api/") == true {
+                return .init(status: 200, body: Data("[]".utf8))
+            }
+            return .init(status: 206, headers: ["Content-Range": "bytes 6-10/11"], body: Data("world".utf8))
+        }
+        _ = try await downloader.files(of: repository)
+        token.withLock { $0 = "replacement-token" }
+        let destination = try temporaryFile("hello ")
+        defer { try? FileManager.default.removeItem(at: destination) }
+
+        try await downloader.download(
+            LocalModelFile(path: "model.safetensors", size: 11), of: repository, from: 6, appendingTo: destination,
+            progress: { _ in })
+
+        let requests = StubHuggingFace.requests.withLock { $0 }
+        #expect(requests.map { $0.value(forHTTPHeaderField: "Authorization") } == [
+            "Bearer listing-token", "Bearer replacement-token",
+        ])
+        #expect(requests.last?.value(forHTTPHeaderField: "Range") == "bytes=6-")
+        #expect(try String(contentsOf: destination, encoding: .utf8) == "hello world")
+    }
+
+    @Test func sendsTheRangeButKeepsTheTokenOffTheCDN() async throws {
+        let downloader = downloader(token: { "hub-token" })
+        StubHuggingFace.respond = { request in
+            if request.url?.host == "huggingface.co" {
+                return .init(status: 302, headers: ["Location": "https://cdn.example/weights"], body: Data())
+            }
+            return .init(status: 206, headers: ["Content-Range": "bytes 6-10/11"], body: Data("world".utf8))
+        }
+        let destination = try temporaryFile("hello ")
+        defer { try? FileManager.default.removeItem(at: destination) }
+
+        try await downloader.download(
+            LocalModelFile(path: "model.safetensors", size: 11), of: repository, from: 6, appendingTo: destination,
+            progress: { _ in })
+
+        let requests = StubHuggingFace.requests.withLock { $0 }
+        #expect(requests.map { $0.url?.host } == ["huggingface.co", "cdn.example"])
+        #expect(requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer hub-token", nil])
+        #expect(requests.last?.value(forHTTPHeaderField: "Range") == "bytes=6-")
+        #expect(try String(contentsOf: destination, encoding: .utf8) == "hello world")
     }
 
     @Test func startsOverWhenTheServerIgnoresTheRange() async throws {

@@ -74,7 +74,7 @@ public enum LocalModelFailure: Sendable, Hashable {
         case .downloadFailed(let reason):
             return "The download stopped: \(reason)"
         case .wifiRequired:
-            return "Connect to Wi-Fi to download the local model; it doesn't download over mobile data."
+            return "Connect to Wi-Fi with Low Data Mode off, then tap Retry."
         case .loadFailed(let reason):
             return "The local model couldn't load: \(reason)"
         }
@@ -271,9 +271,12 @@ public final class LocalModelManager {
                     at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let offset = received[file.path] ?? 0
                 let path = file.path
-                try await downloader.download(
-                    file, of: repository, from: offset, appendingTo: partial,
-                    progress: { [weak self] bytes in Task { @MainActor in self?.record(bytes, of: path) } })
+                // A download can stop after writing its last byte but before verification.
+                if Self.size(of: partial) != file.size {
+                    try await downloader.download(
+                        file, of: repository, from: offset, appendingTo: partial,
+                        progress: { [weak self] bytes in Task { @MainActor in self?.record(bytes, of: path) } })
+                }
                 try Task.checkCancellation()
 
                 guard try await Self.verify(partial, against: file) else {

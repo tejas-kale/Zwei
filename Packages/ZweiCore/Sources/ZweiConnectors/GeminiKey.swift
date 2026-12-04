@@ -38,12 +38,39 @@ public struct KeychainGeminiKeyStore: GeminiKeyStore {
     public static let defaultService = "com.tejaskale.zwei.gemini"
     public static let defaultAccount = "ai-studio-api-key"
 
-    public let service: String
-    public let account: String
+    public var service: String { store.service }
+    public var account: String { store.account }
+    private let store: KeychainStringStore
 
     public init(service: String = Self.defaultService, account: String = Self.defaultAccount) {
+        store = KeychainStringStore(
+            service: service, account: account, errorForStatus: { GeminiKeyStoreError(status: $0) })
+    }
+
+    public func load() async throws -> String? { try await store.load() }
+    public func save(_ key: String) async throws { try await store.save(key) }
+    public func delete() async throws { try await store.delete() }
+}
+
+/// A single secret in the data-protection Keychain, synced through iCloud Keychain.
+public struct KeychainStringStore: Sendable {
+    public struct Failure: LocalizedError {
+        public let status: OSStatus
+        public var errorDescription: String? { "Keychain error (\(status))." }
+    }
+
+    public let service: String
+    public let account: String
+    private let errorForStatus: @Sendable (OSStatus) -> any Error
+
+    public init(service: String, account: String) {
+        self.init(service: service, account: account, errorForStatus: { Failure(status: $0) })
+    }
+
+    fileprivate init(service: String, account: String, errorForStatus: @escaping @Sendable (OSStatus) -> any Error) {
         self.service = service
         self.account = account
+        self.errorForStatus = errorForStatus
     }
 
     public func load() async throws -> String? {
@@ -53,7 +80,7 @@ public struct KeychainGeminiKeyStore: GeminiKeyStore {
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else { throw GeminiKeyStoreError(status: status) }
+        guard status == errSecSuccess, let data = result as? Data else { throw errorForStatus(status) }
         let key = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return key.isEmpty ? nil : key
     }
@@ -69,17 +96,17 @@ public struct KeychainGeminiKeyStore: GeminiKeyStore {
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         if updateStatus == errSecSuccess { return }
-        guard updateStatus == errSecItemNotFound else { throw GeminiKeyStoreError(status: updateStatus) }
+        guard updateStatus == errSecItemNotFound else { throw errorForStatus(updateStatus) }
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         let addStatus = SecItemAdd(add as CFDictionary, nil)
-        guard addStatus == errSecSuccess else { throw GeminiKeyStoreError(status: addStatus) }
+        guard addStatus == errSecSuccess else { throw errorForStatus(addStatus) }
     }
 
     public func delete() async throws {
         let status = SecItemDelete(baseQuery() as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw GeminiKeyStoreError(status: status) }
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw errorForStatus(status) }
     }
 
     private func baseQuery() -> [String: Any] {

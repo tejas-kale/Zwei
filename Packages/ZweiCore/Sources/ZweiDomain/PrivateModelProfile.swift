@@ -7,6 +7,8 @@ import Foundation
 public struct PrivateModelProfile: Sendable, Hashable {
     /// The Hugging Face repository id, which is also the Private Brain's model id.
     public var modelID: String
+    public let displayName: String
+    public let quantization: String
     /// The repository commit every file is fetched from.
     public var revision: String
     /// The download size Hugging Face publishes.
@@ -25,6 +27,8 @@ public struct PrivateModelProfile: Sendable, Hashable {
     /// The Mac: Qwen3.5-35B-A3B (mixed 4/8-bit), thinking, a 32K working context, any network, unloaded after idling.
     public static let mac = PrivateModelProfile(
         modelID: "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit",
+        displayName: "Qwen3.5 35B-A3B",
+        quantization: "Mixed 4/8-bit",
         revision: "64e073bdd6d8805271789b44f14e0c8a35086c1b",
         approximateBytes: 22_166_000_000,
         thinks: true,
@@ -37,6 +41,8 @@ public struct PrivateModelProfile: Sendable, Hashable {
     /// background so iOS doesn't end Zwei for its memory.
     public static let iPhone = PrivateModelProfile(
         modelID: "mlx-community/Qwen3.5-4B-MLX-4bit",
+        displayName: "Qwen3.5 4B",
+        quantization: "4-bit",
         revision: "32f3e8ecf65426fc3306969496342d504bfa13f3",
         approximateBytes: 3_061_000_000,
         thinks: false,
