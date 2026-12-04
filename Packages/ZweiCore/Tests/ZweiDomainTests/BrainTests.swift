@@ -17,7 +17,7 @@ import ZweiDomain
         #expect(Brain(modelID: "gemini-3.5-flash-lite") == .lite)
         #expect(Brain(modelID: "gemini-4-hydrogen") == .hydrogen)
         #expect(Brain(modelID: "gemini-4-neon") == .neon)
-        #expect(Brain(modelID: "unsloth/Qwen4-35B-A3B-MLX-4bit") == .private)
+        #expect(Brain(modelID: "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit") == .private)
         #expect(Brain(modelID: "mlx-community/Qwen3.5-4B-MLX-4bit") == .private)
         #expect(Brain(modelID: "unknown-model") == nil)
     }
@@ -30,28 +30,28 @@ import ZweiDomain
         #expect(!Brain.geminiBrains.contains(.private))
 
         #if os(macOS)
-            #expect(Brain.private.modelID == "unsloth/Qwen4-35B-A3B-MLX-4bit")
+            #expect(Brain.private.modelID == "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit")
         #else
             #expect(Brain.private.modelID == "mlx-community/Qwen3.5-4B-MLX-4bit")
         #endif
 
         #expect(Brain.private.model.brain == .private)
-        #expect(ModelID(provider: Brain.localProvider, model: "unsloth/Qwen4-35B-A3B-MLX-4bit").brain == .private)
+        #expect(ModelID(provider: Brain.localProvider, model: "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit").brain == .private)
         #expect(ModelID(provider: Brain.localProvider, model: "mlx-community/Qwen3.5-4B-MLX-4bit").brain == .private)
         #expect(ModelID(provider: Brain.provider, model: Brain.private.modelID).brain == nil)
-        #expect(ModelBucket(brain: .private) == nil)
+        #expect(ModelBucket(brain: .private) == .private)
         #expect(GeminiPricing.estimateCostUSD(brain: .private, inputTokens: 10_000, outputTokens: 2_000) == 0)
     }
 
-    @Test func paletteExcludesPrivateBrainForNow() {
-        let parsed = PaletteQuery.parse("brain:private")
-        #expect(parsed.brain == nil)
+    @Test func paletteOffersPrivateAfterTheGeminiBrains() {
+        #expect(PaletteQuery.parse("brain:Private").brain == .private)
 
         let emptySuggestions = PaletteSuggester.suggestions(for: "")
-        #expect(!emptySuggestions.contains(where: { $0.title == "brain:private" }))
+        #expect(emptySuggestions.contains(where: { $0.title == "brain:private" }))
 
         let brainSuggestions = PaletteSuggester.suggestions(for: "brain:")
-        #expect(brainSuggestions.map(\.title) == ["brain:lite", "brain:hydrogen", "brain:neon"])
+        #expect(brainSuggestions.map(\.title) == ["brain:lite", "brain:hydrogen", "brain:neon", "brain:private"])
+        #expect(PaletteSuggester.suggestions(for: "brain:pr").map(\.title) == ["brain:private"])
     }
 
     @Test func turnMetadataOriginLabelsMatchSpec() {
@@ -60,6 +60,7 @@ import ZweiDomain
         #expect(TurnMetadata.Origin.steppedUp(from: .lite).label == "↑ from Lite")
         #expect(TurnMetadata.Origin.steppedUp(from: .hydrogen).label == "↑ from Hydrogen")
         #expect(TurnMetadata.Origin.steppedUp(from: .neon).label == "↑ from Neon")
+        #expect(TurnMetadata.Origin.private.label == "private")
     }
 
     @Test func sourceEntryRoundTripsTurnMetadataAndDecodesLegacyJSONWithoutIt() throws {

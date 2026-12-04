@@ -74,6 +74,25 @@ import ZweiDomain
         #expect(all.filter { ActivityFilter(runID: "run-1").matches($0) } == [workflowFailure])
     }
 
+    @Test func privateCallsFilterOnTheirOwnAndTotalInAPrivateBucketAtZeroCost() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let device = DeviceID("mac")
+        let privateCall = ActivityCall(
+            startedAt: now, device: device, kind: .gemini(brain: .private), source: .chat,
+            reference: .turn(EntryID()), inputTokens: 1_200, outputTokens: 300, estimatedCostUSD: 0, latencyMs: 2_400,
+            outcome: .succeeded)
+        let geminiCall = ActivityCall(
+            startedAt: now, device: device, kind: .gemini(brain: .hydrogen), source: .chat,
+            reference: .turn(EntryID()), inputTokens: 100, outputTokens: 50, estimatedCostUSD: 0.001, latencyMs: 420,
+            outcome: .succeeded)
+
+        #expect([privateCall, geminiCall].filter { ActivityFilter(brain: .private).matches($0) } == [privateCall])
+        #expect(privateCall.modelBucket == .private)
+        #expect(ModelBucket.private.brain == .private)
+        #expect(ModelBucket.private.displayName == "Private")
+        #expect(privateCall.kind.displayTitle == "Private")
+    }
+
     @Test func selfNoticePostAppearsInChatTimeline() throws {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let post = SourceEntry(

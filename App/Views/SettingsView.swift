@@ -7,13 +7,14 @@ import ZweiEngine
 /// Mac each group is a tab of the app's Settings window (`pane` set), and Memory lives in the main window instead.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case connectors, workflows, gemini, spend, workingContext, help
+        case connectors, workflows, gemini, localModel, spend, workingContext, help
         var id: String { rawValue }
         var title: String {
             switch self {
             case .connectors: "Connectors"
             case .workflows: "Workflows"
             case .gemini: "Gemini"
+            case .localModel: "Local model"
             case .spend: "Spend"
             case .workingContext: "Context"
             case .help: "Help"
@@ -24,6 +25,7 @@ struct SettingsView: View {
             case .connectors: "point.3.connected.trianglepath.dotted"
             case .workflows: "clock.arrow.circlepath"
             case .gemini: "sparkles"
+            case .localModel: "cpu"
             case .spend: "chart.bar"
             case .workingContext: "text.bubble"
             case .help: "questionmark.circle"
@@ -80,6 +82,7 @@ struct SettingsView: View {
             }.formStyle(.grouped)
         case .workflows: Form { WorkflowsSettingsSection() }.formStyle(.grouped)
         case .gemini: Form { geminiSection }.formStyle(.grouped)
+        case .localModel: Form { LocalModelSection() }.formStyle(.grouped)
         case .spend: SpendView()
         case .workingContext: Form { workingContextSection }.formStyle(.grouped)
         case .help: Form { helpSection }.formStyle(.grouped)
@@ -98,6 +101,9 @@ struct SettingsView: View {
                 NavigationLink {
                     Form { geminiSection }.formStyle(.grouped).navigationTitle("Gemini")
                 } label: { Label("Gemini", systemImage: "sparkles") }
+                NavigationLink {
+                    Form { LocalModelSection() }.formStyle(.grouped).navigationTitle("Local model")
+                } label: { Label("Local model", systemImage: "cpu") }
                 NavigationLink {
                     SpendView()
                 } label: { Label("Spend", systemImage: "chart.bar") }

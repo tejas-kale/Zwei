@@ -127,11 +127,18 @@ struct SpendView: View {
 
     private func brainBreakdownSection(summary: SpendSummary) -> some View {
         Section("By Brain") {
-            ForEach(Brain.geminiBrains, id: \.self) { brain in
+            ForEach(Brain.allCases, id: \.self) { brain in
                 LabeledContent {
-                    Text(SpendFormatter.estimatedUSD(summary.byBrain[brain] ?? 0))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    if brain == .private {
+                        // Private runs on this device: show the work it took off Gemini, at no cost.
+                        Text("\(summary.privateTokens.formatted()) tokens · \(SpendFormatter.estimatedUSD(0))")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(SpendFormatter.estimatedUSD(summary.byBrain[brain] ?? 0))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 } label: {
                     HStack(spacing: 8) {
                         Circle()
@@ -178,7 +185,7 @@ struct SpendView: View {
                     HStack(spacing: 8) {
                         Picker("Brain", selection: $selectedBrain) {
                             Text("All Brains").tag(Brain?.none)
-                            ForEach(Brain.geminiBrains, id: \.self) { brain in
+                            ForEach(Brain.allCases, id: \.self) { brain in
                                 Text(brain.displayName).tag(Brain?.some(brain))
                             }
                         }
@@ -294,6 +301,10 @@ struct ActivityCallRow: View {
         case .gemini(let brain):
             Circle()
                 .fill(ZweiTheme.brainColor(brain))
+                .frame(width: 8, height: 8)
+        case .privateModel:
+            Circle()
+                .fill(ZweiTheme.brainColor(.private))
                 .frame(width: 8, height: 8)
         case .routing:
             Image(systemName: "arrow.triangle.branch")

@@ -153,7 +153,7 @@ final class ActivityRecorder: Sendable {
         let call = ActivityCall(
             startedAt: clock(),
             device: store.device,
-            kind: .gemini(brain: brain),
+            kind: .model(brain),
             source: purpose.source,
             reference: purpose.reference,
             inputTokens: input > 0 ? input : nil,

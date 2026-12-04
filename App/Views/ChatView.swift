@@ -12,6 +12,8 @@ struct ChatView: View {
     var openLibrary: (EntryID) -> Void = { _ in }
     @State private var draft = ""
     @State private var forcedBrain: Brain?
+    /// Shows the one-line Private note from switching Private on until the next send.
+    @State private var showingPrivateNote = false
     @State private var inspectingTurnCalls: EntryID?
     @State private var forgetting: ForgetRequest?
     @State private var showingPalette = false
@@ -76,6 +78,8 @@ struct ChatView: View {
                                     loadItemContent: { model.itemContent(for: $0) },
                                     canRetry: entry.id == lastRetryableReply(in: timeline) && !model.isReplying,
                                     retry: { model.retry() },
+                                    sendWithGemini: { model.sendWithGemini() },
+                                    openSettings: openSettings,
                                     showCalls: { inspectingTurnCalls = $0 },
                                     onTapToggleActions: {
                                         withAnimation(.easeInOut(duration: 0.15)) {
@@ -227,7 +231,31 @@ struct ChatView: View {
             if !model.canSend && !model.hasGeminiKey {
                 missingKey
             }
+            if showingPrivateNote && model.isPrivateActive {
+                Label(AppModel.privateNote, systemImage: "lock.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .transition(.opacity)
+            }
+            if model.isPrivateWarmingUp {
+                // You can type and send meanwhile; the send waits for the model.
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("Warming up the local model…")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
+                .padding(.horizontal, 24)
+                .transition(.opacity)
+            }
             composer
+        }
+        .onChange(of: model.privateSwitchedOnCount) { _, _ in
+            forcedBrain = nil
+            withAnimation { showingPrivateNote = true }
         }
         .background(ZweiTheme.canvas)
         .navigationTitle("Zwei")
@@ -438,42 +466,64 @@ struct ChatView: View {
         .padding(.bottom, 14)
     }
 
+    /// The Brain chip: Auto or a forced Gemini Brain, and the device's Private toggle. While Private is on, the chip
+    /// shows it (lock and Private colour) and hides the Gemini choices and Force.
     private var forceChip: some View {
         Menu {
-            Button {
-                forcedBrain = nil
-            } label: {
-                if forcedBrain == nil {
-                    Label("Auto", systemImage: "checkmark")
-                } else {
-                    Text("Auto")
-                }
+            Toggle(
+                isOn: Binding(
+                    get: { model.isPrivateActive },
+                    set: { on in
+                        model.setPrivate(on)
+                        forcedBrain = nil
+                    })
+            ) {
+                Label("Private", systemImage: "lock.fill")
             }
-            Divider()
-            ForEach(Brain.geminiBrains, id: \.self) { brain in
+            .disabled(!model.isLocalModelAvailable)
+            if !model.isLocalModelAvailable {
+                Text("Download the local model in Settings")
+            }
+            if !model.isPrivateActive {
+                Divider()
                 Button {
-                    forcedBrain = brain
+                    forcedBrain = nil
                 } label: {
-                    if forcedBrain == brain {
-                        Label(brain.displayName, systemImage: "checkmark")
+                    if forcedBrain == nil {
+                        Label("Auto", systemImage: "checkmark")
                     } else {
-                        Text(brain.displayName)
+                        Text("Auto")
+                    }
+                }
+                ForEach(Brain.geminiBrains, id: \.self) { brain in
+                    Button {
+                        forcedBrain = brain
+                    } label: {
+                        if forcedBrain == brain {
+                            Label(brain.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(brain.displayName)
+                        }
                     }
                 }
             }
         } label: {
             HStack(spacing: 4) {
-                if let forcedBrain {
+                if model.isPrivateActive {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(ZweiTheme.brainColor(.private))
+                } else if let forcedBrain {
                     Circle()
                         .fill(ZweiTheme.brainColor(forcedBrain))
                         .frame(width: 6, height: 6)
                 }
-                Text(forcedBrain?.displayName ?? "Auto")
+                Text(model.isPrivateActive ? Brain.private.displayName : forcedBrain?.displayName ?? "Auto")
                     .font(.caption.weight(.medium))
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 8, weight: .semibold))
             }
-            .foregroundStyle(forcedBrain == nil ? .secondary : .primary)
+            .foregroundStyle(forcedBrain == nil && !model.isPrivateActive ? .secondary : .primary)
             .padding(.horizontal, 8)
             .frame(height: 26)
             .contentShape(Rectangle())
@@ -484,7 +534,9 @@ struct ChatView: View {
         .fixedSize()
         .disabled(model.isReplying)
         .help("Choose the Brain for the next message")
-        .accessibilityLabel(forcedBrain.map { "Force \($0.displayName)" } ?? "Brain routing: Auto")
+        .accessibilityLabel(
+            model.isPrivateActive
+                ? "Private: replies run on this device" : forcedBrain.map { "Force \($0.displayName)" } ?? "Brain routing: Auto")
     }
 
     private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -494,6 +546,7 @@ struct ChatView: View {
         let text = trimmedDraft
         guard canSend, !model.isReplying else { return }
         let forced = forcedBrain
+        showingPrivateNote = false
         forcedBrain = nil
         model.send(text, force: forced)
         draft = ""
@@ -541,6 +594,10 @@ struct EntryRow: View {
     let loadItemContent: (ItemVersionID) -> ItemContent?
     let canRetry: Bool
     let retry: () -> Void
+    /// Retries a failed Private reply as an ordinary routed Turn.
+    let sendWithGemini: () -> Void
+    /// Opens Settings, where a Private model that won't load can be checked.
+    let openSettings: () -> Void
     let showCalls: (EntryID) -> Void
     let onTapToggleActions: () -> Void
     let onReact: (String) -> Void
@@ -724,6 +781,18 @@ struct EntryRow: View {
                 Text(Self.text(for: status)).font(.caption).foregroundStyle(.red)
                 if canRetry {
                     Button("Retry", systemImage: "arrow.clockwise", action: retry)
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.plain)
+                    // A failed Private reply never goes to Google on its own; this is the explicit way there.
+                    if case .failed = status, entry.author?.brain == .private {
+                        Button("Send with Gemini", systemImage: "cloud", action: sendWithGemini)
+                            .font(.caption.weight(.medium))
+                            .buttonStyle(.plain)
+                    }
+                }
+                // The model wouldn't load (memory, missing files): its Local model row says why.
+                if case .failed(let failure) = status, failure.pointsToLocalModelSettings {
+                    Button("Settings", systemImage: "gearshape", action: openSettings)
                         .font(.caption.weight(.medium))
                         .buttonStyle(.plain)
                 }

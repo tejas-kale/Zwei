@@ -8,6 +8,7 @@ import UserNotifications
 import ZweiConnectors
 import ZweiDomain
 import ZweiEngine
+import ZweiLocalModel
 import ZweiMemory
 import ZweiSource
 
@@ -124,7 +125,15 @@ final class AppModel {
     /// The default nudge time, in minutes after midnight.
     private(set) var remindersNudgeMinutes: Int = AppModel.savedRemindersNudgeMinutes
 
-    init(geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live) {
+    init(
+        geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live,
+        localModel: (any LocalModelRuntime)? = nil,
+        localModelManager: LocalModelManager? = nil
+    ) {
+        self.localModel = localModel
+        self.localModelManager = localModelManager
+        self.localModelState = localModelManager?.state ?? .notDownloaded
+        self.isPrivateOn = UserDefaults.standard.bool(forKey: Self.privateOnKey)
         let defaults = UserDefaults.standard
         self.gmailClientIDText = defaults.string(forKey: Self.gmailClientIDKey) ?? ""
         self.xClientIDText = defaults.string(forKey: Self.xClientIDKey) ?? ""
@@ -143,6 +152,7 @@ final class AppModel {
         self.googleAccounts = GoogleAccounts(legacyClientID: Self.gmailClientID)
         self.gmailClient = HTTPGmailClient(oauth: oauth)
         self.calendarClient = HTTPCalendarClient(oauth: oauth)
+        localModelManager?.onStateChange = { [weak self] state in self?.localModelState = state }
     }
 
     /// Opens Source, shows its newest page, and opens the runner if a Gemini key is saved.
@@ -758,19 +768,107 @@ final class AppModel {
     /// Whether the Chat can send: the runner is open.
     var canSend: Bool { engine != nil }
 
+    // MARK: Private
+
+    /// The model on this device that runs Private Turns (`nil` in tests and previews without one).
+    private let localModel: (any LocalModelRuntime)?
+    /// Downloads, verifies and deletes this device's Private weights (`nil` in tests and previews, which inject one).
+    private let localModelManager: LocalModelManager?
+    /// Where this device's Private weights are, shown in Settings' Local model row.
+    private(set) var localModelState: LocalModelState
+    /// The space the last Delete freed, shown in the Local model row until the next download.
+    private(set) var localModelFreedBytes: Int64?
+    /// The model this device downloads, for the Local model row.
+    var localModelRepository: LocalModelRepository { localModelManager?.repository ?? .private }
+    /// This device's Private toggle: per device (UserDefaults, never synced), kept across launches, on until turned
+    /// off. While on, every send runs on the Private Brain without Routing.
+    private(set) var isPrivateOn: Bool
+    /// Incremented each time Private is switched on, so the Chat shows its one-line note again.
+    private(set) var privateSwitchedOnCount = 0
+    static let privateOnKey = "privateBrainOn"
+    /// The line shown each time Private is switched on.
+    static let privateNote = "Replies run on this device; memory still uses Gemini."
+
+    /// Whether the toggle can be switched on: this device has a runtime and its weights are downloaded and verified
+    /// (in memory or not; after a failed load too, so the next send can try again).
+    var isLocalModelAvailable: Bool { localModel != nil && localModelState.isModelAvailable }
+
+    /// Private is on and the model is being read into memory: the Chat shows "warming up". Sends meanwhile wait for
+    /// the load.
+    var isPrivateWarmingUp: Bool {
+        guard isPrivateActive, case .loading = localModelState else { return false }
+        return true
+    }
+
+    /// Starts (or, after a failure, resumes) downloading this device's Private model.
+    func downloadLocalModel() {
+        guard let localModelManager else { return }
+        localModelFreedBytes = nil
+        Task { await localModelManager.download() }
+    }
+
+    /// Stops the download in progress and discards it.
+    func cancelLocalModelDownload() {
+        guard let localModelManager else { return }
+        Task { await localModelManager.cancel() }
+    }
+
+    /// Deletes this device's Private model, switching Private off, and notes the space freed.
+    func deleteLocalModel() {
+        guard let localModelManager else { return }
+        if isPrivateOn { setPrivate(false) }
+        Task { localModelFreedBytes = await localModelManager.delete() }
+    }
+
+    /// Private is on and can run: what the next send will use.
+    var isPrivateActive: Bool { isPrivateOn && isLocalModelAvailable }
+
+    func setPrivate(_ on: Bool) {
+        guard !on || isLocalModelAvailable else { return }
+        isPrivateOn = on
+        UserDefaults.standard.set(on, forKey: Self.privateOnKey)
+        if on { privateSwitchedOnCount += 1 }
+        // The model is in memory only while Private is in use: load it now, free it now.
+        if on {
+            localModelManager?.warmUp()
+        } else if let localModelManager {
+            Task { await localModelManager.unload() }
+        }
+    }
+
+    /// Zwei went to the background: the iPhone frees the Private model's memory so iOS doesn't end Zwei for it (the
+    /// next Private send reloads it); the Mac keeps it until its idle unload.
+    func enteredBackground() {
+        guard let localModelManager else { return }
+        Task { await localModelManager.enteredBackground() }
+    }
+
     // MARK: Intents
 
     func send(_ text: String, force: Brain? = nil) {
         if hasNewer { jumpToLatest() }
-        Task { await perform { try await $0.send(text, force: force) } }
+        let privately = isPrivateActive
+        Task {
+            await perform { engine in
+                if privately { try await engine.sendPrivately(text) } else { try await engine.send(text, force: force) }
+            }
+        }
     }
 
     func stop() {
         Task { await perform { try await $0.stop() } }
     }
 
+    /// Answers the last message again: on the Private Brain while Private is on, so a failed Private reply's Retry
+    /// never reaches Google.
     func retry() {
-        Task { await perform { try await $0.retry() } }
+        let privately = isPrivateActive
+        Task { await perform { if privately { try await $0.retryPrivately() } else { try await $0.retry() } } }
+    }
+
+    /// "Send with Gemini" on a failed Private reply: retries that one Turn as an ordinary routed Turn. Private stays on.
+    func sendWithGemini() {
+        Task { await perform { try await $0.sendWithGemini() } }
     }
 
     func confirmProposal(_ proposalID: EntryID) {
@@ -1262,7 +1360,8 @@ extension AppModel {
                 + GitHubTools.make(client: githubClient)
                 + WorkflowTools.make(source: source, watchPoller: makeWatchPoller(github: githubClient)),
             writeRegistry: writeRegistry,
-            proposalCloud: memoryCloud)
+            proposalCloud: memoryCloud,
+            localModel: localModel)
     }
 
     /// This device's id on the Source entries it writes: made once and kept in UserDefaults, which is per device.

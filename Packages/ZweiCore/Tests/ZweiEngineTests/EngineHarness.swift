@@ -3,6 +3,7 @@ import Synchronization
 import Testing
 import ZweiDomain
 import ZweiEngine
+import ZweiLocalModel
 import ZweiSource
 
 struct TestTimeout: Error {}
@@ -38,11 +39,13 @@ final class EngineHarness: Sendable {
         retryDelay: Duration = .zero,
         tools: [ChatTool] = [],
         connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus(),
-        activity: ActivityStore? = nil
+        activity: ActivityStore? = nil,
+        localModel: (any LocalModelRuntime)? = nil
     ) async throws -> EngineHarness {
         try await make(
             providers: .scripted(providers), source: source, router: router, callTimeout: callTimeout,
-            retryDelay: retryDelay, tools: tools, connections: connections, activity: activity)
+            retryDelay: retryDelay, tools: tools, connections: connections, activity: activity,
+            localModel: localModel)
     }
 
     static func make(
@@ -53,7 +56,8 @@ final class EngineHarness: Sendable {
         retryDelay: Duration = .zero,
         tools: [ChatTool] = [],
         connections: TurnRunner.ConnectionStatus = TurnRunner.ConnectionStatus(),
-        activity: ActivityStore? = nil
+        activity: ActivityStore? = nil,
+        localModel: (any LocalModelRuntime)? = nil
     ) async throws -> EngineHarness {
         let engine = try await TurnRunner.open(
             TurnRunner.Configuration(
@@ -64,7 +68,8 @@ final class EngineHarness: Sendable {
                 retryDelay: retryDelay,
                 tools: tools,
                 connections: connections,
-                activity: activity))
+                activity: activity,
+                localModel: localModel))
         return EngineHarness(engine: engine, stream: await engine.events())
     }
 

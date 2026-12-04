@@ -40,12 +40,6 @@ public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
     /// The kit provider id for local on-device Brains.
     public static let localProvider = "mlx"
 
-    /// The Private model id used on macOS.
-    public static let macOSPrivateModelID = "unsloth/Qwen4-35B-A3B-MLX-4bit"
-
-    /// The Private model id used on iOS.
-    public static let iOSPrivateModelID = "mlx-community/Qwen3.5-4B-MLX-4bit"
-
     /// Whether this Brain runs on Gemini (rather than locally on the device).
     public var isGemini: Bool { self != .private }
 
@@ -57,18 +51,13 @@ public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// The provider model id for this Brain on the current platform.
+    /// The provider model id for this Brain on this device (Private's comes from ``PrivateModelProfile/thisDevice``).
     public var modelID: String {
         switch self {
         case .lite: "gemini-3.5-flash-lite"
         case .hydrogen: "gemini-4-hydrogen"
         case .neon: "gemini-4-neon"
-        case .private:
-            #if os(macOS)
-                Self.macOSPrivateModelID
-            #else
-                Self.iOSPrivateModelID
-            #endif
+        case .private: PrivateModelProfile.thisDevice.modelID
         }
     }
 
@@ -83,9 +72,9 @@ public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// Maps a model id (for example `gemini-4-hydrogen` or either platform's Private model id) back to its Brain.
+    /// Maps a model id (for example `gemini-4-hydrogen` or any device's Private model id) back to its Brain.
     public init?(modelID: String) {
-        if modelID == Self.macOSPrivateModelID || modelID == Self.iOSPrivateModelID {
+        if PrivateModelProfile.all.contains(where: { $0.modelID == modelID }) {
             self = .private
             return
         }
@@ -115,6 +104,8 @@ public struct TurnMetadata: Hashable, Codable, Sendable {
         case forced
         /// Routed to `from`, then stepped up before any output or tool call.
         case steppedUp(from: Brain)
+        /// Run on the Private Brain because this device's Private toggle was on (no Routing, no Step-up).
+        case `private`
 
         /// The short label shown in the Brain dot pop-up (`nil` when routed without stepping up).
         public var label: String? {
@@ -122,6 +113,7 @@ public struct TurnMetadata: Hashable, Codable, Sendable {
             case .routed: nil
             case .forced: "forced"
             case .steppedUp(let brain): "↑ from \(brain.displayName)"
+            case .private: "private"
             }
         }
     }

@@ -18,6 +18,8 @@ audit log; #49 built the walking skeleton: one Chat on Source, Turns on Hydrogen
       +---------- ZweiEngine ---------+---> PiDurableKit (only here)
   ```
 
+  `ZweiLocalModel` (imports ZweiDomain only) holds the Private Brain's seam; ZweiEngine imports it. The MLX
+  runtime is a sibling package, `Packages/ZweiLocalMLX`, which only the app links (see "Private Brain" below).
 - `App/`: the SwiftUI app. `AppModel` opens Source, keeps a window of it (newest 100 entries, older pages on scroll
   up) and folds `TurnEvent`s onto it; views render it and send intents. Chat is the main screen; its top-left gear
   opens Settings (on the Mac, the app's own Settings window, one tab per group, with ⌘,; Memory moves to the Chat
@@ -227,6 +229,40 @@ its seam rather than reaching across.
   without advancing polling progress. Previews appear in Activity. A changed filter must have a successful
   preview matching its current service, sentence and raw filter before `WorkflowManagement.save` accepts it;
   an empty result is a valid preview, and a late response to an older filter cannot enable Save.
+
+- **Private Brain (#92, tracer #94)**: `ZweiLocalModel` holds `LocalModelRuntime` (`load()`, `unload()`,
+  `generate(_: LocalPrompt)` streaming `LocalGenerationEvent`s: text, reasoning, usage; stopping is cancelling the
+  stream), `ScriptedLocalModelRuntime` (the fake for tests and previews), `LocalModelFolder` (the weights folder,
+  `Zwei/LocalModels/<org>--<repo>` under Application Support) and `LocalModelManager` (#95: `notDownloaded ->
+  downloading(progress) -> downloaded`, `failed(reason)`; behind `LocalModelDownloader`, real one
+  `HuggingFaceDownloader`). The manager downloads each device's `LocalModelRepository` pinned to a commit, top-level
+  files only, checks free space first, resumes `<file>.partial` with a `Range` request, verifies each file against
+  the Hub listing's SHA-256 (LFS) or git blob id, excludes files from backup, and writes `.zwei-manifest.json` last:
+  downloaded means the manifest is there. `TurnRunner.Configuration.localModel` registers the runtime under `Brain.localProvider`
+  (`mlx`) with `Brain.private.modelID` (`LocalModelProvider.swift`): the kit takes in-process models only through its
+  Foundation Models provider, so the runtime is wrapped as a Foundation Models `LanguageModel` whose executor turns
+  the transcript into a `LocalPrompt` and streams back; Activity, usage, stop and the watchdog work as for Gemini.
+  `sendPrivately(_:)` / `retryPrivately()` are the Private toggle (not a Force; `send(_:force:)` takes Gemini Brains
+  only): no Routing, no Step-up, origin `private`; a Private Call is a
+  `.privateModel` Activity Call (its `brain` is `.private`) at $0 and adds nothing to Spend. `Packages/ZweiLocalMLX`
+  (`MLXLocalModelRuntime`) is the only code importing MLX: mlx-swift-lm 3.33.0 and swift-transformers 1.4.0, pinned;
+  model-agnostic (loads whatever the folder holds); thinking through the chat template's `enable_thinking` (on for
+  the Mac's Qwen3.5-35B-A3B, off for the iPhone's Qwen3.5-4B). It is its own package because SwiftPM cannot build
+  MLX's Metal shaders, so `swift test` on ZweiCore never builds it; building the app needs Xcode's Metal Toolchain
+  (`xcodebuild -downloadComponent MetalToolchain`), and MLX runs only on a Mac or a device, not in the Simulator.
+  The app: `LocalModelSetup.make()` makes the MLX runtime and a manager that loads it; `AppModel.isPrivateOn` is per
+  device (UserDefaults `privateBrainOn`), and the toggle is enabled once the weights are downloaded;
+  Settings' "Local model" pane (`LocalModelSection`) downloads, cancels and deletes.
+  Loading (#96): the manager also owns `downloaded -> loading -> loaded` and back (unload), with
+  `failed(.loadFailed)`, driving the runtime as a `LocalModelLoader`. Switching Private on calls `warmUp()` (the Chat
+  shows "warming up"); switching it off unloads at once, or when the last Private call ends if one is running; after
+  15 minutes with no Private call (an injected clock in tests) it unloads itself. Loads and unloads reach the loader
+  one at a time, in order, so an abandoned warm-up never frees a newer load. A Private Turn first awaits
+  `localModel.load()` before submitting its call, so a cold load doesn't count against `CallTimeout`'s idle clock;
+  Stop ends that wait at once and the load carries on. Private Turns use `manager.runtime(mlx)`, whose every call
+  also awaits `prepareForCall()` (joins a warm-up, reloads silently after an unload, holds off the idle unload until
+  the call ends). A model that won't load ends the Turn at once with `ReplyFailure.localModelUnavailable`; the failed
+  reply offers Retry and a Settings button (`ReplyFailure.pointsToLocalModelSettings`).
 
 ## Review fixes and persistence
 

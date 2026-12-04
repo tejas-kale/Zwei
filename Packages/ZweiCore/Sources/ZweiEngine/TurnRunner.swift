@@ -3,6 +3,7 @@ import PiDurableKit
 import Synchronization
 import ZweiConnectors
 import ZweiDomain
+import ZweiLocalModel
 import ZweiMemory
 import ZweiSource
 
@@ -66,6 +67,8 @@ public actor TurnRunner {
         public var clock: @Sendable () -> Date
         /// The time zone each Turn's message gives the current time in (the device's by default).
         public var timeZone: TimeZone
+        /// The model on this device that runs Private Turns (``sendPrivately(_:)``), if any.
+        public var localModel: (any LocalModelRuntime)?
 
         public init(
             source: SourceStore, notes: any NoteStore = EmptyNoteStore(), providers: Providers,
@@ -80,7 +83,8 @@ public actor TurnRunner {
             writeRegistry: WriteToolRegistry? = nil,
             proposalCloud: (any MemoryCloudDatabase)? = nil,
             clock: @escaping @Sendable () -> Date = Date.init,
-            timeZone: TimeZone = .current
+            timeZone: TimeZone = .current,
+            localModel: (any LocalModelRuntime)? = nil
         ) {
             self.source = source
             self.notes = notes
@@ -99,6 +103,7 @@ public actor TurnRunner {
             self.proposalCloud = proposalCloud
             self.clock = clock
             self.timeZone = timeZone
+            self.localModel = localModel
         }
     }
 
@@ -186,19 +191,21 @@ public actor TurnRunner {
 
     private final class Turn: Sendable {
         let message: SourceEntry
-        let forced: Bool
+        let choice: BrainChoice
         let corePlacement: CorePlacement
         let startedAt: ContinuousClock.Instant
         let stopRequested = Mutex(false)
         let hadOutput = Mutex(false)
         let hadToolCall = Mutex(false)
         let conversation = Mutex<Conversation?>(nil)
+        /// The Private model's load the Turn is waiting for, so Stop can stop waiting.
+        let localModelLoad = Mutex<Task<Void, any Error>?>(nil)
         init(
-            message: SourceEntry, forced: Bool, corePlacement: CorePlacement,
+            message: SourceEntry, choice: BrainChoice, corePlacement: CorePlacement,
             startedAt: ContinuousClock.Instant = .now
         ) {
             self.message = message
-            self.forced = forced
+            self.choice = choice
             self.corePlacement = corePlacement
             self.startedAt = startedAt
         }
@@ -218,6 +225,9 @@ public actor TurnRunner {
                 try await models.register(GeminiProvider.provider(apiKey: apiKey, baseURL: baseURL))
             case .scripted(let providers):
                 for provider in providers { try await provider.install(into: models) }
+            }
+            if let localModel = configuration.localModel {
+                try await models.register(LocalModelProvider.provider(runtime: localModel))
             }
             let storage: PiDurableKit.Storage =
                 if let url = configuration.source.url {
@@ -518,10 +528,22 @@ public actor TurnRunner {
     ///
     /// - Parameters:
     ///   - text: The message text.
-    ///   - force: A Brain to Force for this message only, skipping Routing and disabling Step-up.
+    ///   - force: A Gemini Brain to Force for this message only, skipping Routing and disabling Step-up. Private is not
+    ///     a Force: it is the device's toggle (``sendPrivately(_:)``), so `.private` here routes as unforced.
     /// - Throws: ``TurnError/replyInProgress`` while this device's previous Turn is still running.
     @discardableResult
     public func send(_ text: String, force: Brain? = nil) async throws -> SourceEntry {
+        try await send(text, choice: BrainChoice(force: force))
+    }
+
+    /// Sends while this device's Private toggle is on: the Turn runs on ``Configuration/localModel``, without Routing
+    /// or Step-up, and its reply's origin is `private`. Otherwise as ``send(_:force:)``.
+    @discardableResult
+    public func sendPrivately(_ text: String) async throws -> SourceEntry {
+        try await send(text, choice: .private)
+    }
+
+    private func send(_ text: String, choice: BrainChoice) async throws -> SourceEntry {
         guard turn == nil else { throw TurnError.replyInProgress }
         let message = try append(.message(text))
         // A reply that plainly accepts the latest open Proposal confirms it; if it cannot, the Brain answers it.
@@ -530,7 +552,7 @@ public actor TurnRunner {
         {
             return message
         }
-        await startTurn(for: message, force: force, retrying: false)
+        await startTurn(for: message, choice: choice, retrying: false)
         return message
     }
 
@@ -539,6 +561,7 @@ public actor TurnRunner {
     public func stop() async throws {
         guard let turn else { return }
         turn.stopRequested.withLock { $0 = true }
+        turn.localModelLoad.withLock { $0 }?.cancel()
         if let conversation = turn.conversation.withLock({ $0 }) {
             // The kit's abort returns once the provider call ends, which a hung provider may never do; the watchdog
             // bounds the wait below instead.
@@ -550,29 +573,64 @@ public actor TurnRunner {
 
     /// Answers this device's last message again, after its reply was stopped or failed.
     ///
-    /// - Parameter force: Optional Brain to Force for this retry.
+    /// - Parameter force: Optional Gemini Brain to Force for this retry.
     /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
     public func retry(force: Brain? = nil) async throws {
+        try await retry(choice: BrainChoice(force: force))
+    }
+
+    /// Retries while this device's Private toggle is on: the last message is answered again on the Private Brain.
+    ///
+    /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
+    public func retryPrivately() async throws {
+        try await retry(choice: .private)
+    }
+
+    private func retry(choice: BrainChoice) async throws {
         guard turn == nil else { throw TurnError.replyInProgress }
         guard let message = try source.newest(.message, by: source.device),
             let reply = try source.entries(targeting: message.id).last(where: { $0.kind == .reply }),
             reply.status?.isRetryable == true
         else { throw TurnError.nothingToRetry }
-        await startTurn(for: message, force: force, retrying: true)
+        await startTurn(for: message, choice: choice, retrying: true)
+    }
+
+    /// "Send with Gemini" on a failed Private reply: answers this device's last message again as an ordinary routed
+    /// Turn, with Step-up. A Private Turn never falls back to Gemini on its own; this is the only way it gets there.
+    /// It changes nothing else: the device's Private toggle (kept by the app) stays as it was.
+    ///
+    /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
+    public func sendWithGemini() async throws {
+        try await retry(force: nil)
     }
 
     // MARK: Turns
 
-    private func startTurn(for message: SourceEntry, force: Brain?, retrying: Bool) async {
+    /// How a Turn's Brain is chosen: by Routing, by your Force, or by this device's Private toggle.
+    private enum BrainChoice: Sendable {
+        case routed
+        case forced(Brain)
+        case `private`
+
+        /// Force takes a Gemini Brain; anything else routes as unforced.
+        init(force: Brain?) {
+            if let force, force.isGemini { self = .forced(force) } else { self = .routed }
+        }
+    }
+
+    private func startTurn(for message: SourceEntry, choice: BrainChoice, retrying: Bool) async {
         let turn = Turn(
             message: message,
-            forced: force != nil,
+            choice: choice,
             corePlacement: configuration.workingContext.corePlacement())
         self.turn = turn
         let initialBrain: Brain
-        if let force {
-            initialBrain = force
-        } else {
+        switch choice {
+        case .forced(let brain):
+            initialBrain = brain
+        case .private:
+            initialBrain = .private
+        case .routed:
             let recent = (try? source.page(before: message.id, limit: Decision1Router.defaultRecentEntriesLimit)) ?? []
             let routeStart = ContinuousClock.now
             do {
@@ -595,9 +653,27 @@ public actor TurnRunner {
         let reply = InFlightReply(message: message.id, author: initialBrain.model, text: "")
         inFlight = reply
         emit(.replyStarted(reply))
-        // The first call is submitted before this returns; streaming, retries and Step-up run in the background.
-        let firstCall = await call(initialBrain.model, for: turn, retrying: retrying)
-        Task { await self.finish(turn, initialBrain: initialBrain, firstCall: firstCall) }
+        // The first call is submitted before this returns; streaming, retries and Step-up run in the background. A
+        // Private Turn first waits for the model to load, in the background too.
+        let firstCall = initialBrain == .private ? nil : await call(initialBrain.model, for: turn, retrying: retrying)
+        Task { await self.finish(turn, initialBrain: initialBrain, firstCall: firstCall, retrying: retrying) }
+    }
+
+    /// Waits for this device's Private model to load before a Private call is submitted, so a cold load (tens of
+    /// seconds for a large model) isn't counted as the call going quiet (``CallTimeout``). Stop ends the wait at once;
+    /// the load carries on. Returns why when the model won't load (nothing when stopped).
+    private func loadLocalModel(for turn: Turn) async -> String? {
+        guard let localModel = configuration.localModel else { return nil }
+        let loading = Task { try await localModel.load() }
+        turn.localModelLoad.withLock { $0 = loading }
+        defer { turn.localModelLoad.withLock { $0 = nil } }
+        if turn.stopRequested.withLock({ $0 }) { loading.cancel() }
+        do {
+            try await loading.value
+            return nil
+        } catch {
+            return turn.stopRequested.withLock({ $0 }) ? nil : String(describing: error)
+        }
     }
 
     /// One model call for a Turn: submitted, or failed before anything was sent.
@@ -648,11 +724,14 @@ public actor TurnRunner {
     }
 
     /// Drives the Turn through its retry and Step-up policy, then writes the settled reply to Source.
-    private func finish(_ turn: Turn, initialBrain: Brain, firstCall: Call) async {
-        let chain: [Brain] = turn.forced ? [initialBrain] : initialBrain.stepUpChain
+    private func finish(_ turn: Turn, initialBrain: Brain, firstCall: Call?, retrying: Bool) async {
+        // Only a routed Turn steps up: a forced or Private one stays on its Brain.
+        let chain: [Brain] = if case .routed = turn.choice { initialBrain.stepUpChain } else { [initialBrain] }
         var lastBrain = initialBrain
         var lastOutcome: Outcome = .failed("The reply ended without an answer")
         var lastFed: SourceEntryID?
+        // Why this device's Private model wouldn't load. The Turn ends at once: loading again now would fail alike.
+        var localModelFailure: String?
 
         brainLoop: for (brainIndex, brain) in chain.enumerated() {
             lastBrain = brain
@@ -665,15 +744,23 @@ public actor TurnRunner {
             for attempt in 0...1 {
                 if turn.stopRequested.withLock({ $0 }) { break brainLoop }
 
+                let first = brainIndex == 0 && attempt == 0
                 let currentCall: Call
-                if brainIndex == 0 && attempt == 0 {
+                if first, let firstCall {
                     currentCall = firstCall
                 } else {
                     if let current = inFlight, !current.text.isEmpty {
                         inFlight?.text = ""
                         emit(.replyRewritten(message: turn.message.id, ""))
                     }
-                    currentCall = await call(brain.model, for: turn, retrying: true)
+                    if brain == .private, let failure = await loadLocalModel(for: turn) {
+                        localModelFailure = failure
+                        break brainLoop
+                    } else if turn.stopRequested.withLock({ $0 }) {
+                        break brainLoop
+                    } else {
+                        currentCall = await call(brain.model, for: turn, retrying: first ? retrying : true)
+                    }
                 }
 
                 let outcome: Outcome
@@ -722,14 +809,14 @@ public actor TurnRunner {
         }
 
         let origin: TurnMetadata.Origin =
-            if turn.forced {
-                .forced
-            } else if lastBrain != initialBrain {
-                .steppedUp(from: initialBrain)
-            } else {
-                .routed
+            switch turn.choice {
+            case .private: .private
+            case .forced: .forced
+            case .routed: lastBrain != initialBrain ? .steppedUp(from: initialBrain) : .routed
             }
-        await end(turn, brain: lastBrain, origin: origin, outcome: lastOutcome, fedBefore: lastFed)
+        await end(
+            turn, brain: lastBrain, origin: origin, outcome: lastOutcome, fedBefore: lastFed,
+            localModelFailure: localModelFailure)
     }
 
     /// Shows the reply's text so far: a delta when it only grew, else the whole text.
@@ -750,7 +837,8 @@ public actor TurnRunner {
 
     /// Ends the Turn: writes its reply to Source and records how far the kit conversation now holds Source.
     private func end(
-        _ turn: Turn, brain: Brain, origin: TurnMetadata.Origin, outcome: Outcome, fedBefore: SourceEntryID?
+        _ turn: Turn, brain: Brain, origin: TurnMetadata.Origin, outcome: Outcome, fedBefore: SourceEntryID?,
+        localModelFailure: String? = nil
     ) async {
         let stopped = turn.stopRequested.withLock { $0 }
         let conversation = turn.conversation.withLock { $0 }
@@ -811,6 +899,9 @@ public actor TurnRunner {
             }
         case _ where stopped:
             draft.status = .stopped
+        case _ where localModelFailure != nil:
+            draft.text = ""
+            draft.status = .failed(.localModelUnavailable(localModelFailure ?? ""))
         case .timedOut:
             draft.status = .failed(.timedOut)
         case .failed(let detail):
