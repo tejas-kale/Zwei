@@ -12,7 +12,7 @@ enum LocalModelSetup {
     static func make() -> (runtime: any LocalModelRuntime, manager: LocalModelManager)? {
         guard let folder = try? LocalModelFolder.standard() else { return nil }
         // The Mac's model reasons before answering; the iPhone's answers straight away.
-        let mlx = MLXLocalModelRuntime(folder: folder.url, thinking: Brain.privateModelThinks)
+        let mlx = MLXLocalModelRuntime(folder: folder.url, thinking: PrivateModelProfile.thisDevice.thinks)
         guard let manager = try? LocalModelManager.standard(loader: mlx) else { return nil }
         return (manager.runtime(mlx), manager)
     }

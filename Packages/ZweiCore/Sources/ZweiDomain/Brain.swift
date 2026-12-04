@@ -40,25 +40,6 @@ public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
     /// The kit provider id for local on-device Brains.
     public static let localProvider = "mlx"
 
-    /// The Private model id used on macOS.
-    public static let macOSPrivateModelID = "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit"
-
-    /// The Private model id used on iOS.
-    public static let iOSPrivateModelID = "mlx-community/Qwen3.5-4B-MLX-4bit"
-
-    /// Whether the Private model reasons before answering (its chat template's thinking switch): on for the Mac's
-    /// larger model, off for the iPhone's, which answers straight away.
-    public static func privateModelThinks(macOS: Bool) -> Bool { macOS }
-
-    /// Whether this device's Private model reasons before answering.
-    public static var privateModelThinks: Bool {
-        #if os(macOS)
-            privateModelThinks(macOS: true)
-        #else
-            privateModelThinks(macOS: false)
-        #endif
-    }
-
     /// Whether this Brain runs on Gemini (rather than locally on the device).
     public var isGemini: Bool { self != .private }
 
@@ -70,18 +51,13 @@ public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// The provider model id for this Brain on the current platform.
+    /// The provider model id for this Brain on this device (Private's comes from ``PrivateModelProfile/thisDevice``).
     public var modelID: String {
         switch self {
         case .lite: "gemini-3.5-flash-lite"
         case .hydrogen: "gemini-4-hydrogen"
         case .neon: "gemini-4-neon"
-        case .private:
-            #if os(macOS)
-                Self.macOSPrivateModelID
-            #else
-                Self.iOSPrivateModelID
-            #endif
+        case .private: PrivateModelProfile.thisDevice.modelID
         }
     }
 
@@ -96,9 +72,9 @@ public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// Maps a model id (for example `gemini-4-hydrogen` or either platform's Private model id) back to its Brain.
+    /// Maps a model id (for example `gemini-4-hydrogen` or any device's Private model id) back to its Brain.
     public init?(modelID: String) {
-        if modelID == Self.macOSPrivateModelID || modelID == Self.iOSPrivateModelID {
+        if PrivateModelProfile.all.contains(where: { $0.modelID == modelID }) {
             self = .private
             return
         }

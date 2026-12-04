@@ -17,26 +17,13 @@ public struct LocalModelRepository: Sendable, Hashable, Codable {
         self.approximateBytes = approximateBytes
     }
 
-    /// The Mac's model: Qwen3.5-35B-A3B, mixed 4/8-bit.
-    public static let macOS = LocalModelRepository(
-        modelID: Brain.macOSPrivateModelID,
-        revision: "64e073bdd6d8805271789b44f14e0c8a35086c1b",
-        approximateBytes: 22_166_000_000)
-
-    /// The iPhone's model: Qwen3.5-4B, 4-bit.
-    public static let iOS = LocalModelRepository(
-        modelID: Brain.iOSPrivateModelID,
-        revision: "32f3e8ecf65426fc3306969496342d504bfa13f3",
-        approximateBytes: 3_061_000_000)
+    /// A device's Private model repository.
+    public init(profile: PrivateModelProfile) {
+        self.init(modelID: profile.modelID, revision: profile.revision, approximateBytes: profile.approximateBytes)
+    }
 
     /// This device's Private model repository.
-    public static var `private`: LocalModelRepository {
-        #if os(macOS)
-            macOS
-        #else
-            iOS
-        #endif
-    }
+    public static var `private`: LocalModelRepository { LocalModelRepository(profile: .thisDevice) }
 
     /// Whether a file of the repository is needed to run the model. Only top-level files are fetched (the loader reads
     /// the weights folder flat, so extras in subfolders such as a vision tower are never used), and not the repository's

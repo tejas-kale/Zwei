@@ -1,4 +1,5 @@
 import Foundation
+import ZweiDomain
 
 /// Fetches a model from Hugging Face over HTTPS: the file listing from the Hub API, each file from `resolve/<revision>`,
 /// resuming with a `Range` request. Public repositories need no token, and nothing about the user is sent.
@@ -26,7 +27,7 @@ public struct HuggingFaceDownloader: LocalModelDownloader {
 
     /// This device's downloader: Wi-Fi only on the iPhone, any network on the Mac.
     public static var standard: HuggingFaceDownloader {
-        HuggingFaceDownloader(configuration: configuration(wifiOnly: LocalModelManager.defaultRequiresWiFi))
+        HuggingFaceDownloader(configuration: configuration(wifiOnly: PrivateModelProfile.thisDevice.downloadsOnlyOnWiFi))
     }
 
     /// A session configuration that, when `wifiOnly`, never uses mobile data (a personal hotspot included) or a Low

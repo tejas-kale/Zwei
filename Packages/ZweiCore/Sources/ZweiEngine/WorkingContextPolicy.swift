@@ -51,23 +51,12 @@ public struct WorkingContextPolicy: Sendable {
         maxTokens: defaultWarmMaxTokens,
         keepRecentTokens: defaultKeepRecentTokens
     )
-    /// Default working-context budget for the Private Brain on macOS (32K max, 8K verbatim tail).
-    public static let macOSPrivateBudget = Budget(maxTokens: 32_000, keepRecentTokens: 8_000)
-    /// Default working-context budget for the Private Brain on iOS (8K max, 2K verbatim tail).
-    public static let iOSPrivateBudget = Budget(maxTokens: 8_000, keepRecentTokens: 2_000)
-    /// The Private Brain's working-context budget on the Mac (32K) or the iPhone (8K), whose smaller model has a
-    /// small context to spare.
-    public static func privateBudget(macOS: Bool) -> Budget {
-        macOS ? macOSPrivateBudget : iOSPrivateBudget
+    /// The Private Brain's working-context budget on a device (``PrivateModelProfile``).
+    public static func privateBudget(for profile: PrivateModelProfile) -> Budget {
+        Budget(maxTokens: profile.contextMaxTokens, keepRecentTokens: profile.contextKeepRecentTokens)
     }
-    /// Default working-context budget for the Private Brain on the current platform.
-    public static var defaultPrivateBudget: Budget {
-        #if os(macOS)
-            privateBudget(macOS: true)
-        #else
-            privateBudget(macOS: false)
-        #endif
-    }
+    /// Default working-context budget for the Private Brain on this device.
+    public static var defaultPrivateBudget: Budget { privateBudget(for: .thisDevice) }
     /// Default cache-idle threshold (~60 minutes).
     public static let defaultCacheIdleThreshold: TimeInterval = 60 * 60
     /// Minimum cached-token fraction before the last response counts as "almost no cached tokens" (10%).

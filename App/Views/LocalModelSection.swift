@@ -1,4 +1,5 @@
 import SwiftUI
+import ZweiDomain
 import ZweiLocalModel
 
 /// Settings' "Local model" row: names this device's Private model and its size, and offers Download, Cancel and
@@ -21,7 +22,7 @@ struct LocalModelSection: View {
         } footer: {
             Text(
                 "Private replies run on this model, on this device. It downloads from Hugging Face once"
-                    + (LocalModelManager.defaultRequiresWiFi ? ", only on Wi-Fi," : "")
+                    + (PrivateModelProfile.thisDevice.downloadsOnlyOnWiFi ? ", only on Wi-Fi," : "")
                     + " stays out of backups, and is checked before use.")
         }
     }
@@ -77,7 +78,7 @@ struct LocalModelSection: View {
         switch model.localModelState {
         case .loading: "Loading into memory…"
         case .loaded:
-            LocalModelManager.defaultUnloadsInBackground
+            PrivateModelProfile.thisDevice.unloadsInBackground
                 ? "In memory. Unloads when Private is off or Zwei goes to the background."
                 : "In memory. Unloads when Private is off or after 15 minutes unused."
         default: "Not in memory. Loads when Private is switched on."

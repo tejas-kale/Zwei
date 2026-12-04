@@ -20,10 +20,13 @@ import ZweiLocalModel
     }
 
     @Test func eachDeviceDownloadsItsOwnPrivateModelPinnedToACommit() {
-        #expect(LocalModelRepository.macOS.modelID == Brain.macOSPrivateModelID)
-        #expect(LocalModelRepository.iOS.modelID == Brain.iOSPrivateModelID)
+        let mac = LocalModelRepository(profile: .mac)
+        let iPhone = LocalModelRepository(profile: .iPhone)
+        #expect(mac.modelID == PrivateModelProfile.mac.modelID)
+        #expect(iPhone.modelID == PrivateModelProfile.iPhone.modelID)
+        #expect(mac.modelID != iPhone.modelID)
         #expect(LocalModelRepository.private.modelID == Brain.private.modelID)
-        #expect(LocalModelRepository.macOS.revision.count == 40)
-        #expect(LocalModelRepository.iOS.revision.count == 40)
+        #expect(mac.revision.count == 40)
+        #expect(iPhone.revision.count == 40)
     }
 }

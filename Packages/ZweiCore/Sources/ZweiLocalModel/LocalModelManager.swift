@@ -154,9 +154,9 @@ public final class LocalModelManager {
         loader: (any LocalModelLoader)? = nil,
         clock: any Clock<Duration> = ContinuousClock(),
         idleTimeout: Duration = LocalModelManager.defaultIdleTimeout,
-        requiresWiFi: Bool = LocalModelManager.defaultRequiresWiFi,
+        requiresWiFi: Bool = PrivateModelProfile.thisDevice.downloadsOnlyOnWiFi,
         isOnWiFi: @escaping @Sendable () async -> Bool = LocalModelManager.currentlyOnWiFi,
-        unloadsInBackground: Bool = LocalModelManager.defaultUnloadsInBackground
+        unloadsInBackground: Bool = PrivateModelProfile.thisDevice.unloadsInBackground
     ) {
         self.requiresWiFi = requiresWiFi
         self.isOnWiFi = isOnWiFi
@@ -554,24 +554,6 @@ public final class LocalModelManager {
 
     private nonisolated static func hex(_ digest: some Sequence<UInt8>) -> String {
         digest.map { String(format: "%02x", $0) }.joined()
-    }
-
-    /// Whether this device downloads its model only on Wi-Fi: the iPhone does, the Mac doesn't.
-    public nonisolated static var defaultRequiresWiFi: Bool {
-        #if os(macOS)
-            false
-        #else
-            true
-        #endif
-    }
-
-    /// Whether this device unloads the model in the background: the iPhone does; the Mac unloads after idling.
-    public nonisolated static var defaultUnloadsInBackground: Bool {
-        #if os(macOS)
-            false
-        #else
-            true
-        #endif
     }
 
     /// Whether the device is on Wi-Fi now, and not on mobile data (a personal hotspot counts as mobile data) or a
