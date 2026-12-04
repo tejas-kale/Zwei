@@ -1029,8 +1029,10 @@ private struct Citations: View {
 }
 
 /// Renders assistant Markdown: fenced code blocks, headings, clean bullets, and inline emphasis/code/links.
-private struct MarkdownText: View {
+struct MarkdownText: View {
     let text: String
+    var font: Font = EntryRow.messageFont
+    var lineSpacing: CGFloat = 6
 
     private enum Block: Hashable {
         case text(String)
@@ -1044,8 +1046,8 @@ private struct MarkdownText: View {
                 switch block {
                 case .text(let content):
                     inlineText(content)
-                        .font(EntryRow.messageFont)
-                        .lineSpacing(6)
+                        .font(font)
+                        .lineSpacing(lineSpacing)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 case .heading(let level, let content):

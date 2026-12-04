@@ -197,6 +197,7 @@ struct ToolCardView: View {
         case "github_list_repos": "GitHub repositories"
         case "github_search_issues": "GitHub search"
         case "github_get_issue": "GitHub item"
+        case "github_search_commits": "GitHub commits"
         case "github_list_notifications": "GitHub notifications"
         case "search_x_posts": "X search"
         case "read_x_user_posts": "X posts"

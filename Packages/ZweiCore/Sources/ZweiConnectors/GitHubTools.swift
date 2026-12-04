@@ -12,7 +12,7 @@ public enum GitHubTools {
     private static let notConnectedMessage =
         "GitHub is not connected. Add a read-only Personal Access Token in Settings → Connections to read repositories, issues, PRs, or notifications."
 
-    /// Returns the four read-only GitHub tools.
+    /// Returns the five read-only GitHub tools.
     public static func make(client: any GitHubClient) -> [ChatTool] {
         [
             ChatTool(
@@ -32,7 +32,7 @@ public enum GitHubTools {
             ChatTool(
                 name: "github_search_issues",
                 description:
-                    "Search GitHub issues and pull requests (read-only). Supports GitHub qualifiers like 'is:pr is:open author:@me', 'is:issue assignee:@me', or 'repo:owner/name query'.",
+                    "Search GitHub issues and pull requests (read-only). Supports GitHub qualifiers like 'is:pr is:open author:@me', 'is:issue assignee:@me', 'repo:owner/name query', or a time window such as 'is:pr involves:@me updated:>=2026-12-03T08:00:00Z'. Returns at most 30 results: narrow the query or window if you need more.",
                 parameters: [
                     "query": "GitHub issue/PR search query (e.g. 'is:pr is:open author:@me' or 'repo:owner/name bug')"
                 ]
@@ -42,11 +42,28 @@ public enum GitHubTools {
                     return ChatToolOutput(text: "Please provide a non-empty GitHub search query.")
                 }
                 return await runGitHub {
-                    let issues = try await client.searchIssues(query: query, limit: 15)
+                    let issues = try await client.searchIssues(query: query, limit: 30)
                     return ChatToolOutput(
                         text: formatIssues(issues),
                         items: issues.map(itemDraft(from:))
                     )
+                }
+            },
+            ChatTool(
+                name: "github_search_commits",
+                description:
+                    "Search commits on the default branches of GitHub repositories (read-only), newest first. Use for questions about commits or work done, e.g. 'author:@me committer-date:>=2026-12-03T08:00:00Z' or 'repo:owner/name committer-date:>=2026-12-01'. Returns at most 50 commits with links.",
+                parameters: [
+                    "query": "GitHub commit search query; needs at least one qualifier such as author:@me, repo:owner/name or committer-date:>=YYYY-MM-DD"
+                ]
+            ) { arguments in
+                let query = (arguments["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !query.isEmpty else {
+                    return ChatToolOutput(text: "Please provide a non-empty GitHub commit search query.")
+                }
+                return await runGitHub {
+                    let commits = try await client.searchCommits(query: query, limit: 50)
+                    return ChatToolOutput(text: formatCommits(commits))
                 }
             },
             ChatTool(
@@ -226,6 +243,15 @@ public enum GitHubTools {
             let repoPart = issue.repository.map { "\($0)#\(issue.number)" } ?? "#\(issue.number)"
             let labels = issue.labels.isEmpty ? "" : " [\(issue.labels.joined(separator: ", "))]"
             return "- [\(kind) · \(issue.state)] \(repoPart): \(issue.title) (by @\(issue.author))\(labels)\n  Link: \(issue.htmlURL.absoluteString)"
+        }.joined(separator: "\n")
+    }
+
+    private static func formatCommits(_ commits: [GitHubCommit]) -> String {
+        guard !commits.isEmpty else { return "No matching GitHub commits found." }
+        return commits.map { commit in
+            let headline = commit.message.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? commit.message
+            let date = commit.date.map { " · \($0)" } ?? ""
+            return "- \(commit.repository) \(commit.sha.prefix(7)): \(headline) (by @\(commit.author)\(date))\n  Link: \(commit.htmlURL.absoluteString)"
         }.joined(separator: "\n")
     }
 

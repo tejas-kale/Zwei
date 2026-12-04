@@ -235,6 +235,25 @@ public struct GitHubNotification: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
+/// One commit found by GitHub's commit search (default branches only).
+public struct GitHubCommit: Codable, Sendable, Hashable {
+    public let sha: String
+    public let message: String
+    public let repository: String
+    public let author: String
+    public let date: String?
+    public let htmlURL: URL
+
+    public init(sha: String, message: String, repository: String, author: String, date: String? = nil, htmlURL: URL) {
+        self.sha = sha
+        self.message = message
+        self.repository = repository
+        self.author = author
+        self.date = date
+        self.htmlURL = htmlURL
+    }
+}
+
 public struct GitHubNotificationsPage: Sendable {
     public var notifications: [GitHubNotification]
     public var lastModified: String
@@ -267,6 +286,7 @@ public enum GitHubClientError: Error, Equatable, Sendable, LocalizedError {
 public protocol GitHubClient: Sendable {
     func listRepositories(limit: Int) async throws -> [GitHubRepository]
     func searchIssues(query: String, limit: Int) async throws -> [GitHubIssue]
+    func searchCommits(query: String, limit: Int) async throws -> [GitHubCommit]
     func getIssue(owner: String, repo: String, number: Int) async throws -> GitHubIssue
     func listNotifications(includeRead: Bool, limit: Int) async throws -> [GitHubNotification]
     func pollNotifications(lastModified: String?, includeRead: Bool) async throws -> GitHubNotificationsPage
@@ -275,6 +295,10 @@ public protocol GitHubClient: Sendable {
 }
 
 public extension GitHubClient {
+    func searchCommits(query: String, limit: Int) async throws -> [GitHubCommit] {
+        throw GitHubClientError.invalidResponse
+    }
+
     func listNotifications(includeRead: Bool, participating: Bool, limit: Int) async throws -> [GitHubNotification] {
         guard !participating else { throw GitHubClientError.invalidResponse }
         return try await listNotifications(includeRead: includeRead, limit: limit)
@@ -349,6 +373,35 @@ public struct LiveGitHubClient: GitHubClient, Sendable {
                 labels: (item.labels ?? []).map(\.name),
                 body: item.body,
                 updatedAt: item.updatedAt,
+                htmlURL: item.htmlURL
+            )
+        }
+    }
+
+    public func searchCommits(query: String, limit: Int) async throws -> [GitHubCommit] {
+        let count = min(max(limit, 1), 50)
+        // Commit search does not resolve `@me` the way issue search does: put the token's login in its place.
+        var resolved = query
+        if resolved.contains("@me") {
+            let user: APIUser = try await get(path: "user", queryItems: [])
+            resolved = resolved.replacingOccurrences(of: "@me", with: user.login)
+        }
+        let response: APISearchCommitsResponse = try await get(
+            path: "search/commits",
+            queryItems: [
+                URLQueryItem(name: "q", value: resolved),
+                URLQueryItem(name: "sort", value: "committer-date"),
+                URLQueryItem(name: "order", value: "desc"),
+                URLQueryItem(name: "per_page", value: String(count)),
+            ]
+        )
+        return response.items.map { item in
+            GitHubCommit(
+                sha: item.sha,
+                message: item.commit.message,
+                repository: item.repository.fullName,
+                author: item.author?.login ?? item.commit.author?.name ?? "unknown",
+                date: item.commit.committer?.date ?? item.commit.author?.date,
                 htmlURL: item.htmlURL
             )
         }
@@ -509,6 +562,34 @@ public struct LiveGitHubClient: GitHubClient, Sendable {
 
     private struct APIUser: Decodable {
         let login: String
+    }
+
+    private struct APISearchCommitsResponse: Decodable {
+        struct Item: Decodable {
+            struct Commit: Decodable {
+                struct Person: Decodable {
+                    let name: String?
+                    let date: String?
+                }
+                let message: String
+                let author: Person?
+                let committer: Person?
+            }
+            struct Repository: Decodable {
+                let fullName: String
+                private enum CodingKeys: String, CodingKey { case fullName = "full_name" }
+            }
+            let sha: String
+            let htmlURL: URL
+            let commit: Commit
+            let author: APIUser?
+            let repository: Repository
+            private enum CodingKeys: String, CodingKey {
+                case sha, commit, author, repository
+                case htmlURL = "html_url"
+            }
+        }
+        let items: [Item]
     }
 
     private struct APILabel: Decodable {
