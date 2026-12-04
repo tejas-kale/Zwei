@@ -9,6 +9,35 @@ import ZweiSource
 /// never steps up; it retries only where a forced Turn would, then ends with an error you can Retry or Send with
 /// Gemini.
 @Suite struct PrivateFailureTests {
+    @Test func reopeningAnInterruptedPrivateRetryKeepsItsPrivateOrigin() async throws {
+        let source = try SourceStore.open(at: nil, device: EngineHarness.device)
+        let message = try source.append(.message("Still there?"))
+        let previous = try source.append(NewEntry(
+            kind: .reply, target: message.id, text: "", status: .failed(.timedOut), author: Brain.private.model))
+        // The local marker was committed before the interrupted retry entered the model.
+        let marker = try JSONEncoder().encode([
+            "message": message.id, "previousReply": previous.id,
+        ])
+        try source.setLocalValue(marker, for: "engine.pendingPrivateTurn")
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(.text("Answered by Gemini."))
+        let harness = try await EngineHarness.make(providers: [gemini], source: source)
+
+        let interrupted = try #require(try source.entries(targeting: message.id).last)
+        #expect(interrupted.status == .failed(.interrupted))
+        #expect(interrupted.author?.brain == .private)
+        #expect(interrupted.turn?.origin == .private)
+        #expect(gemini.requests.isEmpty)
+
+        await #expect(throws: TurnError.nothingToRetry) {
+            try await harness.engine.sendWithGemini(replyID: previous.id)
+        }
+        try await harness.engine.sendWithGemini(replyID: interrupted.id)
+        let reply = try await harness.settledReply()
+        #expect(reply.target == message.id)
+        #expect(reply.text == "Answered by Gemini.")
+    }
+
     @Test func failingPrivateTurnRetriesOnceOnTheDeviceThenFailsWithoutCallingGemini() async throws {
         let gemini = ScriptedProvider.gemini()
         let local = ScriptedLocalModelRuntime()

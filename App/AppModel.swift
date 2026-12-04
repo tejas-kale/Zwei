@@ -866,9 +866,9 @@ final class AppModel {
 
     // MARK: Intents
 
-    func send(_ text: String, force: Brain? = nil) {
+    func send(_ text: String, force: Brain? = nil, usePrivate: Bool? = nil) {
         if hasNewer { jumpToLatest() }
-        let privately = isPrivateActive
+        let privately = usePrivate ?? isPrivateActive
         Task {
             await perform { engine in
                 if privately { try await engine.sendPrivately(text) } else { try await engine.send(text, force: force) }
@@ -880,19 +880,42 @@ final class AppModel {
         Task { await perform { try await $0.stop() } }
     }
 
-    func canRetry(_ reply: SourceEntry) -> Bool {
-        reply.device == source?.device && !isReplying && !hasNewer
+    func retryableReply(in timeline: ChatTimeline) -> SourceEntry? {
+        guard let device = source?.device, canSend, !isReplying, !hasNewer,
+            let reply = timeline.entries.last(where: { $0.kind == .reply && $0.device == device }),
+            reply.status?.isRetryable == true
+        else { return nil }
+        let message = timeline.entries.last { $0.kind == .message && $0.device == device }
+        if let message, reply.target != message.id { return nil }
+        return reply
     }
 
-    /// Answers the last message again. The failure card can explicitly keep a Private reply on the device.
-    func retry(privately: Bool? = nil) {
-        let privately = privately ?? isPrivateActive
-        Task { await perform { if privately { try await $0.retryPrivately() } else { try await $0.retry() } } }
+    /// Also recognizes interrupted replies made by older builds that didn't save the Brain.
+    func wasPrivate(_ reply: SourceEntry) -> Bool {
+        if reply.turn?.origin == .private || reply.author?.provider == Brain.localProvider { return true }
+        if case .failed(.localModelUnavailable) = reply.status { return true }
+        return reply.author == nil && reply.status == .failed(.interrupted) && isPrivateOn
+    }
+
+    func canRetryOnOriginalBrain(_ reply: SourceEntry) -> Bool {
+        !(wasPrivate(reply) || isPrivateActive) || isLocalModelAvailable
+    }
+
+    /// Answers the failed message again, keeping Private replies on-device.
+    func retry(_ reply: SourceEntry) {
+        let privately = wasPrivate(reply) || isPrivateActive
+        guard !privately || isLocalModelAvailable else { return }
+        Task {
+            await perform {
+                if privately { try await $0.retryPrivately(replyID: reply.id) }
+                else { try await $0.retry(replyID: reply.id) }
+            }
+        }
     }
 
     /// "Send with Gemini" on a failed Private reply: retries that one Turn as an ordinary routed Turn. Private stays on.
-    func sendWithGemini() {
-        Task { await perform { try await $0.sendWithGemini() } }
+    func sendWithGemini(_ reply: SourceEntry) {
+        Task { await perform { try await $0.sendWithGemini(replyID: reply.id) } }
     }
 
     func confirmProposal(_ proposalID: EntryID) {

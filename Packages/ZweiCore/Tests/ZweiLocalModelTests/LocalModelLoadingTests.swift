@@ -122,6 +122,17 @@ func eventually(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocati
         return manager
     }
 
+    @Test func aRetryCannotStartWhileThePreviousPrivateCallIsStillRunning() async throws {
+        let manager = await downloadedManager(loader: FakeLoader())
+        try await manager.prepareForCall()
+
+        await #expect(throws: LocalModelError.self) { try await manager.prepareForCall() }
+
+        manager.callFinished()
+        try await manager.prepareForCall()
+        manager.callFinished()
+    }
+
     @Test func warmingUpLoadsTheModel() async throws {
         let loader = FakeLoader()
         loader.state.withLock { $0.holding = true }
