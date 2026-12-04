@@ -25,6 +25,43 @@ extension SourceStore {
             """, [.text(entry.description), .int(Int64(limit))])
     }
 
+    /// The newest `limit` entries for the Chat, oldest first, reaching further back when needed so that no Item is
+    /// loaded without the tool call it belongs to (see ``includingToolCalls(_:)``).
+    public func newestChatPage(_ limit: Int) throws -> [SourceEntry] {
+        try includingToolCalls(newest(limit))
+    }
+
+    /// Up to `limit` entries just before `entry` for the Chat, oldest first, reaching further back when needed so
+    /// that no Item is loaded without the tool call it belongs to (see ``includingToolCalls(_:)``).
+    public func chatPage(before entry: EntryID, limit: Int) throws -> [SourceEntry] {
+        try includingToolCalls(page(before: entry, limit: limit))
+    }
+
+    /// Extends `page` (oldest first) back to the oldest tool call that one of its Items belongs to. A tool call is
+    /// written before all its Items, so a page boundary can fall among them; without this the Chat would show each
+    /// cut-off Item as a card of its own.
+    func includingToolCalls(_ page: [SourceEntry]) throws -> [SourceEntry] {
+        var page = page
+        while let first = page.first {
+            let loaded = Set(page.map(\.id))
+            let missing = Set(page.compactMap { $0.kind == .item ? $0.target : nil }).subtracting(loaded)
+            let calls = try missing.compactMap { try entry($0) }
+            guard let oldest = calls.min(by: SourceEntry.ordered(_:before:)),
+                SourceEntry.ordered(oldest, before: first)
+            else { break }
+            let gap = try read(
+                """
+                SELECT body FROM source_entries
+                WHERE (written_ms, device, id) >= (SELECT written_ms, device, id FROM source_entries WHERE id = ?)
+                  AND (written_ms, device, id) < (SELECT written_ms, device, id FROM source_entries WHERE id = ?)
+                ORDER BY written_ms, device, id
+                """, [.text(oldest.id.description), .text(first.id.description)])
+            guard !gap.isEmpty else { break }
+            page = gap + page
+        }
+        return page
+    }
+
     /// Loads a window of Source centred on `target`: up to `before` entries before it, `target` itself, and up to
     /// `after` entries after it, plus any Reaction entries targeting entries in that window so late reactions still
     /// fold onto their targets.
@@ -32,9 +69,9 @@ extension SourceStore {
         guard let anchor = try entry(target) else {
             return SourceWindow(entries: [], hasOlder: false, hasNewer: false)
         }
-        let older = try page(before: target, limit: before)
+        let older = try includingToolCalls(page(before: target, limit: before) + [anchor])
         let newer = try page(after: target, limit: after)
-        var combined = older + [anchor] + newer
+        var combined = older + newer
 
         let firstID = combined.first!.id
         let lastID = combined.last!.id
