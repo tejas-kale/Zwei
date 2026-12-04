@@ -28,6 +28,26 @@ extension TurnRunner {
         try? source.setLocalValue(state.flatMap { try? JSONEncoder().encode($0) }, for: Self.workingStateKey)
     }
 
+    func prepareWorkingConversation(for prompt: SourceEntry, model: ModelID, retrying: Bool) async throws
+        -> (Conversation, fedThrough: SourceEntryID?)
+    {
+        do {
+            return try await workingConversation(for: prompt, model: model, retrying: retrying)
+        } catch PiDurableError.sessionFailed {
+            // Recovery happens before submitting the prompt, so it cannot replay any Writes.
+            try await resetWorkingHarness()
+            return try await workingConversation(for: prompt, model: model, retrying: false, alreadyReset: true)
+        }
+    }
+
+    private func resetWorkingHarness() async throws {
+        try await closeHarness()
+        saveWorkingState(nil)
+        // The Kit tracks task IDs in memory. Remove obsolete rows only after its scheduler has closed.
+        try source.deleteKitConversations()
+        harness = try await reopenHarness()
+    }
+
     /// The kit conversation `prompt`'s Turn runs in, holding every Source entry before `prompt` but not `prompt`
     /// itself, and the last of those entries.
     ///
@@ -38,7 +58,9 @@ extension TurnRunner {
     /// When the Turn is cold (Brain changed, idle past the cache-idle threshold, or almost no cached tokens last time),
     /// compacts older context before sending (§3.9), keeping the newest ~16K tokens word for word and dropping only
     /// what the Writer's cursor has passed.
-    func workingConversation(for prompt: SourceEntry, model: ModelID, retrying: Bool) async throws
+    private func workingConversation(
+        for prompt: SourceEntry, model: ModelID, retrying: Bool, alreadyReset: Bool = false
+    ) async throws
         -> (Conversation, fedThrough: SourceEntryID?)
     {
         let agent = AgentChange(
@@ -74,6 +96,9 @@ extension TurnRunner {
             }
         }
         var before = try source.page(before: prompt.id, limit: 1).last?.id
+        if conversation == nil, source.url != nil, !alreadyReset {
+            try await resetWorkingHarness()
+        }
         if let currentBrain = model.brain {
             try await harness.updateSettings(Self.kitSettings(for: configuration.workingContext, brain: currentBrain))
         }
@@ -109,8 +134,6 @@ extension TurnRunner {
             conversation = try await harness.createConversation(agent: agent) { tx, id in
                 for draft in drafts { try await tx.append(draft, to: id) }
             }
-            // Rebuilt (after Forget, a reorder, or a lost state): drop what the old conversations held.
-            if let conversation { try source.deleteKitConversations(keeping: Int(conversation.id.rawValue)) }
         }
         guard let conversation else { preconditionFailure("A working conversation was found or created") }
         saveWorkingState(

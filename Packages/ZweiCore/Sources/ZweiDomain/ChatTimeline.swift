@@ -20,6 +20,7 @@ public struct ChatTimeline: Hashable, Sendable {
     /// The newest reply in this timeline, if any (its action row is always shown).
     public let newestReplyID: EntryID?
     private let latestReply: [EntryID: SourceEntry]
+    private let toolCallsByTurn: [EntryID: [SourceEntry]]
     private let itemsByToolCall: [EntryID: [SourceEntry]]
     private let reactionsByTarget: [EntryID: [SourceEntry]]
     private let proposalStates: [EntryID: ProposalState]
@@ -125,7 +126,11 @@ public struct ChatTimeline: Hashable, Sendable {
             return true
         }
         var days: [Day] = []
+        var groupedToolCalls: [EntryID: [SourceEntry]] = [:]
         for entry in folded {
+            if entry.kind == .toolCall, let turn = entry.target {
+                groupedToolCalls[turn, default: []].append(entry)
+            }
             let day = calendar.startOfDay(for: entry.writtenAt)
             if days.last?.day == day {
                 days[days.count - 1].entries.append(entry)
@@ -137,6 +142,7 @@ public struct ChatTimeline: Hashable, Sendable {
         self.days = days
         newestReplyID = folded.last(where: { $0.kind == .reply })?.id
         latestReply = latest
+        toolCallsByTurn = groupedToolCalls
         itemsByToolCall = groupedItems
         reactionsByTarget = groupedReactions
         proposalStates = proposalStateMap
@@ -146,6 +152,9 @@ public struct ChatTimeline: Hashable, Sendable {
 
     /// The reply that currently answers `message` in this window, if any.
     public func lastReply(to message: EntryID) -> SourceEntry? { latestReply[message] }
+
+    /// The tool calls of a Turn in Source order.
+    public func toolCalls(for turn: EntryID) -> [SourceEntry] { toolCallsByTurn[turn] ?? [] }
 
     /// The Item entries attached to `toolCall` in this window, in Source order.
     public func items(for toolCall: EntryID) -> [SourceEntry] { itemsByToolCall[toolCall] ?? [] }

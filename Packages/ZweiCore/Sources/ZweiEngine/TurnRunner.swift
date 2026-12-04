@@ -124,7 +124,8 @@ public actor TurnRunner {
     /// Source on this device.
     public nonisolated let source: SourceStore
     let configuration: Configuration
-    let harness: Harness
+    var harness: Harness
+    let reopenHarness: @Sendable () async throws -> Harness
     private let router: any BrainRouter
     private let toolCalls: ToolCalls
     private let activityRecorder: ActivityRecorder?
@@ -360,11 +361,15 @@ public actor TurnRunner {
             }
             // Unfinished kit runs are not resumed: a Turn cut off by an app exit ends as interrupted, and Retry
             // starts it afresh.
-            let harness = try await Harness.open(
-                storage, models: models, extensions: extensions,
-                settings: Self.kitSettings(for: configuration.workingContext), resume: false)
+            let installedExtensions = extensions
+            let reopenHarness: @Sendable () async throws -> Harness = {
+                try await Harness.open(
+                    storage, models: models, extensions: installedExtensions,
+                    settings: Self.kitSettings(for: configuration.workingContext), resume: false)
+            }
+            let harness = try await reopenHarness()
             let runner = TurnRunner(
-                configuration: configuration, harness: harness, toolCalls: toolCalls,
+                configuration: configuration, harness: harness, reopenHarness: reopenHarness, toolCalls: toolCalls,
                 activityRecorder: activityRecorder, usageTracker: usageTracker, spendMonitor: spendMonitor,
                 writeCoordinator: writeCoordinator, lockedPath: lockedPath)
             try await runner.start()
@@ -376,13 +381,15 @@ public actor TurnRunner {
     }
 
     private init(
-        configuration: Configuration, harness: Harness, toolCalls: ToolCalls,
+        configuration: Configuration, harness: Harness, reopenHarness: @escaping @Sendable () async throws -> Harness,
+        toolCalls: ToolCalls,
         activityRecorder: ActivityRecorder?, usageTracker: TurnUsageTracker, spendMonitor: SpendMonitor,
         writeCoordinator: TurnWriteCoordinator, lockedPath: String?
     ) {
         self.configuration = configuration
         source = configuration.source
         self.harness = harness
+        self.reopenHarness = reopenHarness
         if let configuredRouter = configuration.router {
             self.router = configuredRouter
         } else {
@@ -471,10 +478,18 @@ public actor TurnRunner {
     public func close() async throws {
         try await stop()
         forwarder?.cancel()
-        try await harness.close()
-        WorkingStateLock.release(lockedPath)
+        defer { WorkingStateLock.release(lockedPath) }
+        try await closeHarness()
         for continuation in subscribers.values { continuation.finish() }
         subscribers = [:]
+    }
+
+    func closeHarness() async throws {
+        do {
+            try await harness.close()
+        } catch PiDurableError.sessionFailed {
+            _ = try await harness.closed()
+        }
     }
 
     // MARK: Events
@@ -684,7 +699,9 @@ public actor TurnRunner {
 
     private func call(_ model: ModelID, for turn: Turn, retrying: Bool) async -> Call {
         do {
-            let (conversation, fed) = try await workingConversation(for: turn.message, model: model, retrying: retrying)
+            let (conversation, fed) = try await prepareWorkingConversation(
+                for: turn.message, model: model, retrying: retrying)
+            if turn.stopRequested.withLock({ $0 }) { return .settled(.failed("Stopped")) }
             turn.conversation.withLock { $0 = conversation }
             toolCalls.expect(conversation.id, turn: turn.message.id)
             writeCoordinator.beginTurn(
@@ -1004,6 +1021,11 @@ public actor TurnRunner {
                 try? await Task.sleep(for: .milliseconds(500))
                 if Task.isCancelled { return nil }
                 return await outcome(of: record, harness: harness)
+            }
+            // A storage failure can close both the event stream and the submission before either yields a result.
+            group.addTask {
+                guard case .failed = try? await harness.closed() else { return nil }
+                return .failed("The chat session stopped after a storage error. Try sending again.")
             }
             // The watchdog (kit issue 4).
             group.addTask {

@@ -30,7 +30,10 @@ final class AppModel {
     }
 
     /// The loaded window of Source, in Source order (oldest first).
-    private(set) var window: [SourceEntry] = []
+    private(set) var window: [SourceEntry] = [] {
+        didSet { cachedTimeline = nil }
+    }
+    @ObservationIgnored private var cachedTimeline: ChatTimeline?
     /// Whether Source has entries before ``window``.
     private(set) var hasOlder = false
     /// Whether Source has entries after ``window`` (true when jumped to an older date or search result).
@@ -590,20 +593,32 @@ final class AppModel {
         window.insert(entry, at: index)
     }
 
-    /// Loads the page of Source before the window. Called as the Chat scrolls to its top.
-    func loadOlder() {
+    /// Fetches the previous page off the UI actor as the Chat approaches the top.
+    func loadOlder() async {
         guard hasOlder, let source, let first = window.first else { return }
-        do {
-            let page = try source.chatPage(before: first.id, limit: Self.pageSize)
-            let reactions = try source.reactions(targeting: page.map(\.id))
-            let existingIDs = Set(window.map(\.id))
-            let additions = (page + reactions).filter { !existingIDs.contains($0.id) }
-            window.append(contentsOf: additions)
-            window.sort(by: SourceEntry.ordered(_:before:))
-            let more = try page.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
-            hasOlder = more
-        } catch {
-            lastError = "Could not load older messages: \(error)"
+        let jump = jumpRequest
+        let limit = Self.pageSize
+        while !Task.isCancelled, window.first?.id == first.id, jumpRequest == jump {
+            let revision = source.reorderCount
+            do {
+                let (entries, more) = try await Task.detached(priority: .userInitiated) {
+                    let page = try source.chatPage(before: first.id, limit: limit)
+                    let reactions = try source.reactions(targeting: page.map(\.id))
+                    let more = try page.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
+                    return (page + reactions, more)
+                }.value
+                guard !Task.isCancelled, window.first?.id == first.id, jumpRequest == jump else { return }
+                // A late sync or Forget may have changed what belongs in the page while it was being read.
+                guard source.reorderCount == revision else { continue }
+                var existingIDs = Set(window.map(\.id))
+                window = (window + entries.filter { existingIDs.insert($0.id).inserted })
+                    .sorted(by: SourceEntry.ordered(_:before:))
+                hasOlder = more
+            } catch {
+                guard !Task.isCancelled, window.first?.id == first.id, jumpRequest == jump else { return }
+                lastError = "Could not load older messages: \(error)"
+            }
+            return
         }
     }
 
@@ -707,7 +722,13 @@ final class AppModel {
     }
 
     /// The Chat as shown: the window folded and grouped by day.
-    var timeline: ChatTimeline { ChatTimeline(window) }
+    var timeline: ChatTimeline {
+        let entries = window
+        if let cachedTimeline { return cachedTimeline }
+        let timeline = ChatTimeline(entries)
+        cachedTimeline = timeline
+        return timeline
+    }
 
     /// Loads the stored full text for an Item version from Source (for expanding a tool card).
     func itemContent(for versionID: ItemVersionID) -> ItemContent? {
@@ -859,10 +880,13 @@ final class AppModel {
         Task { await perform { try await $0.stop() } }
     }
 
-    /// Answers the last message again: on the Private Brain while Private is on, so a failed Private reply's Retry
-    /// never reaches Google.
-    func retry() {
-        let privately = isPrivateActive
+    func canRetry(_ reply: SourceEntry) -> Bool {
+        reply.device == source?.device && !isReplying && !hasNewer
+    }
+
+    /// Answers the last message again. The failure card can explicitly keep a Private reply on the device.
+    func retry(privately: Bool? = nil) {
+        let privately = privately ?? isPrivateActive
         Task { await perform { if privately { try await $0.retryPrivately() } else { try await $0.retry() } } }
     }
 
