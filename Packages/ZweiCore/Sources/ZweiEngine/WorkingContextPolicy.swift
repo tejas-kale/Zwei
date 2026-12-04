@@ -126,7 +126,8 @@ public struct WorkingContextPolicy: Sendable {
     }
 
     /// Evaluates whether the next Turn on `currentBrain` at `now` is cold relative to `previous`.
-    /// Returns `nil` when the cache is warm (or there is no previous request yet).
+    /// Returns `nil` when the cache is warm (or there is no previous request yet). The idle and cached-token rules are
+    /// Gemini's: a Private Turn is cold only when the Brain changed (#98).
     public func evaluateCold(
         previous: WorkingContextSnapshot?,
         currentBrain: Brain,
@@ -137,6 +138,10 @@ public struct WorkingContextPolicy: Sendable {
         if previous.brain != currentBrain {
             return .brainChanged(from: previous.brain, to: currentBrain)
         }
+
+        // Idle time and cached tokens describe Gemini's implicit cache. A local model keeps no such cache (and never
+        // reports cached tokens), so a Private Turn is cold only on a Brain change; its own budget bounds its size.
+        guard currentBrain.isGemini else { return nil }
 
         let elapsed = now.timeIntervalSince(previous.requestAt)
         let threshold = max(0, cacheIdleThreshold())

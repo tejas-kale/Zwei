@@ -10,6 +10,8 @@ public final class ScriptedLocalModelRuntime: LocalModelRuntime {
         case text(String)
         /// Streams this text, then fails with this message (or fails at once when the text is empty).
         case failure(String, after: String = "")
+        /// Sends nothing until cancelled, as a hung model would.
+        case stall
     }
 
     private struct State {
@@ -78,11 +80,13 @@ public final class ScriptedLocalModelRuntime: LocalModelRuntime {
                 do {
                     try await self.load()
                     guard let next else { throw LocalModelError("No scripted reply") }
-                    let (text, failure): (String, String?) =
-                        switch next.reply {
-                        case .text(let text): (text, nil)
-                        case .failure(let message, let after): (after, message)
-                        }
+                    let (text, failure): (String, String?)
+                    switch next.reply {
+                    case .text(let whole): (text, failure) = (whole, nil)
+                    case .failure(let message, let after): (text, failure) = (after, message)
+                    case .stall:
+                        while true { try await Task.sleep(for: .seconds(3600)) }
+                    }
                     for word in Self.words(text) {
                         try await Task.sleep(for: delay)
                         continuation.yield(.text(word))

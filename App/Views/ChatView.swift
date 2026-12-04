@@ -78,6 +78,7 @@ struct ChatView: View {
                                     loadItemContent: { model.itemContent(for: $0) },
                                     canRetry: entry.id == lastRetryableReply(in: timeline) && !model.isReplying,
                                     retry: { model.retry() },
+                                    sendWithGemini: { model.sendWithGemini() },
                                     showCalls: { inspectingTurnCalls = $0 },
                                     onTapToggleActions: {
                                         withAnimation(.easeInOut(duration: 0.15)) {
@@ -580,6 +581,8 @@ struct EntryRow: View {
     let loadItemContent: (ItemVersionID) -> ItemContent?
     let canRetry: Bool
     let retry: () -> Void
+    /// Retries a failed Private reply as an ordinary routed Turn.
+    let sendWithGemini: () -> Void
     let showCalls: (EntryID) -> Void
     let onTapToggleActions: () -> Void
     let onReact: (String) -> Void
@@ -765,6 +768,12 @@ struct EntryRow: View {
                     Button("Retry", systemImage: "arrow.clockwise", action: retry)
                         .font(.caption.weight(.medium))
                         .buttonStyle(.plain)
+                    // A failed Private reply never goes to Google on its own; this is the explicit way there.
+                    if case .failed = status, entry.author?.brain == .private {
+                        Button("Send with Gemini", systemImage: "cloud", action: sendWithGemini)
+                            .font(.caption.weight(.medium))
+                            .buttonStyle(.plain)
+                    }
                 }
             }
         }

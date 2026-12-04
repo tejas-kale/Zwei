@@ -564,6 +564,15 @@ public actor TurnRunner {
         await startTurn(for: message, force: force, retrying: true)
     }
 
+    /// "Send with Gemini" on a failed Private reply: answers this device's last message again as an ordinary routed
+    /// Turn, with Step-up. A Private Turn never falls back to Gemini on its own; this is the only way it gets there.
+    /// It changes nothing else: the device's Private toggle (kept by the app) stays as it was.
+    ///
+    /// - Throws: ``TurnError/nothingToRetry`` unless that message's latest reply is stopped or failed.
+    public func sendWithGemini() async throws {
+        try await retry(force: nil)
+    }
+
     // MARK: Turns
 
     private func startTurn(for message: SourceEntry, force: Brain?, retrying: Bool) async {
