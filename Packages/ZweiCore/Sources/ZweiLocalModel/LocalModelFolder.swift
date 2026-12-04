@@ -2,11 +2,8 @@ import Foundation
 import ZweiDomain
 
 /// Where this device keeps the Private model's weights: `Zwei/LocalModels/<org>--<repo>` under Application Support
-/// (inside the app's container when sandboxed).
-///
-/// Until the download lands (#96), the weights are placed here by hand: the Hugging Face repository's files, as they
-/// are (`config.json`, `tokenizer.json`, the `*.safetensors` shards and the rest). The Private toggle is enabled once
-/// ``isInstalled``.
+/// (inside the app's container when sandboxed). ``LocalModelManager`` downloads into it from Settings and keeps it
+/// out of backups; the runtime loads from it.
 public struct LocalModelFolder: Sendable, Hashable {
     public let url: URL
     public let modelID: String
@@ -27,12 +24,5 @@ public struct LocalModelFolder: Sendable, Hashable {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         return LocalModelFolder(applicationSupport: support)
-    }
-
-    /// Whether the folder holds a loadable model: its config, its tokenizer and at least one weights file.
-    public var isInstalled: Bool {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-        return names.contains("config.json") && names.contains("tokenizer.json")
-            && names.contains { $0.hasSuffix(".safetensors") }
     }
 }

@@ -128,10 +128,12 @@ final class AppModel {
 
     init(
         geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live,
-        localModel: (any LocalModelRuntime)? = nil, localModelFolder: LocalModelFolder? = try? LocalModelFolder.standard()
+        localModel: (any LocalModelRuntime)? = nil,
+        localModelManager: LocalModelManager? = try? LocalModelManager.standard()
     ) {
         self.localModel = localModel
-        self.localModelFolder = localModelFolder
+        self.localModelManager = localModelManager
+        self.localModelState = localModelManager?.state ?? .notDownloaded
         self.isPrivateOn = UserDefaults.standard.bool(forKey: Self.privateOnKey)
         let defaults = UserDefaults.standard
         self.gmailClientIDText = defaults.string(forKey: Self.gmailClientIDKey) ?? ""
@@ -151,6 +153,7 @@ final class AppModel {
         self.gmailOAuth = oauth
         self.gmailClient = HTTPGmailClient(oauth: oauth)
         self.calendarClient = HTTPCalendarClient(oauth: oauth)
+        localModelManager?.onStateChange = { [weak self] state in self?.localModelState = state }
     }
 
     /// Opens Source, shows its newest page, and opens the runner if a Gemini key is saved.
@@ -765,8 +768,14 @@ final class AppModel {
 
     /// The model on this device that runs Private Turns (`nil` in tests and previews without one).
     private let localModel: (any LocalModelRuntime)?
-    /// Where this device's Private weights are placed by hand (download comes with #96).
-    let localModelFolder: LocalModelFolder?
+    /// Downloads, verifies and deletes this device's Private weights (`nil` without an Application Support folder).
+    private let localModelManager: LocalModelManager?
+    /// Where this device's Private weights are, shown in Settings' Local model row.
+    private(set) var localModelState: LocalModelState
+    /// The space the last Delete freed, shown in the Local model row until the next download.
+    private(set) var localModelFreedBytes: Int64?
+    /// The model this device downloads, for the Local model row.
+    var localModelRepository: LocalModelRepository { localModelManager?.repository ?? .private }
     /// This device's Private toggle: per device (UserDefaults, never synced), kept across launches, on until turned
     /// off. While on, every send runs on the Private Brain without Routing.
     private(set) var isPrivateOn: Bool
@@ -776,8 +785,31 @@ final class AppModel {
     /// The line shown each time Private is switched on.
     static let privateNote = "Replies run on this device; memory still uses Gemini."
 
-    /// Whether the toggle can be switched on: this device has a runtime and its weights are in place.
-    var isLocalModelAvailable: Bool { localModel != nil && localModelFolder?.isInstalled == true }
+    /// Whether the toggle can be switched on: this device has a runtime and its weights are downloaded and verified.
+    var isLocalModelAvailable: Bool {
+        guard localModel != nil, case .downloaded = localModelState else { return false }
+        return true
+    }
+
+    /// Starts (or, after a failure, resumes) downloading this device's Private model.
+    func downloadLocalModel() {
+        guard let localModelManager else { return }
+        localModelFreedBytes = nil
+        Task { await localModelManager.download() }
+    }
+
+    /// Stops the download in progress and discards it.
+    func cancelLocalModelDownload() {
+        guard let localModelManager else { return }
+        Task { await localModelManager.cancel() }
+    }
+
+    /// Deletes this device's Private model, switching Private off, and notes the space freed.
+    func deleteLocalModel() {
+        guard let localModelManager else { return }
+        if isPrivateOn { setPrivate(false) }
+        Task { localModelFreedBytes = await localModelManager.delete() }
+    }
 
     /// Private is on and can run: what the next send will use.
     var isPrivateActive: Bool { isPrivateOn && isLocalModelAvailable }

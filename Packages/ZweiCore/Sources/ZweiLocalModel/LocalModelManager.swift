@@ -94,6 +94,13 @@ public final class LocalModelManager {
         state = Self.installedBytes(in: folder, repository: repository).map { .downloaded(bytes: $0) } ?? .notDownloaded
     }
 
+    /// This device's manager: its Private model, from Hugging Face, into ``LocalModelFolder/standard()``.
+    public static func standard(
+        downloader: any LocalModelDownloader = HuggingFaceDownloader()
+    ) throws -> LocalModelManager {
+        LocalModelManager(repository: .private, folder: try LocalModelFolder.standard().url, downloader: downloader)
+    }
+
     /// Whether the weights are downloaded and verified: what the Private toggle needs.
     public var isModelAvailable: Bool {
         if case .downloaded = state { return true }

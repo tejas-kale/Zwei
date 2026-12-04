@@ -232,9 +232,13 @@ its seam rather than reaching across.
 
 - **Private Brain (#92, tracer #94)**: `ZweiLocalModel` holds `LocalModelRuntime` (`load()`, `unload()`,
   `generate(_: LocalPrompt)` streaming `LocalGenerationEvent`s: text, reasoning, usage; stopping is cancelling the
-  stream), `ScriptedLocalModelRuntime` (the fake for tests and previews) and `LocalModelFolder` (the weights folder,
-  `Zwei/LocalModels/<org>--<repo>` under Application Support; `isInstalled` needs `config.json`, `tokenizer.json`
-  and a `*.safetensors`). `TurnRunner.Configuration.localModel` registers the runtime under `Brain.localProvider`
+  stream), `ScriptedLocalModelRuntime` (the fake for tests and previews), `LocalModelFolder` (the weights folder,
+  `Zwei/LocalModels/<org>--<repo>` under Application Support) and `LocalModelManager` (#95: `notDownloaded ->
+  downloading(progress) -> downloaded`, `failed(reason)`; behind `LocalModelDownloader`, real one
+  `HuggingFaceDownloader`). The manager downloads each device's `LocalModelRepository` pinned to a commit, top-level
+  files only, checks free space first, resumes `<file>.partial` with a `Range` request, verifies each file against
+  the Hub listing's SHA-256 (LFS) or git blob id, excludes files from backup, and writes `.zwei-manifest.json` last:
+  downloaded means the manifest is there. `TurnRunner.Configuration.localModel` registers the runtime under `Brain.localProvider`
   (`mlx`) with `Brain.private.modelID` (`LocalModelProvider.swift`): the kit takes in-process models only through its
   Foundation Models provider, so the runtime is wrapped as a Foundation Models `LanguageModel` whose executor turns
   the transcript into a `LocalPrompt` and streams back; Activity, usage, stop and the watchdog work as for Gemini.
@@ -246,9 +250,9 @@ its seam rather than reaching across.
   MLX's Metal shaders, so `swift test` on ZweiCore never builds it; building the app needs Xcode's Metal Toolchain
   (`xcodebuild -downloadComponent MetalToolchain`), and MLX runs only on a Mac or a device, not in the Simulator.
   The app: `LocalModelSetup.runtime()` makes the runtime; `AppModel.isPrivateOn` is per device (UserDefaults
-  `privateBrainOn`), and the toggle is enabled once the folder holds the model. Until the download lands (#96),
-  place the Hugging Face repository's files in the folder by hand (for the sandboxed Mac app, inside
-  `~/Library/Containers/com.tejaskale.zwei/Data/Library/Application Support/`). The model loads on the first
+  `privateBrainOn`), and the toggle is enabled once
+  `AppModel.localModelState` is `downloaded`; Settings' "Local model" pane (`LocalModelSection`) downloads, cancels
+  and deletes. The model loads on the first
   Private send and stays loaded (lifecycle: #98).
 
 ## Review fixes and persistence

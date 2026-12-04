@@ -2,7 +2,7 @@ import Foundation
 import ZweiLocalMLX
 import ZweiLocalModel
 
-/// This device's Private model: MLX on the weights placed in ``LocalModelFolder``. Kept out of `AppModel` so the
+/// This device's Private model: MLX on the weights ``LocalModelManager`` downloads into ``LocalModelFolder``. Kept out of `AppModel` so the
 /// app-model tests compile without MLX.
 enum LocalModelSetup {
     /// The runtime for this device, or `nil` when there is no Application Support folder. The weights load on the

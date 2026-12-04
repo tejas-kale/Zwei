@@ -10,11 +10,6 @@ import ZweiLocalModel
         return root
     }
 
-    private func touch(_ names: [String], in folder: URL) throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for name in names { try Data("x".utf8).write(to: folder.appendingPathComponent(name)) }
-    }
-
     @Test func folderSitsUnderApplicationSupportNamedForTheModel() throws {
         let root = try temporaryRoot()
         let folder = LocalModelFolder(applicationSupport: root, modelID: "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit")
@@ -24,15 +19,11 @@ import ZweiLocalModel
             .replacingOccurrences(of: "/", with: "--"))
     }
 
-    @Test func modelIsInstalledOnlyWhenConfigTokenizerAndWeightsArePresent() throws {
-        let root = try temporaryRoot()
-        let folder = LocalModelFolder(applicationSupport: root, modelID: "org/model")
-        #expect(!folder.isInstalled)
-
-        try touch(["config.json", "tokenizer.json"], in: folder.url)
-        #expect(!folder.isInstalled, "no weights yet")
-
-        try touch(["model-00001-of-00002.safetensors"], in: folder.url)
-        #expect(folder.isInstalled)
+    @Test func eachDeviceDownloadsItsOwnPrivateModelPinnedToACommit() {
+        #expect(LocalModelRepository.macOS.modelID == Brain.macOSPrivateModelID)
+        #expect(LocalModelRepository.iOS.modelID == Brain.iOSPrivateModelID)
+        #expect(LocalModelRepository.private.modelID == Brain.private.modelID)
+        #expect(LocalModelRepository.macOS.revision.count == 40)
+        #expect(LocalModelRepository.iOS.revision.count == 40)
     }
 }
