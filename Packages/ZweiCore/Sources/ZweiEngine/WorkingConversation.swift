@@ -74,6 +74,9 @@ extension TurnRunner {
             }
         }
         var before = try source.page(before: prompt.id, limit: 1).last?.id
+        if let currentBrain = model.brain {
+            try await harness.updateSettings(Self.kitSettings(for: configuration.workingContext, brain: currentBrain))
+        }
         if let conversation {
             try await conversation.configure(agent)
             if let currentBrain = model.brain,
@@ -99,7 +102,7 @@ extension TurnRunner {
                     }
                 }
                 // A failed compaction never fails the Turn: it sends the longer context instead.
-                try? await compactBeforeSending(conversation)
+                try? await compactBeforeSending(conversation, brain: currentBrain)
             }
         } else {
             let drafts = Self.history(try source.entries(after: nil).filter { SourceEntry.ordered($0, before: prompt) })
@@ -121,33 +124,35 @@ extension TurnRunner {
 
     /// Compacts `conversation` synchronously before a cold Turn sends, adjusting `keepRecentTokens` so PiDurableKit
     /// never cuts through entries after the Writer's cursor.
-    private func compactBeforeSending(_ conversation: Conversation) async throws {
+    private func compactBeforeSending(_ conversation: Conversation, brain: Brain) async throws {
         let policy = configuration.workingContext
-        var effectiveKeep = policy.keepRecentTokens
+        let budget = policy.budget(for: brain)
+        var effectiveKeep = budget.keepRecentTokens
         if let cursorID = await configuration.writerCursor?(),
             let cursorEntry = try? source.entry(cursorID),
             let contextView = try? await conversation.context()
         {
             effectiveKeep = CompactionSummarizer.effectiveKeepRecentTokens(
                 view: contextView,
-                baseKeepRecentTokens: policy.keepRecentTokens,
+                baseKeepRecentTokens: budget.keepRecentTokens,
                 source: source,
                 cursorEntry: cursorEntry
             )
         }
 
         // The kit's cut follows `keepRecentTokens`, so widen it for this one compaction, then restore it.
-        let adjusted = effectiveKeep != policy.keepRecentTokens
+        let adjusted = effectiveKeep != budget.keepRecentTokens
         if adjusted {
-            try await harness.updateSettings(Self.kitSettings(for: policy, keepRecentOverride: effectiveKeep))
+            try await harness.updateSettings(
+                Self.kitSettings(for: policy, brain: brain, keepRecentOverride: effectiveKeep))
         }
         do {
             _ = try await harness.waitForTask(try await conversation.compact())
         } catch {
-            if adjusted { try? await harness.updateSettings(Self.kitSettings(for: policy)) }
+            if adjusted { try? await harness.updateSettings(Self.kitSettings(for: policy, brain: brain)) }
             throw error
         }
-        if adjusted { try await harness.updateSettings(Self.kitSettings(for: policy)) }
+        if adjusted { try await harness.updateSettings(Self.kitSettings(for: policy, brain: brain)) }
     }
 
     /// After a Turn: the conversation also holds the Turn's message and reply. If anything else landed in Source

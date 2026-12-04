@@ -51,12 +51,17 @@ enum ZweiTheme {
         light: (0.545, 0.310, 0.851),  // #8B4FD9
         dark: (0.714, 0.525, 0.988)  // #B686FC
     )
+    static let brainPrivate = Color.adaptive(
+        light: (0.420, 0.396, 0.357),  // #6B655B
+        dark: (0.659, 0.635, 0.620)  // #A8A29E
+    )
 
     static func brainColor(_ brain: Brain) -> Color {
         switch brain {
         case .lite: brainLite
         case .hydrogen: brainHydrogen
         case .neon: brainNeon
+        case .private: brainPrivate
         }
     }
     static let readingMaxWidth: CGFloat = 720

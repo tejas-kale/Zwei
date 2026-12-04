@@ -119,7 +119,7 @@ Everything from one message of yours to Zwei's final reply to it, including ever
 _Avoid_: Request, call, exchange
 
 **Brain**:
-One of the three models that can run a Turn: Lite for quick replies, Hydrogen for most, Neon for hard ones.
+One of the four models that can run a Turn: Lite for quick replies, Hydrogen for most, Neon for hard ones, and Private, the local model chosen only by the Private toggle.
 _Avoid_: Model tier, engine
 
 **Routing**:
@@ -133,6 +133,10 @@ _Avoid_: Pin, lock, override
 **Step-up**:
 When the routed Brain fails before the Turn has produced output or called a tool, the Turn moves to the next Brain up and the reply says so.
 _Avoid_: Fallback, retry
+
+**Private**:
+The per-device toggle that runs every Turn on the Private Brain, bypassing Routing. The reply is generated on the device, but its Source entries are ordinary and still reach Gemini through the Writer and later Turns.
+_Avoid_: Local mode, offline mode, incognito
 
 ## Writes
 

@@ -113,7 +113,7 @@ extension ScriptedProvider {
     /// A fake of Gemini, answering for every Brain from one script. Which Brain a call went to shows in the reply's
     /// author.
     static func gemini(tokensPerSecond: Double? = 200) -> ScriptedProvider {
-        ScriptedProvider(id: Brain.provider, models: Brain.allCases.map(\.modelID), tokensPerSecond: tokensPerSecond)
+        ScriptedProvider(id: Brain.provider, models: Brain.geminiBrains.map(\.modelID), tokensPerSecond: tokensPerSecond)
     }
 }
 

@@ -116,7 +116,40 @@ import ZweiEngine
         let brainQuestion = try #require(questions["brain"] as? [String: Any])
         #expect(brainQuestion["type"] as? String == "choice")
         let criteria = try #require(brainQuestion["criteria"] as? [String: String])
-        #expect(Set(criteria.keys) == Set(Brain.allCases.map(\.modelID)))
+        #expect(Set(criteria.keys) == Set(Brain.geminiBrains.map(\.modelID)))
+        #expect(criteria[Brain.private.modelID] == nil)
+    }
+
+    @Test func excludesPrivateFromChoicesAndRejectsPrivateResponse() async throws {
+        let captured = Mutex<Data?>(nil)
+        MockURLProtocol.handler.withLock {
+            $0 = { request in
+                captured.withLock { $0 = Self.bodyData(of: request) }
+                let json = #"{"answers":{"brain":{"choice":"\#(Brain.private.modelID)"}}}"#
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (response, Data(json.utf8))
+            }
+        }
+        defer { MockURLProtocol.handler.withLock { $0 = nil } }
+
+        let router = Decision1Router(
+            apiKey: "secret-key",
+            baseURL: URL(string: "https://example.test/v1beta")!,
+            session: makeSession(),
+            availableBrains: Brain.allCases
+        )
+        await #expect(throws: Decision1Error.unknownChoice(Brain.private.modelID)) {
+            _ = try await router.route(message: "Hi", recentEntries: [])
+        }
+
+        let rawBody = try #require(captured.withLock { $0 })
+        let json = try #require(try JSONSerialization.jsonObject(with: rawBody) as? [String: Any])
+        let questions = try #require(json["questions"] as? [String: Any])
+        let brainQuestion = try #require(questions["brain"] as? [String: Any])
+        let criteria = try #require(brainQuestion["criteria"] as? [String: String])
+        #expect(Set(criteria.keys) == Set(Brain.geminiBrains.map(\.modelID)))
+        #expect(criteria[Brain.private.modelID] == nil)
     }
 
     @Test func throwsOnHTTPErrorOrUnknownChoice() async throws {

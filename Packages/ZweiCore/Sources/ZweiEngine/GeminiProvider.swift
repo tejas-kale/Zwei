@@ -15,7 +15,7 @@ public enum GeminiProvider {
         CustomProvider(
             id: ProviderID(Brain.provider), name: "Gemini", baseURL: baseURL, api: .googleGenerativeAI,
             apiKey: apiKey,
-            models: Brain.allCases.map { brain in
+            models: Brain.geminiBrains.map { brain in
                 CustomProvider.Model(
                     id: brain.modelID, name: "Gemini \(brain.displayName)", reasoning: true, input: ["text", "image"],
                     contextWindow: contextWindow, maxTokens: 65_536)

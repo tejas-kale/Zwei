@@ -157,7 +157,8 @@ public struct PaletteQuery: Hashable, Sendable {
         let lower = token.lowercased()
         guard lower.hasPrefix("brain:") else { return nil }
         let name = String(lower.dropFirst("brain:".count))
-        return Brain(rawValue: name)
+        guard let brain = Brain(rawValue: name), brain.isGemini else { return nil }
+        return brain
     }
 
     private static func parseFrom(_ token: String) -> String? {
@@ -337,7 +338,7 @@ public enum PaletteSuggester {
                 PaletteSuggestion(title: "yesterday", subtitle: "Jump to yesterday", completion: "yesterday"),
                 PaletteSuggestion(title: "last friday", subtitle: "Jump to last Friday", completion: "last friday"),
             ]
-            for brain in Brain.allCases {
+            for brain in Brain.geminiBrains {
                 items.append(
                     PaletteSuggestion(
                         title: "brain:\(brain.rawValue)",
@@ -377,7 +378,7 @@ public enum PaletteSuggester {
             let filter = lowerTrailing.hasPrefix("brain:")
                 ? String(lowerTrailing.dropFirst("brain:".count))
                 : ""
-            for brain in Brain.allCases where filter.isEmpty || brain.rawValue.hasPrefix(filter) {
+            for brain in Brain.geminiBrains where filter.isEmpty || brain.rawValue.hasPrefix(filter) {
                 let token = "brain:\(brain.rawValue)"
                 if token != lowerTrailing {
                     results.append(
