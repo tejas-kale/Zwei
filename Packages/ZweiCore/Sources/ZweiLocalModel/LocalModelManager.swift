@@ -1,15 +1,28 @@
 import CryptoKit
 import Foundation
 
-/// Where this device's Private model is in its life: `notDownloaded → downloading(progress) → downloaded`, with
-/// `failed(reason)` when a download stops short.
+/// Where this device's Private model is in its life: `notDownloaded → downloading(progress) → downloaded`, then
+/// `downloaded → loading → loaded` and back to `downloaded` when unloaded, with `failed(reason)` when a download stops
+/// short or a load fails.
 public enum LocalModelState: Sendable, Hashable {
     case notDownloaded
     case downloading(LocalDownloadProgress)
-    /// The weights are on the device and verified; `bytes` is the space they take.
+    /// The weights are on the device and verified, not in memory; `bytes` is the space they take.
     case downloaded(bytes: Int64)
-    /// The download stopped; Retry resumes it.
+    /// The weights are being read into memory ("warming up").
+    case loading(bytes: Int64)
+    /// The weights are in memory, ready to reply.
+    case loaded(bytes: Int64)
+    /// The download stopped (Retry resumes it), or the weights failed to load (the next load tries again).
     case failed(LocalModelFailure)
+
+    /// The downloaded weights' size, while they are on the device.
+    public var downloadedBytes: Int64? {
+        switch self {
+        case .downloaded(let bytes), .loading(let bytes), .loaded(let bytes): bytes
+        default: nil
+        }
+    }
 }
 
 /// How far a download has got, across all of the model's files.
@@ -34,6 +47,8 @@ public enum LocalModelFailure: Sendable, Hashable {
     case verificationFailed(file: String)
     /// The connection or the server failed.
     case downloadFailed(String)
+    /// The downloaded weights couldn't be read into memory (not enough memory, missing or damaged files).
+    case loadFailed(String)
 
     /// The reason in a sentence, for Settings.
     public var message: String {
@@ -45,6 +60,8 @@ public enum LocalModelFailure: Sendable, Hashable {
             return "\(file) didn't match the published checksum, so it was discarded."
         case .downloadFailed(let reason):
             return "The download stopped: \(reason)"
+        case .loadFailed(let reason):
+            return "The model couldn't load: \(reason)"
         }
     }
 }
@@ -78,33 +95,163 @@ public final class LocalModelManager {
 
     private nonisolated static let manifestName = ".zwei-manifest.json"
 
+    // Loading
+    private let loader: (any LocalModelLoader)?
+    private let clock: any Clock<Duration>
+    private let idleTimeout: Duration
+    private var loadingTask: Task<Void, any Error>?
+    private var idleTimer: Task<Void, Never>?
+    /// Private calls running now; the idle countdown starts when the last one ends.
+    private var callsInFlight = 0
+
+    /// How long the model stays in memory without a Private Turn before it is unloaded.
+    public nonisolated static let defaultIdleTimeout: Duration = .seconds(15 * 60)
+
     /// - Parameters:
     ///   - safetyMargin: Free space to leave on top of the download itself.
     ///   - freeSpace: The space available on the volume holding a URL (the system's figure by default).
+    ///   - loader: Reads the downloaded weights into memory and frees them (the device's runtime).
+    ///   - clock: Times the idle unload.
+    ///   - idleTimeout: How long the model stays loaded with no Private call.
     public init(
         repository: LocalModelRepository, folder: URL, downloader: any LocalModelDownloader,
         safetyMargin: Int64 = 1_000_000_000,
-        freeSpace: @escaping @Sendable (URL) throws -> Int64 = LocalModelManager.volumeFreeSpace
+        freeSpace: @escaping @Sendable (URL) throws -> Int64 = LocalModelManager.volumeFreeSpace,
+        loader: (any LocalModelLoader)? = nil,
+        clock: any Clock<Duration> = ContinuousClock(),
+        idleTimeout: Duration = LocalModelManager.defaultIdleTimeout
     ) {
         self.repository = repository
         self.folder = folder
         self.downloader = downloader
         self.safetyMargin = safetyMargin
         self.freeSpace = freeSpace
+        self.loader = loader
+        self.clock = clock
+        self.idleTimeout = idleTimeout
         state = Self.installedBytes(in: folder, repository: repository).map { .downloaded(bytes: $0) } ?? .notDownloaded
     }
 
-    /// This device's manager: its Private model, from Hugging Face, into ``LocalModelFolder/standard()``.
+    /// This device's manager: its Private model, from Hugging Face, into ``LocalModelFolder/standard()``, loaded by
+    /// `loader`.
     public static func standard(
-        downloader: any LocalModelDownloader = HuggingFaceDownloader()
+        downloader: any LocalModelDownloader = HuggingFaceDownloader(), loader: (any LocalModelLoader)? = nil
     ) throws -> LocalModelManager {
-        LocalModelManager(repository: .private, folder: try LocalModelFolder.standard().url, downloader: downloader)
+        LocalModelManager(
+            repository: .private, folder: try LocalModelFolder.standard().url, downloader: downloader, loader: loader)
     }
 
-    /// Whether the weights are downloaded and verified: what the Private toggle needs.
+    /// Whether the weights are downloaded and verified: what the Private toggle needs. Still true after a failed
+    /// load, so the next send can try again.
     public var isModelAvailable: Bool {
-        if case .downloaded = state { return true }
+        if state.downloadedBytes != nil { return true }
+        if case .failed(.loadFailed) = state { return true }
         return false
+    }
+
+    // MARK: Loading
+
+    /// Starts reading the weights into memory ("warming up"), as Private is switched on. A send meanwhile waits for
+    /// the load (``prepareForCall()``).
+    public func warmUp() {
+        guard isModelAvailable, let task = startLoading() else { return }
+        Task { try? await task.value }
+    }
+
+    /// Loads the weights if they aren't in memory, joining a load already under way. Throws the load's failure,
+    /// which also becomes ``state``.
+    public func load() async throws {
+        try await startLoading()?.value
+    }
+
+    /// Starts a load (``state`` becomes `loading` at once), or returns the one under way; `nil` when loaded.
+    private func startLoading() -> Task<Void, any Error>? {
+        if case .loaded = state { return nil }
+        if let loadingTask { return loadingTask }
+        let loader = loader
+        let bytes = Self.installedBytes(in: folder, repository: repository)
+        if let bytes { state = .loading(bytes: bytes) }
+        let task = Task {
+            // A cancelled load was already let go by ``unload()``; a newer one may be under way.
+            defer { if !Task.isCancelled { self.loadingTask = nil } }
+            guard let loader, let bytes else {
+                let failure = LocalModelFailure.loadFailed("its files are missing. Download it again in Settings.")
+                self.state = .failed(failure)
+                throw LocalModelError(failure.message)
+            }
+            do {
+                try await loader.load()
+                if Task.isCancelled {
+                    // Unloaded while loading: don't keep what the load read in.
+                    await loader.unload()
+                    throw CancellationError()
+                }
+                self.state = .loaded(bytes: bytes)
+                self.restartIdleTimer()
+            } catch where Task.isCancelled {
+                // ``unload()`` set the state.
+                throw LocalModelError("The local model was unloaded before it finished loading.")
+            } catch {
+                let failure = LocalModelFailure.loadFailed(Self.describe(error))
+                self.state = .failed(failure)
+                throw LocalModelError(failure.message)
+            }
+        }
+        loadingTask = task
+        return task
+    }
+
+    /// Frees the weights' memory now, as Private is switched off.
+    public func unload() async {
+        idleTimer?.cancel()
+        idleTimer = nil
+        loadingTask?.cancel()
+        loadingTask = nil
+        let wasInMemory: Bool
+        switch state {
+        case .loading, .loaded: wasInMemory = true
+        default: wasInMemory = false
+        }
+        guard wasInMemory, let loader else { return }
+        await loader.unload()
+        state = Self.installedBytes(in: folder, repository: repository).map { .downloaded(bytes: $0) } ?? .notDownloaded
+    }
+
+    /// Readies the model for one Private call: loads it (silently, if the idle unload took it out) and holds off the
+    /// idle unload until ``callFinished()``.
+    public func prepareForCall() async throws {
+        callsInFlight += 1
+        idleTimer?.cancel()
+        idleTimer = nil
+        do {
+            try await load()
+        } catch {
+            callFinished()
+            throw error
+        }
+    }
+
+    /// Marks a Private call as over; the idle countdown starts once none is running.
+    public func callFinished() {
+        callsInFlight = max(0, callsInFlight - 1)
+        restartIdleTimer()
+    }
+
+    private func restartIdleTimer() {
+        idleTimer?.cancel()
+        idleTimer = nil
+        guard callsInFlight == 0, case .loaded = state else { return }
+        let clock = clock
+        let timeout = idleTimeout
+        idleTimer = Task { [weak self] in
+            do { try await clock.sleep(for: timeout) } catch { return }
+            await self?.unloadWhenIdle()
+        }
+    }
+
+    private func unloadWhenIdle() async {
+        guard callsInFlight == 0 else { return }
+        await unload()
     }
 
     /// Downloads the model, resuming whatever is already on disk, and returns when it is downloaded, has failed or
@@ -113,6 +260,14 @@ public final class LocalModelManager {
         if let running {
             await running.value
             return
+        }
+        if case .failed(.loadFailed) = state {
+            // The weights failed to load: still there means downloaded (the next load tries again), else fetch them.
+            if let bytes = Self.installedBytes(in: folder, repository: repository) {
+                state = .downloaded(bytes: bytes)
+                return
+            }
+            state = .notDownloaded
         }
         if isModelAvailable { return }
         let task = Task { await self.run() }
@@ -134,6 +289,7 @@ public final class LocalModelManager {
     @discardableResult
     public func delete() async -> Int64 {
         if running != nil { await cancel() }
+        await unload()
         let freed = Self.bytesOnDisk(in: folder)
         try? FileManager.default.removeItem(at: folder)
         state = .notDownloaded

@@ -1,5 +1,16 @@
 import Foundation
 
+/// Puts a model's weights into memory and takes them out again: what ``LocalModelManager`` drives so the model stays
+/// in memory only while it's in use.
+public protocol LocalModelLoader: Sendable {
+    /// Loads the weights into memory. Does nothing when already loaded. A runtime's `generate` loads on demand too,
+    /// so calling this first only moves the wait earlier (warming up).
+    func load() async throws
+
+    /// Frees the weights' memory. The next load reads them again.
+    func unload() async
+}
+
 /// A model that runs on this device: the Private Brain's engine.
 ///
 /// The seam between Zwei and on-device inference. Its API uses Zwei's types only, so nothing outside the MLX adapter
@@ -8,14 +19,7 @@ import Foundation
 ///
 /// Stopping a reply is cancelling the task that iterates ``generate(_:)``'s stream: the runtime must end generation
 /// promptly when the stream terminates.
-public protocol LocalModelRuntime: Sendable {
-    /// Loads the weights into memory. Does nothing when already loaded. ``generate(_:)`` loads on demand too, so
-    /// calling this first only moves the wait earlier (warming up).
-    func load() async throws
-
-    /// Frees the weights' memory. The next ``generate(_:)`` loads them again.
-    func unload() async
-
+public protocol LocalModelRuntime: LocalModelLoader {
     /// Generates a reply to `prompt`, streaming its text as it is produced and ending with the call's token usage.
     func generate(_ prompt: LocalPrompt) -> AsyncThrowingStream<LocalGenerationEvent, any Error>
 }
