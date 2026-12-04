@@ -85,13 +85,13 @@ public final class Decision1Router: BrainRouter, Sendable {
         baseURL: URL = GeminiProvider.defaultBaseURL,
         session: URLSession = .shared,
         timeout: TimeInterval = 10,
-        availableBrains: [Brain] = Brain.allCases
+        availableBrains: [Brain] = Brain.geminiBrains
     ) {
         self.apiKey = apiKey
         self.endpoint = baseURL.appendingPathComponent("decisions")
         self.session = session
         self.timeout = timeout
-        self.availableBrains = availableBrains
+        self.availableBrains = availableBrains.filter(\.isGemini)
     }
 
     public func route(message: String, recentEntries: [SourceEntry]) async throws -> Brain {
@@ -161,6 +161,8 @@ public final class Decision1Router: BrainRouter, Sendable {
             case .neon:
                 map[brain.modelID] =
                     "Complex analysis, deep reasoning, hard debugging, architecture or nuanced synthesis."
+            case .private:
+                continue
             }
         }
         return map

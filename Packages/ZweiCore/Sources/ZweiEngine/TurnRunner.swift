@@ -420,20 +420,21 @@ public actor TurnRunner {
     }
 
     // The runner owns retrying, so the kit must surface a failed call at once. Partial replies commit (and so stream
-    // to views) every 50 ms. While warm, context may grow to `warmMaxTokens` (~128K) before automatic compaction;
-    // every compaction keeps `keepRecentTokens` (~16K) word for word.
+    // to views) every 50 ms. Each Brain has its own working-context budget (`maxTokens` and `keepRecentTokens`).
     static func kitSettings(
         for policy: WorkingContextPolicy,
+        brain: Brain = .hydrogen,
         keepRecentOverride: Int? = nil
     ) -> Settings {
-        let reserveTokens = max(16_384, GeminiProvider.contextWindow - policy.warmMaxTokens)
+        let budget = policy.budget(for: brain)
+        let reserveTokens = max(16_384, GeminiProvider.contextWindow - budget.maxTokens)
         return Settings(
             stream: Settings.Stream(maxRetries: 0),
             retry: Settings.Retry(enabled: false),
             compaction: Settings.Compaction(
                 enabled: true,
                 reserveTokens: reserveTokens,
-                keepRecentTokens: keepRecentOverride ?? policy.keepRecentTokens,
+                keepRecentTokens: keepRecentOverride ?? budget.keepRecentTokens,
                 backgroundTokens: 0
             ),
             progress: Settings.Progress(partialInterval: .milliseconds(50))
@@ -569,7 +570,8 @@ public actor TurnRunner {
             let recent = (try? source.page(before: message.id, limit: Decision1Router.defaultRecentEntriesLimit)) ?? []
             let routeStart = ContinuousClock.now
             do {
-                initialBrain = try await router.route(message: message.text, recentEntries: recent)
+                let routed = try await router.route(message: message.text, recentEntries: recent)
+                initialBrain = routed.isGemini ? routed : .hydrogen
                 activityRecorder?.recordRoutingCall(
                     turn: message.id,
                     latencyMs: ActivityRecorder.elapsedMs(since: routeStart),

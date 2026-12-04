@@ -127,7 +127,7 @@ struct SpendView: View {
 
     private func brainBreakdownSection(summary: SpendSummary) -> some View {
         Section("By Brain") {
-            ForEach(Brain.allCases, id: \.self) { brain in
+            ForEach(Brain.geminiBrains, id: \.self) { brain in
                 LabeledContent {
                     Text(SpendFormatter.estimatedUSD(summary.byBrain[brain] ?? 0))
                         .monospacedDigit()
@@ -178,7 +178,7 @@ struct SpendView: View {
                     HStack(spacing: 8) {
                         Picker("Brain", selection: $selectedBrain) {
                             Text("All Brains").tag(Brain?.none)
-                            ForEach(Brain.allCases, id: \.self) { brain in
+                            ForEach(Brain.geminiBrains, id: \.self) { brain in
                                 Text(brain.displayName).tag(Brain?.some(brain))
                             }
                         }

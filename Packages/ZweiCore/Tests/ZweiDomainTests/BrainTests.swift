@@ -7,13 +7,51 @@ import ZweiDomain
         #expect(Brain.lite.stepUpChain == [.lite, .hydrogen, .neon])
         #expect(Brain.hydrogen.stepUpChain == [.hydrogen, .neon])
         #expect(Brain.neon.stepUpChain == [.neon, .hydrogen])
+        #expect(Brain.private.stepUpChain == [.private])
+        for brain in Brain.geminiBrains {
+            #expect(!brain.stepUpChain.contains(.private))
+        }
     }
 
     @Test func brainInitialisesFromModelID() {
         #expect(Brain(modelID: "gemini-3.5-flash-lite") == .lite)
         #expect(Brain(modelID: "gemini-4-hydrogen") == .hydrogen)
         #expect(Brain(modelID: "gemini-4-neon") == .neon)
+        #expect(Brain(modelID: "unsloth/Qwen4-35B-A3B-MLX-4bit") == .private)
+        #expect(Brain(modelID: "mlx-community/Qwen3.5-4B-MLX-4bit") == .private)
         #expect(Brain(modelID: "unknown-model") == nil)
+    }
+
+    @Test func privateBrainUsesLocalProviderAndPlatformModelID() {
+        #expect(Brain.private.displayName == "Private")
+        #expect(Brain.private.provider == Brain.localProvider)
+        #expect(Brain.private.provider != Brain.provider)
+        #expect(Brain.geminiBrains == [.lite, .hydrogen, .neon])
+        #expect(!Brain.geminiBrains.contains(.private))
+
+        #if os(macOS)
+            #expect(Brain.private.modelID == "unsloth/Qwen4-35B-A3B-MLX-4bit")
+        #else
+            #expect(Brain.private.modelID == "mlx-community/Qwen3.5-4B-MLX-4bit")
+        #endif
+
+        #expect(Brain.private.model.brain == .private)
+        #expect(ModelID(provider: Brain.localProvider, model: "unsloth/Qwen4-35B-A3B-MLX-4bit").brain == .private)
+        #expect(ModelID(provider: Brain.localProvider, model: "mlx-community/Qwen3.5-4B-MLX-4bit").brain == .private)
+        #expect(ModelID(provider: Brain.provider, model: Brain.private.modelID).brain == nil)
+        #expect(ModelBucket(brain: .private) == nil)
+        #expect(GeminiPricing.estimateCostUSD(brain: .private, inputTokens: 10_000, outputTokens: 2_000) == 0)
+    }
+
+    @Test func paletteExcludesPrivateBrainForNow() {
+        let parsed = PaletteQuery.parse("brain:private")
+        #expect(parsed.brain == nil)
+
+        let emptySuggestions = PaletteSuggester.suggestions(for: "")
+        #expect(!emptySuggestions.contains(where: { $0.title == "brain:private" }))
+
+        let brainSuggestions = PaletteSuggester.suggestions(for: "brain:")
+        #expect(brainSuggestions.map(\.title) == ["brain:lite", "brain:hydrogen", "brain:neon"])
     }
 
     @Test func turnMetadataOriginLabelsMatchSpec() {

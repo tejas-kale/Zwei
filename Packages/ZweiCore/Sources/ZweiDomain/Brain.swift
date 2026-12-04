@@ -1,6 +1,6 @@
 import Foundation
 
-/// Which model wrote a reply: the provider (`google`) and its model id (for example `gemini-4-hydrogen`).
+/// Which model wrote a reply: the provider (`google` or `mlx`) and its model id (for example `gemini-4-hydrogen`).
 public struct ModelID: Hashable, Codable, Sendable, CustomStringConvertible {
     public var provider: String
     public var model: String
@@ -13,10 +13,14 @@ public struct ModelID: Hashable, Codable, Sendable, CustomStringConvertible {
     public var description: String { "\(provider)/\(model)" }
 
     /// The Brain this model is, if it is one.
-    public var brain: Brain? { Brain.allCases.first { $0.model == self } }
+    public var brain: Brain? {
+        guard let matched = Brain(modelID: model), matched.provider == provider else { return nil }
+        return matched
+    }
 }
 
-/// One of the three Gemini models that can run a Turn. One Brain runs the whole Turn.
+/// One of the four models that can run a Turn: three on Gemini (Lite, Hydrogen, Neon) and Private on-device.
+/// One Brain runs the whole Turn.
 public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
     /// Quick replies.
     case lite
@@ -24,42 +28,79 @@ public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
     case hydrogen
     /// Hard ones.
     case neon
+    /// Local on-device model, chosen only by the per-device Private toggle.
+    case `private`
 
-    /// The kit provider id every Brain is served under.
+    /// The three Gemini Brains: the ones Routing, Step-up and Spend range over.
+    public static let geminiBrains: [Brain] = [.lite, .hydrogen, .neon]
+
+    /// The kit provider id for Gemini Brains.
     public static let provider = "google"
 
-    /// The Gemini model id.
+    /// The kit provider id for local on-device Brains.
+    public static let localProvider = "mlx"
+
+    /// The Private model id used on macOS.
+    public static let macOSPrivateModelID = "unsloth/Qwen4-35B-A3B-MLX-4bit"
+
+    /// The Private model id used on iOS.
+    public static let iOSPrivateModelID = "mlx-community/Qwen3.5-4B-MLX-4bit"
+
+    /// Whether this Brain runs on Gemini (rather than locally on the device).
+    public var isGemini: Bool { self != .private }
+
+    /// The kit provider id this Brain is served under.
+    public var provider: String {
+        switch self {
+        case .lite, .hydrogen, .neon: Self.provider
+        case .private: Self.localProvider
+        }
+    }
+
+    /// The provider model id for this Brain on the current platform.
     public var modelID: String {
         switch self {
         case .lite: "gemini-3.5-flash-lite"
         case .hydrogen: "gemini-4-hydrogen"
         case .neon: "gemini-4-neon"
+        case .private:
+            #if os(macOS)
+                Self.macOSPrivateModelID
+            #else
+                Self.iOSPrivateModelID
+            #endif
         }
     }
 
-    public var model: ModelID { ModelID(provider: Self.provider, model: modelID) }
+    public var model: ModelID { ModelID(provider: provider, model: modelID) }
 
     public var displayName: String {
         switch self {
         case .lite: "Lite"
         case .hydrogen: "Hydrogen"
         case .neon: "Neon"
+        case .private: "Private"
         }
     }
 
-    /// Maps a Gemini model id (for example `gemini-4-hydrogen`) back to its Brain.
+    /// Maps a model id (for example `gemini-4-hydrogen` or either platform's Private model id) back to its Brain.
     public init?(modelID: String) {
+        if modelID == Self.macOSPrivateModelID || modelID == Self.iOSPrivateModelID {
+            self = .private
+            return
+        }
         guard let matched = Self.allCases.first(where: { $0.modelID == modelID }) else { return nil }
         self = matched
     }
 
     /// This Brain followed by the Brains it steps up to when a call fails before any output or tool call:
-    /// Lite → Hydrogen → Neon, Hydrogen → Neon, Neon → Hydrogen.
+    /// Lite → Hydrogen → Neon, Hydrogen → Neon, Neon → Hydrogen. Private never steps up.
     public var stepUpChain: [Brain] {
         switch self {
         case .lite: [.lite, .hydrogen, .neon]
         case .hydrogen: [.hydrogen, .neon]
         case .neon: [.neon, .hydrogen]
+        case .private: [.private]
         }
     }
 }

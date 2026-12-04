@@ -52,7 +52,7 @@ public final class ScriptedProvider: Sendable {
 
     /// - Parameters:
     ///   - id: The provider id, for example `google`.
-    ///   - models: Its model ids, for example the Brains' (`Brain.allCases.map(\.modelID)`).
+    ///   - models: Its model ids, for example the Gemini Brains' (`Brain.geminiBrains.map(\.modelID)`).
     ///   - tokensPerSecond: Paces streaming in real time. Unpaced text arrives in one commit, with no deltas, so the
     ///     default paces it quickly enough for tests yet slowly enough to stream. Lower it to stop a reply mid-stream.
     public init(id: String, models: [String], tokensPerSecond: Double? = 200) {

@@ -527,7 +527,8 @@ public actor WorkflowRunner {
         }
 
         let brain: Brain
-        if let pinned = workflow.pinnedBrain {
+        // Runs use Gemini Brains only: a Private pin (synced from elsewhere) is routed like no pin.
+        if let pinned = workflow.pinnedBrain, pinned.isGemini {
             brain = pinned
         } else {
             let startedAt = configuration.clock()
@@ -551,7 +552,7 @@ public actor WorkflowRunner {
                 reference: .run(runID), estimatedCostUSD: 0,
                 latencyMs: ActivityRecorder.elapsedMs(since: start), outcome: outcome))
             if let routingStop { return .failed(routingStop) }
-            brain = routed == .neon ? .hydrogen : routed
+            brain = routed == .neon || !routed.isGemini ? .hydrogen : routed
         }
 
         do {

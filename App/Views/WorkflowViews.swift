@@ -277,7 +277,7 @@ private struct WorkflowEditor: View {
                 }
                 Picker("Brain", selection: $workflow.pinnedBrain) {
                     Text("Auto · Lite or Hydrogen").tag(Brain?.none)
-                    ForEach(Brain.allCases, id: \.self) { brain in Text(brain.displayName).tag(Optional(brain)) }
+                    ForEach(Brain.geminiBrains, id: \.self) { brain in Text(brain.displayName).tag(Optional(brain)) }
                 }
             }
         }

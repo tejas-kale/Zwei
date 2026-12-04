@@ -75,13 +75,42 @@ import ZweiSource
             TurnRunner.Configuration(source: source, providers: .scripted([gemini])))
         defer { Task { try? await engine.close() } }
 
-        for brain in Brain.allCases {
+        for brain in Brain.geminiBrains {
             let msg = try await engine.send("Hello \(brain.displayName)", force: brain)
             let reply = try await waitForReply(to: msg.id, in: source)
             #expect(reply.status == .complete)
             #expect(reply.author == brain.model)
             #expect(await engine.currentWorkingThinkingLevel() == "medium")
         }
+    }
+
+    @Test func workingContextBudgetIsPerBrainWithPlatformPrivateDefaults() {
+        let defaultPolicy = WorkingContextPolicy()
+        for brain in Brain.geminiBrains {
+            let budget = defaultPolicy.budget(for: brain)
+            #expect(budget.maxTokens == 128_000)
+            #expect(budget.keepRecentTokens == 16_000)
+        }
+
+        let privateBudget = defaultPolicy.budget(for: .private)
+        #if os(macOS)
+            #expect(privateBudget.maxTokens == 32_000)
+            #expect(privateBudget.keepRecentTokens == 8_000)
+        #else
+            #expect(privateBudget.maxTokens == 8_000)
+            #expect(privateBudget.keepRecentTokens == 2_000)
+        #endif
+
+        let customPolicy = WorkingContextPolicy(
+            budgets: [
+                .lite: .init(maxTokens: 64_000, keepRecentTokens: 8_000),
+                .hydrogen: .init(maxTokens: 128_000, keepRecentTokens: 16_000),
+                .neon: .init(maxTokens: 128_000, keepRecentTokens: 16_000),
+                .private: .init(maxTokens: 16_000, keepRecentTokens: 4_000),
+            ]
+        )
+        #expect(customPolicy.budget(for: .lite) == .init(maxTokens: 64_000, keepRecentTokens: 8_000))
+        #expect(customPolicy.budget(for: .private) == .init(maxTokens: 16_000, keepRecentTokens: 4_000))
     }
 
     // MARK: 2. Cold detection policy (unit + engine)

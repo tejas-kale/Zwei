@@ -24,11 +24,12 @@ public enum ModelBucket: String, Hashable, Codable, Sendable, CaseIterable {
     case neon
     case routing
 
-    public init(brain: Brain) {
+    public init?(brain: Brain) {
         switch brain {
         case .lite: self = .lite
         case .hydrogen: self = .hydrogen
         case .neon: self = .neon
+        case .private: return nil
         }
     }
 
@@ -119,6 +120,8 @@ public enum GeminiPricing {
             Rates(inputPerMillionUSD: 0.50, cachedInputPerMillionUSD: 0.125, outputPerMillionUSD: 3.00)
         case .neon:
             Rates(inputPerMillionUSD: 1.25, cachedInputPerMillionUSD: 0.3125, outputPerMillionUSD: 10.00)
+        case .private:
+            Rates(inputPerMillionUSD: 0, cachedInputPerMillionUSD: 0, outputPerMillionUSD: 0)
         }
     }
 

@@ -430,7 +430,7 @@ struct ChatView: View {
                 }
             }
             Divider()
-            ForEach(Brain.allCases, id: \.self) { brain in
+            ForEach(Brain.geminiBrains, id: \.self) { brain in
                 Button {
                     forcedBrain = brain
                 } label: {

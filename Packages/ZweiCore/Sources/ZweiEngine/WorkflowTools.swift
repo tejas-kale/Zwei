@@ -42,7 +42,7 @@ public enum WorkflowTools {
                     prompt: nonEmpty(arguments["prompt"]) ?? previous?.prompt ?? "",
                     schedule: WorkflowSchedule(hour: hour, minute: minute, weekdays: parseDays(arguments["days"] ?? "")),
                     connectors: parseConnectors(arguments["connectors"] ?? ""),
-                    pinnedBrain: Brain(rawValue: (arguments["brain"] ?? "").lowercased()),
+                    pinnedBrain: Brain(rawValue: (arguments["brain"] ?? "").lowercased()).flatMap { $0.isGemini ? $0 : nil },
                     isPaused: previous?.isPaused ?? false)
                 let draft = try source.append(
                     NewEntry(
@@ -79,7 +79,7 @@ public enum WorkflowTools {
                     name: nonEmpty(arguments["name"]) ?? previous?.name ?? "Workflow",
                     prompt: nonEmpty(arguments["prompt"]) ?? previous?.prompt ?? "",
                     connectors: parseConnectors(arguments["connectors"] ?? ""),
-                    pinnedBrain: Brain(rawValue: (arguments["brain"] ?? "").lowercased()),
+                    pinnedBrain: Brain(rawValue: (arguments["brain"] ?? "").lowercased()).flatMap { $0.isGemini ? $0 : nil },
                     isPaused: previous?.isPaused ?? false, watch: spec)
                 let draft = try source.append(NewEntry(kind: .workflowDraft, target: context.turn, text: describe(workflow),
                     workflow: WorkflowDraftPayload(workflow: workflow, previewItems: previews)))

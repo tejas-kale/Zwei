@@ -1457,7 +1457,7 @@ extension AppModel {
     /// A model on in-memory Source and a scripted fake Gemini, for previews.
     static func preview() -> AppModel {
         let model = AppModel(geminiKeyStore: InMemoryGeminiKeyStore(initial: "preview"))
-        let gemini = ScriptedProvider(id: Brain.provider, models: Brain.allCases.map(\.modelID), tokensPerSecond: 30)
+        let gemini = ScriptedProvider(id: Brain.provider, models: Brain.geminiBrains.map(\.modelID), tokensPerSecond: 30)
         gemini.script(.text("Here is a streamed answer from the fake Hydrogen."))
         Task {
             await model.start(

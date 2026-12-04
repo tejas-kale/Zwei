@@ -31,10 +31,38 @@ public enum ColdReason: Hashable, Sendable {
 
 /// Policy for working context growth, Core placement, cold detection and compaction (§3.7–3.9).
 public struct WorkingContextPolicy: Sendable {
+    /// Maximum context tokens and verbatim tail kept on compaction for one Brain.
+    public struct Budget: Hashable, Sendable {
+        public var maxTokens: Int
+        public var keepRecentTokens: Int
+
+        public init(maxTokens: Int, keepRecentTokens: Int) {
+            self.maxTokens = maxTokens
+            self.keepRecentTokens = keepRecentTokens
+        }
+    }
+
     /// Maximum context size while Gemini's implicit cache is warm (~128K tokens).
     public static let defaultWarmMaxTokens = 128_000
     /// Verbatim tail kept word for word on every compaction (~16K tokens).
     public static let defaultKeepRecentTokens = 16_000
+    /// Default working-context budget for Gemini Brains (~128K max, ~16K verbatim tail).
+    public static let defaultGeminiBudget = Budget(
+        maxTokens: defaultWarmMaxTokens,
+        keepRecentTokens: defaultKeepRecentTokens
+    )
+    /// Default working-context budget for the Private Brain on macOS (32K max, 8K verbatim tail).
+    public static let macOSPrivateBudget = Budget(maxTokens: 32_000, keepRecentTokens: 8_000)
+    /// Default working-context budget for the Private Brain on iOS (8K max, 2K verbatim tail).
+    public static let iOSPrivateBudget = Budget(maxTokens: 8_000, keepRecentTokens: 2_000)
+    /// Default working-context budget for the Private Brain on the current platform.
+    public static var defaultPrivateBudget: Budget {
+        #if os(macOS)
+            macOSPrivateBudget
+        #else
+            iOSPrivateBudget
+        #endif
+    }
     /// Default cache-idle threshold (~60 minutes).
     public static let defaultCacheIdleThreshold: TimeInterval = 60 * 60
     /// Minimum cached-token fraction before the last response counts as "almost no cached tokens" (10%).
@@ -42,8 +70,21 @@ public struct WorkingContextPolicy: Sendable {
     /// Minimum total input tokens before low-cache-hit detection applies (Gemini's implicit cache minimum).
     public static let defaultMinTokensForCacheCheck: Int = 1_024
 
+    public static func defaultBudgets(
+        gemini: Budget = defaultGeminiBudget,
+        private privateBudget: Budget = defaultPrivateBudget
+    ) -> [Brain: Budget] {
+        [
+            .lite: gemini,
+            .hydrogen: gemini,
+            .neon: gemini,
+            .private: privateBudget,
+        ]
+    }
+
     public var warmMaxTokens: Int
     public var keepRecentTokens: Int
+    public var budgets: [Brain: Budget]
     public var cacheIdleThreshold: @Sendable () -> TimeInterval
     public var corePlacement: @Sendable () -> CorePlacement
     public var minCachedTokenRatio: Double
@@ -52,6 +93,7 @@ public struct WorkingContextPolicy: Sendable {
     public init(
         warmMaxTokens: Int = defaultWarmMaxTokens,
         keepRecentTokens: Int = defaultKeepRecentTokens,
+        budgets: [Brain: Budget]? = nil,
         cacheIdleThreshold: @escaping @Sendable () -> TimeInterval = { defaultCacheIdleThreshold },
         corePlacement: @escaping @Sendable () -> CorePlacement = { .default },
         minCachedTokenRatio: Double = defaultMinCachedTokenRatio,
@@ -59,10 +101,28 @@ public struct WorkingContextPolicy: Sendable {
     ) {
         self.warmMaxTokens = warmMaxTokens
         self.keepRecentTokens = keepRecentTokens
+        self.budgets =
+            budgets
+            ?? Self.defaultBudgets(
+                gemini: Budget(maxTokens: warmMaxTokens, keepRecentTokens: keepRecentTokens)
+            )
         self.cacheIdleThreshold = cacheIdleThreshold
         self.corePlacement = corePlacement
         self.minCachedTokenRatio = minCachedTokenRatio
         self.minTokensForCacheCheck = minTokensForCacheCheck
+    }
+
+    /// Returns the working-context budget (maximum tokens and verbatim tail) for `brain`.
+    public func budget(for brain: Brain) -> Budget {
+        if let configured = budgets[brain] {
+            return configured
+        }
+        switch brain {
+        case .lite, .hydrogen, .neon:
+            return Budget(maxTokens: warmMaxTokens, keepRecentTokens: keepRecentTokens)
+        case .private:
+            return Self.defaultPrivateBudget
+        }
     }
 
     /// Evaluates whether the next Turn on `currentBrain` at `now` is cold relative to `previous`.

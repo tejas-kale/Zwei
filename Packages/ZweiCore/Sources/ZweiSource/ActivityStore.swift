@@ -385,7 +385,7 @@ public final class ActivityStore: Sendable {
         var byCategory: [SpendCategory: Double] = [:]
         for category in SpendCategory.allCases { byCategory[category] = 0 }
         var byBrain: [Brain: Double] = [:]
-        for brain in Brain.allCases { byBrain[brain] = 0 }
+        for brain in Brain.geminiBrains { byBrain[brain] = 0 }
         var routingTotal: Double = 0
         var grandTotal: Double = 0
 
