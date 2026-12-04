@@ -51,6 +51,43 @@ import ZweiSource
         #expect(reply.turn?.origin == .routed)
     }
 
+    @Test(arguments: [false, true])
+    func retryCanAnswerAfterThePrivateSessionLosesItsTask(useGemini: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try SourceStore.open(at: directory.appendingPathComponent("source.sqlite"), device: EngineHarness.device)
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(.text("Answered by Gemini."))
+        let local = ScriptedLocalModelRuntime(delay: .milliseconds(120))
+        local.script(.text("This stream will lose its stored task before settling."))
+        let harness = try await EngineHarness.make(
+            providers: [gemini], source: source,
+            callTimeout: CallTimeout(idle: .milliseconds(700), total: .seconds(2)), localModel: local)
+
+        let message = try await harness.engine.sendPrivately("Hello")
+        try await harness.waitForStreaming()
+        // Simulate the missing task reported by the Kit while the Private call is running.
+        try source.deleteKitConversations(keeping: -1)
+        let failure = try await harness.settledReply()
+        #expect(failure.status?.isRetryable == true)
+        #expect(gemini.requests.isEmpty)
+
+        if useGemini {
+            try await harness.engine.sendWithGemini()
+        } else {
+            local.script(.text("Answered privately."))
+            try await harness.engine.retryPrivately()
+        }
+        let answer = try await harness.settledReply(number: 2)
+        #expect(answer.target == message.id)
+        #expect(answer.text == (useGemini ? "Answered by Gemini." : "Answered privately."))
+        #expect(answer.status == .complete)
+        #expect(gemini.requests.count == (useGemini ? 1 : 0))
+        try? await harness.engine.close()
+        source.close()
+    }
+
     @Test func hungPrivateCallTimesOutAndShowsTheErrorWithoutCallingGemini() async throws {
         let gemini = ScriptedProvider.gemini()
         let local = ScriptedLocalModelRuntime()

@@ -238,11 +238,9 @@ public final class SourceStore: Sendable {
         return Set(ids.compactMap(UUID.init(uuidString:)).map(EntryID.init))
     }
 
-    /// Deletes the content rows (entries, submissions, tasks) of every kit conversation in this file but `keeping`,
-    /// so a rebuilt working state leaves nothing of the old one behind (ADR 0002: after Forget each device deletes
-    /// its kit conversation rows and rebuilds from the redacted Source). Does nothing when the kit's tables are not
-    /// in this file (an in-memory Source).
-    public func deleteKitConversations(keeping conversation: Int) throws {
+    /// Deletes kit content rows before rebuilding a working conversation from Source (ADR 0002).
+    /// Call only after closing the Kit session, which can still hold references to these rows.
+    public func deleteKitConversations(keeping conversation: Int? = nil) throws {
         try state.withLock { state in
             let db = try state.open()
             let prefix = Self.kitTablePrefix
@@ -252,7 +250,11 @@ public final class SourceStore: Sendable {
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [.text(name)]
                 ) { _ in true }
                 guard !exists.isEmpty else { continue }
-                try db.run("DELETE FROM \(name) WHERE conversation_id != ?", [.int(Int64(conversation))])
+                if let conversation {
+                    try db.run("DELETE FROM \(name) WHERE conversation_id != ?", [.int(Int64(conversation))])
+                } else {
+                    try db.run("DELETE FROM \(name)", [])
+                }
             }
         }
     }

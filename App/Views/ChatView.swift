@@ -1,6 +1,9 @@
 import SwiftUI
 import ZweiDomain
 import ZweiEngine
+#if os(macOS)
+    import AppKit
+#endif
 
 /// The Chat: one stream of Source with day separators and a floating composer. It opens on the newest page of
 /// Source and loads older pages as you scroll to the top.
@@ -20,7 +23,7 @@ struct ChatView: View {
     @State private var selectedEntryID: EntryID?
     @State private var highlightedEntryID: EntryID?
     @State private var visibleJump: AppModel.JumpRequest?
-    @State private var isOlderSpinnerVisible = false
+    @State private var isNearOlderHistory = false
     #if os(iOS)
         @State private var timeRevealOffset: CGFloat = 0
     #endif
@@ -45,19 +48,15 @@ struct ChatView: View {
 
     var body: some View {
         let timeline = model.timeline
+        let retryableReply = lastRetryableReply(in: timeline)
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         if model.hasOlder {
-                            // Keeps loading while the spinner stays in view: a page can add too little to push it
-                            // off screen, and visibility alone would not change again.
                             ProgressView()
                                 .frame(maxWidth: .infinity)
-                                .onScrollVisibilityChange { isOlderSpinnerVisible = $0 }
-                                .task(id: OlderPageKey(isVisible: isOlderSpinnerVisible, oldest: model.window.first?.id)) {
-                                    if isOlderSpinnerVisible { model.loadOlder() }
-                                }
+                                .accessibilityLabel("Loading older messages")
                         }
                         if timeline.entries.isEmpty && model.inFlight == nil {
                             emptyState
@@ -76,8 +75,8 @@ struct ChatView: View {
                                     isHighlighted: highlightedEntryID == entry.id,
                                     timeRevealOffset: currentTimeRevealOffset,
                                     loadItemContent: { model.itemContent(for: $0) },
-                                    canRetry: entry.id == lastRetryableReply(in: timeline) && !model.isReplying,
-                                    retry: { model.retry() },
+                                    canRetry: entry.id == retryableReply && model.canRetry(entry),
+                                    retry: { model.retry(privately: entry.author?.brain == .private ? true : nil) },
                                     sendWithGemini: { model.sendWithGemini() },
                                     openSettings: openSettings,
                                     showCalls: { inspectingTurnCalls = $0 },
@@ -140,6 +139,19 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 24)
+                }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top < geometry.containerSize.height * 1.5
+                } action: { _, nearTop in
+                    isNearOlderHistory = nearTop
+                }
+                .task(id: OlderPageKey(
+                    isNearTop: isNearOlderHistory, oldest: model.window.first?.id,
+                    jumpIsVisible: model.jumpRequest == nil || visibleJump == model.jumpRequest
+                )) {
+                    if isNearOlderHistory, model.jumpRequest == nil || visibleJump == model.jumpRequest {
+                        await model.loadOlder()
+                    }
                 }
                 .defaultScrollAnchor(.bottom)
                 .defaultScrollAnchor(model.jumpRequest == nil ? .bottom : .top, for: .initialOffset)
@@ -316,10 +328,11 @@ struct ChatView: View {
         timeline.needsYouPosts
     }
 
-    /// Reruns the older-page load whenever the spinner's visibility or the oldest loaded entry changes.
+    /// Prefetches again if a page leaves the reader near the start of the loaded history.
     private struct OlderPageKey: Hashable {
-        let isVisible: Bool
+        let isNearTop: Bool
         let oldest: EntryID?
+        let jumpIsVisible: Bool
     }
 
     /// A Turn's tool calls show as one line: at the first of them once the Turn has ended, and below the message (in
@@ -336,7 +349,7 @@ struct ChatView: View {
 
     private func firstToolCall(of entry: SourceEntry, in timeline: ChatTimeline) -> SourceEntry? {
         guard let turn = entry.target else { return entry }
-        return timeline.entries.first { $0.kind == .toolCall && $0.target == turn }
+        return timeline.toolCalls(for: turn).first
     }
 
     /// Every tool call of `entry`'s Turn with its results, when `entry` is a tool call.
@@ -353,7 +366,7 @@ struct ChatView: View {
     }
 
     private func toolCalls(forTurn turn: EntryID, in timeline: ChatTimeline) -> [ToolCallResults] {
-        timeline.entries.filter { $0.kind == .toolCall && $0.target == turn }.map {
+        timeline.toolCalls(for: turn).map {
             ToolCallResults(toolCall: $0, items: timeline.items(for: $0.id))
         }
     }
@@ -389,9 +402,17 @@ struct ChatView: View {
     #if os(macOS)
         private static let composerRadius: CGFloat = 14
         private static let composerVerticalPadding: CGFloat = 8
+        private static let composerControlHeight: CGFloat = 26
+        private static let sendButtonDiameter: CGFloat = 26
+        private static let composerFont = EntryRow.messageFont
+        private static let chipFont: Font = .caption.weight(.medium)
     #else
         private static let composerRadius: CGFloat = 20
-        private static let composerVerticalPadding: CGFloat = 10
+        private static let composerVerticalPadding: CGFloat = 4
+        private static let composerControlHeight: CGFloat = 44
+        private static let sendButtonDiameter: CGFloat = 34
+        private static let composerFont: Font = .callout
+        private static let chipFont: Font = .callout.weight(.medium)
     #endif
 
     private var composer: some View {
@@ -400,17 +421,21 @@ struct ChatView: View {
                 .focused($isComposerFocused)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
-                .font(EntryRow.messageFont)
+                .font(Self.composerFont)
                 .padding(.vertical, 4)
+                .frame(minHeight: Self.composerControlHeight)
                 #if os(macOS)
-                    // On the Mac, Return sends and Shift-Return adds a line. On the iPhone, Return adds a line and
-                    // the arrow button sends.
-                    .onSubmit(send)
+                    // Handle both keys here so AppKit's field submission can't send on Shift-Return.
                     .onKeyPress(keys: [.return], phases: .down) { press in
+                        guard press.modifiers.intersection([.command, .control, .option]).isEmpty,
+                            let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                            !editor.hasMarkedText()
+                        else { return .ignored }
                         if press.modifiers.contains(.shift) {
-                            return .ignored
+                            editor.insertNewlineIgnoringFieldEditor(nil)
+                        } else {
+                            send()
                         }
-                        send()
                         return .handled
                     }
                 #else
@@ -427,22 +452,14 @@ struct ChatView: View {
                 Button {
                     model.stop()
                 } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 26, height: 26)
-                        .background(ZweiTheme.accent, in: Circle())
+                    composerControl("stop.fill", enabled: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Stop")
                 .help("Stop")
             } else {
                 Button(action: send) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(canSend ? Color.white : Color.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(canSend ? ZweiTheme.accent : Color.secondary.opacity(0.15), in: Circle())
+                    composerControl("arrow.up", enabled: canSend)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
@@ -464,6 +481,16 @@ struct ChatView: View {
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 14)
+    }
+
+    private func composerControl(_ symbol: String, enabled: Bool) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: Self.sendButtonDiameter * 0.46, weight: .bold))
+            .foregroundStyle(enabled ? Color.white : Color.secondary)
+            .frame(width: Self.sendButtonDiameter, height: Self.sendButtonDiameter)
+            .background(enabled ? ZweiTheme.accent : Color.secondary.opacity(0.15), in: Circle())
+            .frame(width: Self.composerControlHeight, height: Self.composerControlHeight)
+            .contentShape(Rectangle())
     }
 
     /// The Brain chip: Auto or a forced Gemini Brain, and the device's Private toggle. While Private is on, the chip
@@ -511,7 +538,7 @@ struct ChatView: View {
             HStack(spacing: 4) {
                 if model.isPrivateActive {
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(ZweiTheme.brainColor(.private))
                 } else if let forcedBrain {
                     Circle()
@@ -519,13 +546,13 @@ struct ChatView: View {
                         .frame(width: 6, height: 6)
                 }
                 Text(model.isPrivateActive ? Brain.private.displayName : forcedBrain?.displayName ?? "Auto")
-                    .font(.caption.weight(.medium))
+                    .font(Self.chipFont)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 8, weight: .semibold))
             }
             .foregroundStyle(forcedBrain == nil && !model.isPrivateActive ? .secondary : .primary)
             .padding(.horizontal, 8)
-            .frame(height: 26)
+            .frame(minHeight: Self.composerControlHeight)
             .contentShape(Rectangle())
         }
         .menuStyle(.button)
@@ -777,26 +804,43 @@ struct EntryRow: View {
 
     @ViewBuilder private var status: some View {
         if let status = entry.status, status.isRetryable {
-            HStack(spacing: 8) {
+            let opensLocalSettings = if case .failed(let failure) = status {
+                failure.pointsToLocalModelSettings
+            } else {
+                false
+            }
+            VStack(alignment: .leading, spacing: 10) {
                 Text(Self.text(for: status)).font(.caption).foregroundStyle(.red)
-                if canRetry {
-                    Button("Retry", systemImage: "arrow.clockwise", action: retry)
-                        .font(.caption.weight(.medium))
-                        .buttonStyle(.plain)
-                    // A failed Private reply never goes to Google on its own; this is the explicit way there.
-                    if case .failed = status, entry.author?.brain == .private {
-                        Button("Send with Gemini", systemImage: "cloud", action: sendWithGemini)
-                            .font(.caption.weight(.medium))
-                            .buttonStyle(.plain)
+                    .fixedSize(horizontal: false, vertical: true)
+                if canRetry || opensLocalSettings {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            failureActions(status, opensLocalSettings: opensLocalSettings)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 8) {
+                            failureActions(status, opensLocalSettings: opensLocalSettings)
+                        }
                     }
                 }
-                // The model wouldn't load (memory, missing files): its Local model row says why.
-                if case .failed(let failure) = status, failure.pointsToLocalModelSettings {
-                    Button("Settings", systemImage: "gearshape", action: openSettings)
-                        .font(.caption.weight(.medium))
-                        .buttonStyle(.plain)
-                }
             }
+            .font(.callout)
+            .controlSize(.regular)
+            .buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder
+    private func failureActions(_ status: ReplyStatus, opensLocalSettings: Bool) -> some View {
+        if canRetry {
+            Button("Retry", systemImage: "arrow.clockwise", action: retry)
+                .buttonStyle(.borderedProminent)
+            if case .failed = status, entry.author?.brain == .private {
+                Button("Send with Gemini", systemImage: "cloud", action: sendWithGemini)
+            }
+        }
+        if opensLocalSettings {
+            Button("Settings", systemImage: "gearshape", action: openSettings)
         }
     }
 
