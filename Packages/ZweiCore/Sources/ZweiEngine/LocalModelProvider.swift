@@ -33,7 +33,7 @@ struct LocalRuntimeLanguageModel: LanguageModel {
 
     let runtime: any LocalModelRuntime
 
-    // Tool calling is declared because every Turn offers the Reader's tools; the runtime calls none of them yet (#95).
+    // The runtime renders the Turn's tools in the model's own format and passes its calls back (#97).
     var capabilities: LanguageModelCapabilities { LanguageModelCapabilities([.toolCalling]) }
     var executorConfiguration: LocalRuntimeExecutor.Configuration { LocalRuntimeExecutor.Configuration() }
 }
@@ -49,7 +49,9 @@ struct LocalRuntimeExecutor: LanguageModelExecutor {
         to request: LanguageModelExecutorGenerationRequest, model: LocalRuntimeLanguageModel,
         streamingInto channel: LanguageModelExecutorGenerationChannel
     ) async throws {
-        let prompt = Self.prompt(from: request.transcript, maxOutputTokens: request.generationOptions.maximumResponseTokens)
+        let tools = request.enabledToolDefinitions.map(Self.tool)
+        let prompt = Self.prompt(
+            from: request.transcript, tools: tools, maxOutputTokens: request.generationOptions.maximumResponseTokens)
         for try await event in model.runtime.generate(prompt) {
             try Task.checkCancellation()
             switch event {
@@ -57,6 +59,13 @@ struct LocalRuntimeExecutor: LanguageModelExecutor {
                 await channel.send(.response(action: .appendText(text, tokenCount: 1)))
             case .reasoning(let text):
                 await channel.send(.reasoning(action: .appendText(text, tokenCount: 1)))
+            case .toolCall(let call):
+                // A malformed call fails the request before it reaches the session, so it runs no tool (and no Write).
+                try Self.validate(call, offered: tools)
+                await channel.send(
+                    .toolCalls(
+                        action: .toolCall(
+                            id: call.id, name: call.name, action: .appendArguments(call.argumentsJSON, tokenCount: 1))))
             case .usage(let usage):
                 await channel.send(
                     .response(
@@ -67,22 +76,57 @@ struct LocalRuntimeExecutor: LanguageModelExecutor {
         }
     }
 
-    /// The transcript as a ``LocalPrompt``: instructions joined into the system text, prompts and responses as the
-    /// conversation. Tool calls and outputs are not offered to Private yet (#95), so none appear.
-    static func prompt(from transcript: Transcript, maxOutputTokens: Int?) -> LocalPrompt {
+    /// The transcript as a ``LocalPrompt``: instructions joined into the system text; prompts, responses, tool calls
+    /// and tool outputs as the conversation. A response's tool calls join it as one assistant message, as chat
+    /// templates expect.
+    static func prompt(from transcript: Transcript, tools: [LocalToolDefinition] = [], maxOutputTokens: Int?)
+        -> LocalPrompt
+    {
         var instructions: [String] = []
         var messages: [LocalMessage] = []
         for entry in transcript {
             switch entry {
             case .instructions(let value): instructions.append(text(of: value.segments))
-            case .prompt(let value): messages.append(.user(text(of: value.segments)))
+            case .prompt(let value):
+                // After tool results the session continues from an empty prompt: the model carries on from the
+                // results, so it gets no empty user message.
+                let prompt = text(of: value.segments)
+                if !prompt.isEmpty { messages.append(.user(prompt)) }
             case .response(let value): messages.append(.assistant(text(of: value.segments)))
+            case .toolCalls(let calls):
+                let made = calls.map { LocalToolCall(id: $0.id, name: $0.toolName, argumentsJSON: $0.arguments.jsonString) }
+                if let last = messages.last, last.role == .assistant, last.toolCalls.isEmpty {
+                    messages[messages.count - 1].toolCalls = made
+                } else {
+                    messages.append(.assistant("", toolCalls: made))
+                }
+            case .toolOutput(let output):
+                messages.append(.tool(text(of: output.segments), callID: output.id, name: output.toolName))
             default: continue
             }
         }
         return LocalPrompt(
             instructions: instructions.filter { !$0.isEmpty }.joined(separator: "\n\n"), messages: messages,
-            maxOutputTokens: maxOutputTokens)
+            tools: tools, maxOutputTokens: maxOutputTokens)
+    }
+
+    /// A Foundation Models tool definition as the runtime takes it: its parameters as JSON Schema text.
+    static func tool(_ definition: Transcript.ToolDefinition) -> LocalToolDefinition {
+        let schema = (try? JSONEncoder().encode(definition.parameters)).map { String(decoding: $0, as: UTF8.self) }
+        return LocalToolDefinition(
+            name: definition.name, description: definition.description, parametersJSON: schema ?? "{}")
+    }
+
+    /// Throws unless `call` names an offered tool and its arguments are a JSON object: anything else is a malformed
+    /// reply, which fails the Turn as a provider error.
+    static func validate(_ call: LocalToolCall, offered tools: [LocalToolDefinition]) throws {
+        guard tools.contains(where: { $0.name == call.name }) else {
+            throw LocalModelError("The local model called a tool it wasn't offered: \(call.name)")
+        }
+        let arguments = try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))
+        guard arguments is [String: Any] else {
+            throw LocalModelError("The local model's call to \(call.name) had malformed arguments")
+        }
     }
 
     private static func text(of segments: [Transcript.Segment]) -> String {

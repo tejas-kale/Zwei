@@ -10,6 +10,15 @@ public final class ScriptedLocalModelRuntime: LocalModelRuntime {
         case text(String)
         /// Streams this text, then fails with this message (or fails at once when the text is empty).
         case failure(String, after: String = "")
+        /// Asks for this tool with these arguments (JSON text, passed on as written, so it can be malformed) and
+        /// finishes.
+        case toolCall(String, argumentsJSON: String)
+
+        /// Asks for this tool with these string arguments.
+        public static func toolCall(_ name: String, _ arguments: [String: String]) -> Reply {
+            let data = (try? JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys])) ?? Data("{}".utf8)
+            return .toolCall(name, argumentsJSON: String(decoding: data, as: UTF8.self))
+        }
     }
 
     private struct State {
@@ -82,12 +91,18 @@ public final class ScriptedLocalModelRuntime: LocalModelRuntime {
                         switch next.reply {
                         case .text(let text): (text, nil)
                         case .failure(let message, let after): (after, message)
+                        case .toolCall: ("", nil)
                         }
                     for word in Self.words(text) {
                         try await Task.sleep(for: delay)
                         continuation.yield(.text(word))
                     }
                     if let failure { throw LocalModelError(failure) }
+                    if case .toolCall(let name, let arguments) = next.reply {
+                        try await Task.sleep(for: delay)
+                        continuation.yield(
+                            .toolCall(LocalToolCall(id: "call-\(UUID().uuidString)", name: name, argumentsJSON: arguments)))
+                    }
                     let usage =
                         next.usage
                         ?? LocalTokenUsage(
