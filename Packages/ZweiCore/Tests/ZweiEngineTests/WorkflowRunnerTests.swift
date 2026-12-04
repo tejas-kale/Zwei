@@ -335,6 +335,25 @@ import ZweiSource
         #expect(try posts(setup.source).first?.author == Brain.neon.model)
     }
 
+    @Test func aWorkflowPinnedToPrivateIsRoutedAmongGeminiBrainsInstead() async throws {
+        let setup = try setUp(workflow: brief(pinned: .private, connectors: []))
+        setup.router.script(.lite)
+        setup.gemini.script(.text("Done."))
+        setup.clock.set(at(2, 8))
+        _ = await setup.runner.runDue()
+        #expect(setup.router.requests.count == 1)
+        #expect(try posts(setup.source).first?.author == Brain.lite.model)
+    }
+
+    @Test func aRoutedPrivateBrainFallsBackToHydrogen() async throws {
+        let setup = try setUp(workflow: brief(connectors: []))
+        setup.router.script(.private)
+        setup.gemini.script(.text("Done."))
+        setup.clock.set(at(2, 8))
+        _ = await setup.runner.runDue()
+        #expect(try posts(setup.source).first?.author == Brain.hydrogen.model)
+    }
+
     // MARK: Never writes
 
     @Test func aRunNeverWritesButMayEndItsPostWithAProposal() async throws {
