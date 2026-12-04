@@ -2,7 +2,7 @@ import Foundation
 
 /// What kind of external call an ``ActivityCall`` represents. Holds no user or model content.
 public enum CallKind: Hashable, Codable, Sendable {
-    /// A Gemini model call on one of the three Brains.
+    /// A model call on a Brain: one of the three Gemini Brains, or Private on the device (always at zero cost).
     case gemini(brain: Brain)
     /// A Decision-1 Routing call (`gemini-decision-1`).
     case routing

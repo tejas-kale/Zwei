@@ -63,6 +63,37 @@ import ZweiSource
         #expect(turnCalls.map(\.id) == [chatCall.id, routingCall.id, connectorCall.id])
     }
 
+    @Test func spendSplitByBrainListsPrivateWithItsTokensAtZero() throws {
+        let store = try ActivityStore.open(at: nil, device: DeviceID("mac"), calendar: Self.utc)
+        let month = YearMonth(year: 2026, month: 12)
+
+        let empty = try store.spendSummary(for: month, budgetUSD: 50)
+        #expect(empty.byBrain[.private] == 0)
+        #expect(empty.tokensByBrain[.private] == 0)
+
+        for (offset, tokens) in [(0, (1_200, 300)), (60, (800, 200))] {
+            try store.record(ActivityCall(
+                startedAt: date(2026, 12, 2).addingTimeInterval(TimeInterval(offset)), device: DeviceID("mac"),
+                kind: .gemini(brain: .private), source: .chat, reference: .turn(EntryID()),
+                inputTokens: tokens.0, outputTokens: tokens.1, estimatedCostUSD: 0, latencyMs: 2_000,
+                outcome: .succeeded))
+        }
+        try store.record(ActivityCall(
+            startedAt: date(2026, 12, 2), device: DeviceID("mac"), kind: .gemini(brain: .lite), source: .chat,
+            inputTokens: 500_000, outputTokens: 100_000, estimatedCostUSD: 0.09, latencyMs: 320, outcome: .succeeded))
+
+        let summary = try store.spendSummary(for: month, budgetUSD: 50)
+        #expect(summary.byBrain[.private] == 0)
+        #expect(summary.tokensByBrain[.private] == 2_500)
+        #expect(summary.tokensByBrain[.lite] == 600_000)
+        #expect(abs(summary.totalEstimatedUSD - 0.09) < 0.0001, "Private adds nothing to Spend")
+        #expect(abs((summary.byCategory[.chat] ?? 0) - 0.09) < 0.0001)
+
+        // The tokens survive pruning, like any Brain's monthly total.
+        try store.pruneCallsOlderThan(days: 90, now: date(2027, 6, 1))
+        #expect(try store.spendSummary(for: month, budgetUSD: 50).tokensByBrain[.private] == 2_500)
+    }
+
     @Test func pruningDeletesCallsOlderThan90DaysButKeepsMonthlyPerBrainTotalsForever() throws {
         let store = try ActivityStore.open(at: nil, device: DeviceID("mac"), calendar: Self.utc)
         let oldDate = date(2026, 1, 10)

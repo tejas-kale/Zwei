@@ -39,7 +39,7 @@ import ZweiDomain
         #expect(ModelID(provider: Brain.localProvider, model: "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit").brain == .private)
         #expect(ModelID(provider: Brain.localProvider, model: "mlx-community/Qwen3.5-4B-MLX-4bit").brain == .private)
         #expect(ModelID(provider: Brain.provider, model: Brain.private.modelID).brain == nil)
-        #expect(ModelBucket(brain: .private) == nil)
+        #expect(ModelBucket(brain: .private) == .private)
         #expect(GeminiPricing.estimateCostUSD(brain: .private, inputTokens: 10_000, outputTokens: 2_000) == 0)
     }
 
