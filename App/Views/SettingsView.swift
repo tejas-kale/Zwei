@@ -264,16 +264,19 @@ struct SettingsView: View {
                 }
             }
 
-            TextField("OAuth Client ID", text: gmailClientIDBinding, prompt: Text("Google OAuth Client ID"))
-                .autocorrectionDisabled()
-                #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                #endif
             Button(model.googleConnections.isEmpty ? "Connect Google Account" : "Add Google Account") {
                 Task { await model.connectGmail(clientID: model.gmailClientIDText) }
             }
             .disabled(model.isConnectingGmail
                 || model.gmailClientIDText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            DisclosureGroup("Google OAuth setup") {
+                TextField("OAuth Client ID", text: gmailClientIDBinding, prompt: Text("Google OAuth Client ID"))
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                    #endif
+            }
         } header: {
             Text("Gmail & Calendar")
         } footer: {
