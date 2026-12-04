@@ -13,7 +13,7 @@ import UserNotifications
 @main
 struct ZweiApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var model = AppModel()
+    @State private var model = AppModel(localModel: LocalModelSetup.runtime())
     #if os(macOS)
         @NSApplicationDelegateAdaptor(ZweiAppDelegate.self) private var appDelegate
         @Environment(\.openWindow) private var openWindow

@@ -18,6 +18,8 @@ audit log; #49 built the walking skeleton: one Chat on Source, Turns on Hydrogen
       +---------- ZweiEngine ---------+---> PiDurableKit (only here)
   ```
 
+  `ZweiLocalModel` (imports ZweiDomain only) holds the Private Brain's seam; ZweiEngine imports it. The MLX
+  runtime is a sibling package, `Packages/ZweiLocalMLX`, which only the app links (see "Private Brain" below).
 - `App/`: the SwiftUI app. `AppModel` opens Source, keeps a window of it (newest 100 entries, older pages on scroll
   up) and folds `TurnEvent`s onto it; views render it and send intents. Chat is the main screen; its top-left gear
   opens Settings (on the Mac, the app's own Settings window, one tab per group, with ⌘,; Memory moves to the Chat
@@ -227,6 +229,27 @@ its seam rather than reaching across.
   without advancing polling progress. Previews appear in Activity. A changed filter must have a successful
   preview matching its current service, sentence and raw filter before `WorkflowManagement.save` accepts it;
   an empty result is a valid preview, and a late response to an older filter cannot enable Save.
+
+- **Private Brain (#92, tracer #94)**: `ZweiLocalModel` holds `LocalModelRuntime` (`load()`, `unload()`,
+  `generate(_: LocalPrompt)` streaming `LocalGenerationEvent`s: text, reasoning, usage; stopping is cancelling the
+  stream), `ScriptedLocalModelRuntime` (the fake for tests and previews) and `LocalModelFolder` (the weights folder,
+  `Zwei/LocalModels/<org>--<repo>` under Application Support; `isInstalled` needs `config.json`, `tokenizer.json`
+  and a `*.safetensors`). `TurnRunner.Configuration.localModel` registers the runtime under `Brain.localProvider`
+  (`mlx`) with `Brain.private.modelID` (`LocalModelProvider.swift`): the kit takes in-process models only through its
+  Foundation Models provider, so the runtime is wrapped as a Foundation Models `LanguageModel` whose executor turns
+  the transcript into a `LocalPrompt` and streams back; Activity, usage, stop and the watchdog work as for Gemini.
+  `send(_:force: .private)` is the Private toggle: no Routing, no Step-up, origin `private`; a Private Call is a
+  `.gemini(brain: .private)` Activity Call at $0 and adds nothing to Spend. `Packages/ZweiLocalMLX`
+  (`MLXLocalModelRuntime`) is the only code importing MLX: mlx-swift-lm 3.33.0 and swift-transformers 1.4.0, pinned;
+  model-agnostic (loads whatever the folder holds); thinking through the chat template's `enable_thinking` (on for
+  the Mac's Qwen3.5-35B-A3B, off for the iPhone's Qwen3.5-4B). It is its own package because SwiftPM cannot build
+  MLX's Metal shaders, so `swift test` on ZweiCore never builds it; building the app needs Xcode's Metal Toolchain
+  (`xcodebuild -downloadComponent MetalToolchain`), and MLX runs only on a Mac or a device, not in the Simulator.
+  The app: `LocalModelSetup.runtime()` makes the runtime; `AppModel.isPrivateOn` is per device (UserDefaults
+  `privateBrainOn`), and the toggle is enabled once the folder holds the model. Until the download lands (#96),
+  place the Hugging Face repository's files in the folder by hand (for the sandboxed Mac app, inside
+  `~/Library/Containers/com.tejaskale.zwei/Data/Library/Application Support/`). The model loads on the first
+  Private send and stays loaded (lifecycle: #98).
 
 ## Review fixes and persistence
 

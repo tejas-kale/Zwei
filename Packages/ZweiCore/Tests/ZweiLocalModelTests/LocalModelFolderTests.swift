@@ -17,9 +17,9 @@ import ZweiLocalModel
 
     @Test func folderSitsUnderApplicationSupportNamedForTheModel() throws {
         let root = try temporaryRoot()
-        let folder = LocalModelFolder(applicationSupport: root, modelID: "unsloth/Qwen4-35B-A3B-MLX-4bit")
+        let folder = LocalModelFolder(applicationSupport: root, modelID: "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit")
 
-        #expect(folder.url.path == root.appendingPathComponent("Zwei/LocalModels/unsloth--Qwen4-35B-A3B-MLX-4bit").path)
+        #expect(folder.url.path == root.appendingPathComponent("Zwei/LocalModels/mlx-community--Qwen3.5-35B-A3B-OptiQ-4bit").path)
         #expect(LocalModelFolder(applicationSupport: root).url.lastPathComponent == Brain.private.modelID
             .replacingOccurrences(of: "/", with: "--"))
     }

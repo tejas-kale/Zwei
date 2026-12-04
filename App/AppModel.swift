@@ -8,6 +8,7 @@ import UserNotifications
 import ZweiConnectors
 import ZweiDomain
 import ZweiEngine
+import ZweiLocalModel
 import ZweiMemory
 import ZweiSource
 
@@ -125,7 +126,13 @@ final class AppModel {
     /// The default nudge time, in minutes after midnight.
     private(set) var remindersNudgeMinutes: Int = AppModel.savedRemindersNudgeMinutes
 
-    init(geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live) {
+    init(
+        geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live,
+        localModel: (any LocalModelRuntime)? = nil, localModelFolder: LocalModelFolder? = try? LocalModelFolder.standard()
+    ) {
+        self.localModel = localModel
+        self.localModelFolder = localModelFolder
+        self.isPrivateOn = UserDefaults.standard.bool(forKey: Self.privateOnKey)
         let defaults = UserDefaults.standard
         self.gmailClientIDText = defaults.string(forKey: Self.gmailClientIDKey) ?? ""
         self.xClientIDText = defaults.string(forKey: Self.xClientIDKey) ?? ""
@@ -754,11 +761,40 @@ final class AppModel {
     /// Whether the Chat can send: the runner is open.
     var canSend: Bool { engine != nil }
 
+    // MARK: Private
+
+    /// The model on this device that runs Private Turns (`nil` in tests and previews without one).
+    private let localModel: (any LocalModelRuntime)?
+    /// Where this device's Private weights are placed by hand (download comes with #96).
+    let localModelFolder: LocalModelFolder?
+    /// This device's Private toggle: per device (UserDefaults, never synced), kept across launches, on until turned
+    /// off. While on, every send runs on the Private Brain without Routing.
+    private(set) var isPrivateOn: Bool
+    /// Incremented each time Private is switched on, so the Chat shows its one-line note again.
+    private(set) var privateSwitchedOnCount = 0
+    static let privateOnKey = "privateBrainOn"
+    /// The line shown each time Private is switched on.
+    static let privateNote = "Replies run on this device; memory still uses Gemini."
+
+    /// Whether the toggle can be switched on: this device has a runtime and its weights are in place.
+    var isLocalModelAvailable: Bool { localModel != nil && localModelFolder?.isInstalled == true }
+
+    /// Private is on and can run: what the next send will use.
+    var isPrivateActive: Bool { isPrivateOn && isLocalModelAvailable }
+
+    func setPrivate(_ on: Bool) {
+        guard !on || isLocalModelAvailable else { return }
+        isPrivateOn = on
+        UserDefaults.standard.set(on, forKey: Self.privateOnKey)
+        if on { privateSwitchedOnCount += 1 }
+    }
+
     // MARK: Intents
 
     func send(_ text: String, force: Brain? = nil) {
         if hasNewer { jumpToLatest() }
-        Task { await perform { try await $0.send(text, force: force) } }
+        let choice: Brain? = isPrivateActive ? Brain.private : force
+        Task { await perform { try await $0.send(text, force: choice) } }
     }
 
     func stop() {
@@ -1253,7 +1289,8 @@ extension AppModel {
                 + GitHubTools.make(client: githubClient)
                 + WorkflowTools.make(source: source, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: githubClient)),
             writeRegistry: writeRegistry,
-            proposalCloud: memoryCloud)
+            proposalCloud: memoryCloud,
+            localModel: localModel)
     }
 
     /// This device's id on the Source entries it writes: made once and kept in UserDefaults, which is per device.

@@ -17,7 +17,7 @@ import ZweiDomain
         #expect(Brain(modelID: "gemini-3.5-flash-lite") == .lite)
         #expect(Brain(modelID: "gemini-4-hydrogen") == .hydrogen)
         #expect(Brain(modelID: "gemini-4-neon") == .neon)
-        #expect(Brain(modelID: "unsloth/Qwen4-35B-A3B-MLX-4bit") == .private)
+        #expect(Brain(modelID: "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit") == .private)
         #expect(Brain(modelID: "mlx-community/Qwen3.5-4B-MLX-4bit") == .private)
         #expect(Brain(modelID: "unknown-model") == nil)
     }
@@ -30,13 +30,13 @@ import ZweiDomain
         #expect(!Brain.geminiBrains.contains(.private))
 
         #if os(macOS)
-            #expect(Brain.private.modelID == "unsloth/Qwen4-35B-A3B-MLX-4bit")
+            #expect(Brain.private.modelID == "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit")
         #else
             #expect(Brain.private.modelID == "mlx-community/Qwen3.5-4B-MLX-4bit")
         #endif
 
         #expect(Brain.private.model.brain == .private)
-        #expect(ModelID(provider: Brain.localProvider, model: "unsloth/Qwen4-35B-A3B-MLX-4bit").brain == .private)
+        #expect(ModelID(provider: Brain.localProvider, model: "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit").brain == .private)
         #expect(ModelID(provider: Brain.localProvider, model: "mlx-community/Qwen3.5-4B-MLX-4bit").brain == .private)
         #expect(ModelID(provider: Brain.provider, model: Brain.private.modelID).brain == nil)
         #expect(ModelBucket(brain: .private) == nil)

@@ -13,8 +13,8 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../ZweiCore"),
-        // Pinned to released versions; bump deliberately. 3.33.0 has no `qwen4_moe` model type, so the Mac's
-        // Qwen4-35B-A3B cannot load until a release adds it (mlx-swift-lm PRs #870 and #871).
+        // Pinned to released versions; bump deliberately. 3.33.0 supports both Private models (`qwen3_5_moe` on the
+        // Mac, `qwen3_5` on the iPhone).
         .package(url: "https://github.com/ml-explore/mlx-swift-lm", exact: "3.33.0"),
         .package(url: "https://github.com/huggingface/swift-transformers", exact: "1.4.0"),
     ],

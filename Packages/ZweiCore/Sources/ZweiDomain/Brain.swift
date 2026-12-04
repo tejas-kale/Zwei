@@ -41,7 +41,7 @@ public enum Brain: String, Hashable, Codable, Sendable, CaseIterable {
     public static let localProvider = "mlx"
 
     /// The Private model id used on macOS.
-    public static let macOSPrivateModelID = "unsloth/Qwen4-35B-A3B-MLX-4bit"
+    public static let macOSPrivateModelID = "mlx-community/Qwen3.5-35B-A3B-OptiQ-4bit"
 
     /// The Private model id used on iOS.
     public static let iOSPrivateModelID = "mlx-community/Qwen3.5-4B-MLX-4bit"
