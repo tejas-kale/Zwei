@@ -85,6 +85,35 @@ import ZweiSource
 
     // MARK: A Run's Post
 
+    @Test(arguments: [false, true])
+    func scheduledRunReadsBothAccountsUnlessScoped(scoped: Bool) async throws {
+        let personal = FakeGmailClient(messages: [
+            GmailMessage(id: "m", threadID: "t", sender: "a@example.com", subject: "Personal inbox",
+                         date: "2026-12-02", body: "Personal")
+        ])
+        let work = FakeGmailClient(messages: [
+            GmailMessage(id: "m", threadID: "t", sender: "a@example.com", subject: "Work inbox",
+                         date: "2026-12-02", body: "Work")
+        ])
+        let accounts = [
+            GoogleConnectorAccount(email: "personal@example.com", gmail: personal),
+            GoogleConnectorAccount(email: "work@example.com", gmail: work),
+        ]
+        let tools = GoogleReadTools.make(gmail: personal, calendar: FakeCalendarClient(), accounts: { accounts })
+        var workflow = brief()
+        if scoped { workflow.googleAccount = "work@example.com" }
+        let setup = try setUp(workflow: workflow, tools: tools)
+        setup.gemini.script(.toolCall("gmail_search", ["query": ""]), .text("Here's your brief."))
+        setup.clock.set(at(2, 8))
+        let outcomes = await setup.runner.runDue()
+        let post = try #require(try posts(setup.source).first)
+        #expect(outcomes == [.posted(post.id)])
+        let result = try #require(post.toolResults.first?.text)
+        #expect(result.contains("Work inbox"))
+        #expect(result.contains("Personal inbox") != scoped)
+        #expect(personal.searchQueries.isEmpty == scoped)
+    }
+
     @Test func aDueRunPostsOnceWithItsToolResultsAndFoldsInUnacknowledgedPosts() async throws {
         let mail = FakeGmailClient(messages: [
             GmailMessage(

@@ -12,6 +12,7 @@ public struct WriteToolRegistry: Sendable {
     /// in Settings applies at once.
     public var remindersSettings: @Sendable () -> RemindersWriteSettings
     public var undoWindow: TimeInterval
+    private var googleAccounts: GoogleAccountProvider?
 
     public init(
         gmail: (any GmailWriteClient)? = nil,
@@ -20,7 +21,8 @@ public struct WriteToolRegistry: Sendable {
         x: (any XWriteClient)? = nil,
         reminders: (any RemindersClient)? = nil,
         remindersSettings: @escaping @Sendable () -> RemindersWriteSettings = { RemindersWriteSettings() },
-        undoWindow: TimeInterval = WriteUndoRecord.defaultWindow
+        undoWindow: TimeInterval = WriteUndoRecord.defaultWindow,
+        googleAccounts: GoogleAccountProvider? = nil
     ) {
         self.gmail = gmail
         self.calendar = calendar
@@ -29,6 +31,7 @@ public struct WriteToolRegistry: Sendable {
         self.reminders = reminders
         self.remindersSettings = remindersSettings
         self.undoWindow = undoWindow
+        self.googleAccounts = googleAccounts
     }
 
     /// All new Write ``ChatTool``s available for the configured Write clients. Every Write tool is new and carries a
@@ -59,6 +62,9 @@ public struct WriteToolRegistry: Sendable {
 
     /// Re-reads the remote target to compute its current fingerprint before executing a confirmed Proposal.
     public func currentFingerprint(for ref: WriteTargetReference) async throws -> String? {
+        if let scoped = try await scopedForGoogle(service: ref.service, account: ref.account) {
+            return try await scoped.currentFingerprint(for: ref)
+        }
         switch ref.service {
         case .gmail:
             guard let gmail else { return nil }
@@ -84,13 +90,14 @@ public struct WriteToolRegistry: Sendable {
     public func captureTargetReference(
         service: WriteService,
         serviceID: String?,
-        secondaryID: String?
+        secondaryID: String?,
+        account: String? = nil
     ) async -> WriteTargetReference? {
         guard let serviceID, !serviceID.isEmpty else { return nil }
-        let probe = WriteTargetReference(service: service, serviceID: serviceID, secondaryID: secondaryID, fingerprint: "")
+        let probe = WriteTargetReference(service: service, serviceID: serviceID, secondaryID: secondaryID, fingerprint: "", account: account)
         guard let fingerprint = try? await currentFingerprint(for: probe) else { return nil }
         return WriteTargetReference(
-            service: service, serviceID: serviceID, secondaryID: secondaryID, fingerprint: fingerprint)
+            service: service, serviceID: serviceID, secondaryID: secondaryID, fingerprint: fingerprint, account: account)
     }
 
     /// Executes one ``WriteOperation`` directly and returns its structured outcome (with link and optional Undo).
@@ -126,6 +133,33 @@ public struct WriteToolRegistry: Sendable {
         )
     }
 
+    public func validateGoogleAccount(service: WriteService, account: String?) async throws {
+        if googleAccounts != nil, service == .gmail || service == .calendar {
+            guard let account = nonEmpty(account) else {
+                throw GoogleAccountError.choose(try await googleAccounts?().map(\.id) ?? [])
+            }
+            _ = try await scopedForGoogle(service: service, account: account)
+        }
+    }
+
+    private func scopedForGoogle(service: WriteService, account: String?) async throws -> WriteToolRegistry? {
+        guard let googleAccounts, service == .gmail || service == .calendar else { return nil }
+        let accounts = try await googleAccounts()
+        let selected = if let account = nonEmpty(account) {
+            accounts.first { $0.id.caseInsensitiveCompare(account) == .orderedSame }
+        } else {
+            // Proposals created by the single-account app belong to the original Keychain slot.
+            accounts.first(where: \.keepsLegacyIDs)
+        }
+        guard let selected else { throw GoogleAccountError.unavailable(account ?? "from the original connection") }
+        let gmail = selected.gmailWrites
+        let calendar = selected.calendarWrites
+        guard service == .gmail ? gmail != nil : calendar != nil else {
+            throw GoogleAccountError.unavailable(selected.id)
+        }
+        return WriteToolRegistry(gmail: gmail, calendar: calendar, undoWindow: undoWindow)
+    }
+
     // MARK: Core execution
 
     private func perform(
@@ -135,6 +169,14 @@ public struct WriteToolRegistry: Sendable {
         now: Date,
         allowUndoGeneration: Bool = true
     ) async throws -> WriteExecutionResult {
+        if let prefix = toolName.split(separator: "_").first,
+           let service = WriteService(rawValue: String(prefix)),
+           let scoped = try await scopedForGoogle(service: service, account: arguments[GoogleReadTools.accountArgument]) {
+            var result = try await scoped.perform(toolName: toolName, arguments: arguments, writeID: writeID,
+                                                  now: now, allowUndoGeneration: allowUndoGeneration)
+            result.undo?.undoArguments[GoogleReadTools.accountArgument] = arguments[GoogleReadTools.accountArgument]
+            return result
+        }
         let expiresAt = now.addingTimeInterval(undoWindow)
         switch toolName {
         case "gmail_archive_message":
@@ -787,8 +829,21 @@ public struct WriteToolRegistry: Sendable {
         now: @escaping @Sendable () -> Date
     ) -> ChatTool {
         let registry = self
+        var parameters = parameters
+        var writeSpec = spec
+        if googleAccounts != nil, spec.service == .gmail || spec.service == .calendar {
+            parameters[GoogleReadTools.accountArgument] = "Email of the specific Google account for this Write. Use google_list_accounts or the account on the Item."
+            writeSpec.preview = { arguments in
+                var preview = spec.preview(arguments)
+                if let account = arguments[GoogleReadTools.accountArgument] {
+                    preview.details.append(ItemDetail(label: "Google account", value: account))
+                    preview.materialFields.append(account)
+                }
+                return preview
+            }
+        }
         return ChatTool(
-            name: name, description: description, parameters: parameters, writeSpec: spec,
+            name: name, description: description, parameters: parameters, writeSpec: writeSpec,
             executeOutput: { arguments, context in
                 let completed = spec.completeArguments?(arguments, context) ?? arguments
                 let outcome = try await registry.perform(

@@ -10,11 +10,13 @@ public struct WatchSpec: Hashable, Codable, Sendable {
     public var service: String
     public var sentence: String
     public var filter: String
+    public var account: String?
 
-    public init(service: String, sentence: String, filter: String) {
+    public init(service: String, sentence: String, filter: String, account: String? = nil) {
         self.service = service.lowercased().trimmingCharacters(in: .whitespaces)
         self.sentence = sentence
         self.filter = filter
+        self.account = account
     }
 
     public var isSupported: Bool { Self.supportedServices.contains(service) }
@@ -35,11 +37,13 @@ public struct WatchState: Hashable, Codable, Sendable {
     public var service: String?
     public var filter: String?
     public var lastMacPollAt: Date?
-    public init(cursor: String? = nil, handled: [WatchHandled] = [], service: String? = nil, filter: String? = nil) {
+    public var account: String?
+    public init(cursor: String? = nil, handled: [WatchHandled] = [], service: String? = nil, filter: String? = nil, account: String? = nil) {
         self.cursor = cursor
         self.handled = handled
         self.service = service
         self.filter = filter
+        self.account = account
     }
 }
 

@@ -67,12 +67,14 @@ public struct WriteTargetReference: Hashable, Codable, Sendable {
     public var serviceID: String
     public var secondaryID: String?
     public var fingerprint: String
+    public var account: String?
 
-    public init(service: WriteService, serviceID: String, secondaryID: String? = nil, fingerprint: String) {
+    public init(service: WriteService, serviceID: String, secondaryID: String? = nil, fingerprint: String, account: String? = nil) {
         self.service = service
         self.serviceID = serviceID
         self.secondaryID = secondaryID
         self.fingerprint = fingerprint
+        self.account = account
     }
 }
 

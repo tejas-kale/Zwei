@@ -43,8 +43,10 @@ public struct ChatToolOutput: Hashable, Sendable {
 public struct ChatTool: Sendable {
     public var name: String
     public var description: String
-    /// The tool's arguments, all strings, by name, with a description of each for the model. All required.
+    /// The tool's arguments, all strings, by name, with a description of each for the model.
     public var parameters: [String: String]
+    public var optionalParameters: Set<String> = []
+    public var replaySafe = true
     /// Runs the tool with its arguments and Turn context. Its result goes to the model as text; throwing gives the
     /// model an error result.
     public var execute: @Sendable (_ arguments: [String: String], _ context: ToolContext) async throws -> ChatToolOutput

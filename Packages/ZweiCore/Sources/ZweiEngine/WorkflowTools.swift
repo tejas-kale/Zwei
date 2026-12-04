@@ -12,7 +12,7 @@ public enum WorkflowTools {
     public static let postKinds: [EntryKind] = [.post, .reaction, .postAcknowledge, .proposal, .proposalConfirm]
 
     public static func make(source: SourceStore, watchPoller: WatchPoller? = nil) -> [ChatTool] {
-        [
+        let tools: [ChatTool] = [
             ChatTool(
                 name: "draft_workflow",
                 description:
@@ -22,6 +22,7 @@ public enum WorkflowTools {
                     "name": "Short name, e.g. \"Morning brief\"",
                     "prompt": "What each Run should do, written as an instruction to yourself",
                     "time": "Time of day, 24-hour HH:mm",
+                    "account": "Google account email only if explicitly requested. Pass an empty string to read all connected accounts.",
                     "days": "\"daily\", \"weekdays\", \"weekends\", or days such as \"mon, thu\"",
                     "connectors": "Comma-separated connectors it may read: gmail, calendar, github, x, reminders; or \"none\"",
                     "brain": "\"auto\" (routed between Lite and Hydrogen), or \"lite\", \"hydrogen\", \"neon\" to pin",
@@ -43,7 +44,8 @@ public enum WorkflowTools {
                     schedule: WorkflowSchedule(hour: hour, minute: minute, weekdays: parseDays(arguments["days"] ?? "")),
                     connectors: parseConnectors(arguments["connectors"] ?? ""),
                     pinnedBrain: Brain(rawValue: (arguments["brain"] ?? "").lowercased()).flatMap { $0.isGemini ? $0 : nil },
-                    isPaused: previous?.isPaused ?? false)
+                    isPaused: previous?.isPaused ?? false,
+                    googleAccount: arguments["account"].map { nonEmpty($0)?.lowercased() } ?? previous?.selectedGoogleAccount)
                 let draft = try source.append(
                     NewEntry(
                         kind: .workflowDraft, target: context.turn, text: describe(workflow),
@@ -59,6 +61,7 @@ public enum WorkflowTools {
                     "prompt": "What the Run should do",
                     "service": "gmail, calendar or github (Reminders and X cannot be watched)",
                     "sentence": "Plain sentence describing the Watch",
+                    "account": "For Gmail or Calendar, the explicitly requested Google account email. Pass an empty string to watch all accounts.",
                     "filter": "Gmail search, Calendar free text, or GitHub all:true/all:false and participating:true/participating:false (space-separated)",
                     "connectors": "Comma-separated connectors the Run may read (gmail, calendar, github, x, reminders), or none",
                     "brain": "auto, lite, hydrogen or neon"
@@ -69,7 +72,9 @@ public enum WorkflowTools {
                 if requestedID.lowercased() != "new", previous == nil { return "No Workflow has that id." }
                 guard let service = nonEmpty(arguments["service"]), let sentence = nonEmpty(arguments["sentence"]),
                     let filter = arguments["filter"] else { return "Watch preview is unavailable." }
-                let spec = WatchSpec(service: service, sentence: sentence, filter: filter)
+                let account = arguments["account"].map { nonEmpty($0)?.lowercased() } ?? previous?.selectedGoogleAccount
+                let spec = WatchSpec(service: service, sentence: sentence, filter: filter,
+                                     account: service.lowercased() == "github" ? nil : account)
                 guard spec.isSupported else { return unsupportedWatchReply(spec.service) }
                 guard let watchPoller else { return "Watch preview is unavailable." }
                 let previews: [WatchPreviewItem]
@@ -125,6 +130,12 @@ public enum WorkflowTools {
                 return "Acknowledged the Post."
             },
         ]
+        return tools.map { tool in
+            guard tool.parameters["account"] != nil else { return tool }
+            var tool = tool
+            tool.optionalParameters.insert("account")
+            return tool
+        }
     }
 
     /// Confirms a Workflow draft from its card: the Workflow (or its change, or deletion) takes effect.
@@ -142,6 +153,7 @@ public enum WorkflowTools {
     static func describe(_ workflow: Workflow) -> String {
         var parts = ["\(workflow.name), \(workflow.triggerSummary)"]
         parts.append(workflow.connectors.isEmpty ? "no connectors" : "reads " + workflow.connectors.joined(separator: ", "))
+        if let account = workflow.selectedGoogleAccount { parts.append("Google account \(account)") }
         if let brain = workflow.pinnedBrain { parts.append("on \(brain.displayName)") }
         return parts.joined(separator: "; ")
     }

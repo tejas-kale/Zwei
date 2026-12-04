@@ -1067,13 +1067,13 @@ struct MarkdownText: View {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .text(let content):
-                    inlineText(content)
+                    Text(MarkdownFormatting.inlineContent(content))
                         .font(font)
                         .lineSpacing(lineSpacing)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 case .heading(let level, let content):
-                    inlineText(content)
+                    Text(MarkdownFormatting.inlineContent(content))
                         .font(headingFont(for: level))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1102,15 +1102,6 @@ struct MarkdownText: View {
                 }
             }
         }
-    }
-
-    private func inlineText(_ raw: String) -> Text {
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        if let parsed = try? AttributedString(markdown: raw, options: options) {
-            return Text(parsed)
-        }
-        return Text(raw)
     }
 
     private func headingFont(for level: Int) -> Font {
@@ -1162,7 +1153,7 @@ struct MarkdownText: View {
                 flushText()
                 result.append(.heading(level: heading.level, text: heading.text))
             } else {
-                textLines.append(Self.normalizeBullet(line))
+                textLines.append(MarkdownFormatting.normalizeBullet(line))
             }
         }
 
@@ -1173,15 +1164,6 @@ struct MarkdownText: View {
         }
 
         return result.isEmpty ? [.text(text)] : result
-    }
-
-    private static func normalizeBullet(_ line: String) -> String {
-        let leadingSpaces = line.prefix { $0 == " " }
-        let rest = line.dropFirst(leadingSpaces.count)
-        if rest.hasPrefix("* ") || rest.hasPrefix("- ") {
-            return "\(leadingSpaces)• \(rest.dropFirst(2))"
-        }
-        return line
     }
 
     private func parseHeading(_ trimmed: String) -> (level: Int, text: String)? {

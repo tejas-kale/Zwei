@@ -15,11 +15,12 @@ extension ChatTool {
         let properties = JSONObject(
             uniqueKeysWithValues: parameters.map { ($0.key, JSONValue.object(JSONSchema.string($0.value).json)) })
         var schema: JSONObject = ["type": "object", "properties": .object(properties)]
-        if !parameters.isEmpty { schema["required"] = .array(parameters.keys.sorted().map(JSONValue.string)) }
+        let required = Set(parameters.keys).subtracting(optionalParameters)
+        if !required.isEmpty { schema["required"] = .array(required.sorted().map(JSONValue.string)) }
         let execute = execute
         let toolName = name
         let connectorService = ActivityRecorder.connectorService(for: toolName)
-        return Tool(name, description: description, parameters: JSONSchema(schema), replay: .safe) {
+        return Tool(name, description: description, parameters: JSONSchema(schema), replay: replaySafe ? .safe : .unsafe) {
             (arguments: [String: String], context: ToolCallContext) async throws -> ToolResult in
             let toolContext = calls.context(for: context.conversationId) ?? ToolContext(turn: SourceEntryID())
             await calls.notifyToolCalled(in: context.conversationId, name: toolName)

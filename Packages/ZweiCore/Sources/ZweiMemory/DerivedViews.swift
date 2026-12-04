@@ -241,7 +241,7 @@ public struct LinksView: Hashable, Sendable {
     }
 
     /// Extracts standard UUIDs (Source entry citations) in order of appearance, deduplicated.
-    static func extractCitedEntryIDs(from text: String) -> [EntryID] {
+    public static func extractCitedEntryIDs(from text: String) -> [EntryID] {
         guard let regex = try? NSRegularExpression(
             pattern: #"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"#
         ) else { return [] }

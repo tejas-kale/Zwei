@@ -104,14 +104,13 @@ final class AppModel {
     private let alertDelivery: PostAlertDelivery
     private let webAuthSession = WebAuthSession()
     /// Google OAuth client (Gmail + Calendar; tokens kept only in the Keychain, synced through iCloud Keychain).
-    private let gmailOAuth: GmailOAuthClient
+    private let googleAccounts: GoogleAccounts
     /// Read-only Gmail client used by the Gmail tools.
     private let gmailClient: any GmailClient
     /// Google Calendar REST API v3 client sharing the Gmail connector's OAuth project (no EventKit).
     private let calendarClient: any CalendarClient
     private(set) var isGmailConnected = false
-    private(set) var isCalendarConnected = false
-    private(set) var needsGoogleReconsent = false
+    private(set) var googleConnections: [GoogleAccounts.Connection] = []
     private(set) var isConnectingGmail = false
     /// Apple Reminders on EventKit (in the app, not the package). Asks for full access only when you connect it.
     private let remindersClient = EventKitRemindersClient()
@@ -141,7 +140,7 @@ final class AppModel {
         let oauth = GmailOAuthClient(
             configuration: GmailOAuthConfiguration(clientID: Self.gmailClientID),
             tokenStore: KeychainGmailTokenStore(service: "com.tejaskale.zwei.gmail", synchronizable: true))
-        self.gmailOAuth = oauth
+        self.googleAccounts = GoogleAccounts(legacyClientID: Self.gmailClientID)
         self.gmailClient = HTTPGmailClient(oauth: oauth)
         self.calendarClient = HTTPCalendarClient(oauth: oauth)
     }
@@ -193,8 +192,12 @@ final class AppModel {
                         self?.reloadForgotten(entry)
                     }
                     if entry.kind == .memoryUpdated {
-                        self?.writerStatus = WriterStatus.load(from: source)
-                        self?.notesRevision += 1
+                        if entry.device != source.device {
+                            await self?.refreshLibrary()
+                        } else {
+                            self?.writerStatus = WriterStatus.load(from: source)
+                            self?.notesRevision += 1
+                        }
                     }
                 }
             }
@@ -305,6 +308,7 @@ final class AppModel {
             }
             if let writer {
                 // Compaction drops only what the Writer has passed, and the Writer runs just before it (§2.4, §3.9).
+                configuration.tools.append(writer.coreUpdateTool())
                 configuration.writerCursor = { await writer.cursor() }
                 configuration.prepareForCompaction = { _ = await writer.runNow(reason: .beforeCompaction) }
             }
@@ -412,7 +416,7 @@ final class AppModel {
             }
         }
         do {
-            return try await WatchPoller(gmail: gmailClient, calendar: calendarClient, github: LiveGitHubClient())
+            return try await makeWatchPoller(github: LiveGitHubClient())
                 .preview(watch)
         } catch {
             outcome = .failed(reason: "preview_failed")
@@ -427,7 +431,7 @@ final class AppModel {
         guard workflowRunner == nil, let source, let memoryCloud else { return }
         var runnerConfiguration = Self.workflowRunnerConfiguration(
             source: source, notes: configuration.notes, cloud: memoryCloud, activity: activity,
-            chat: configuration, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: LiveGitHubClient()))
+            chat: configuration, watchPoller: makeWatchPoller(github: LiveGitHubClient()))
         runnerConfiguration.onRunActivity = { [weak self] activity in
             await self?.applyWorkflowRunActivity(activity)
         }
@@ -949,13 +953,20 @@ final class AppModel {
     }
 
     private func refreshGoogleConnectionStatus() async {
-        isGmailConnected = (try? await gmailOAuth.isConnected()) ?? false
-        isCalendarConnected = (try? await gmailOAuth.hasScope(GmailOAuth.calendarEventsScope)) ?? false
-        needsGoogleReconsent = (try? await gmailOAuth.needsReconsent()) ?? false
+        await googleAccounts.resolveLegacyEmail()
+        guard let connections = try? await googleAccounts.connections() else { return }
+        googleConnections = connections
+        isGmailConnected = connections.contains {
+            $0.scopes.contains(GmailOAuth.gmailReadOnlyScope) || $0.scopes.contains(GmailOAuth.gmailModifyScope)
+        }
+        if gmailClientIDText.isEmpty, let clientID = connections.compactMap(\.clientID).first {
+            updateGmailClientID(clientID)
+        }
     }
 
     /// Connects Google (Gmail + Calendar) via OAuth 2.0 with PKCE using the parameterised default scopes.
-    func connectGmail(clientID: String) async {
+    func connectGmail(clientID: String, replacing connection: GoogleAccounts.Connection? = nil) async {
+        guard !isConnectingGmail else { return }
         let trimmed = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             lastError = GmailError.missingClientID.localizedDescription
@@ -967,11 +978,12 @@ final class AppModel {
             gmailClientIDText = trimmed
             UserDefaults.standard.set(trimmed, forKey: Self.gmailClientIDKey)
             let config = GmailOAuthConfiguration(clientID: trimmed)
-            await gmailOAuth.updateConfiguration(config)
-            let authRequest = GmailOAuth.makeAuthorizationRequest(configuration: config)
+            let authRequest = GmailOAuth.makeAuthorizationRequest(
+                configuration: config, chooseAccount: connection?.email == nil, loginHint: connection?.email)
             let callbackURL = try await webAuthSession.authenticate(
                 url: authRequest.url, callbackScheme: config.callbackScheme)
-            _ = try await gmailOAuth.handleCallback(url: callbackURL, matching: authRequest)
+            try await googleAccounts.connect(url: callbackURL, request: authRequest, configuration: config,
+                                             replacing: connection)
             await refreshGoogleConnectionStatus()
             await syncConnectionStatusToEngine()
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
@@ -985,16 +997,8 @@ final class AppModel {
         }
     }
 
-    /// One-off re-consent for existing Gmail-only users to grant Google Calendar access.
-    func reconsentGoogle() async {
-        let localID = gmailClientIDText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveID: String
-        if !localID.isEmpty {
-            effectiveID = localID
-        } else {
-            effectiveID = (try? await gmailOAuth.storedClientID()) ?? ""
-        }
-        await connectGmail(clientID: effectiveID)
+    func reconsentGoogle(_ connection: GoogleAccounts.Connection) async {
+        await connectGmail(clientID: connection.clientID ?? gmailClientIDText, replacing: connection)
     }
 
     /// Saves a GitHub Personal Access Token to the iCloud-synced Keychain, or removes it when empty.
@@ -1076,9 +1080,9 @@ final class AppModel {
     }
 
     /// Disconnects Google (Gmail and Calendar) and removes its tokens from the Keychain.
-    func disconnectGmail() async {
+    func disconnectGmail(_ connection: GoogleAccounts.Connection) async {
         do {
-            try await gmailOAuth.disconnect()
+            try await googleAccounts.disconnect(connection.id)
             await refreshGoogleConnectionStatus()
             await syncConnectionStatusToEngine()
         } catch {
@@ -1228,6 +1232,10 @@ extension AppModel {
         return store
     }
 
+    private func makeWatchPoller(github: any GitHubClient) -> WatchPoller {
+        WatchPoller(github: github, googleAccounts: { [googleAccounts] in try await googleAccounts.connectorAccounts() })
+    }
+
     /// The runner on Gemini, with the connector read and Write tools.
     func liveConfiguration(source: SourceStore, geminiKey: String) -> TurnRunner.Configuration {
         let xClient = LiveXClient(oauthProvider: { AppModel.xOAuth })
@@ -1238,20 +1246,21 @@ extension AppModel {
             github: githubClient,
             x: xClient,
             reminders: remindersClient,
-            remindersSettings: { AppModel.remindersWriteSettings }
+            remindersSettings: { AppModel.remindersWriteSettings },
+            googleAccounts: { [googleAccounts] in try await googleAccounts.connectorAccounts() }
         )
         return TurnRunner.Configuration(
             source: source,
             providers: .gemini(apiKey: geminiKey),
-            tools: GmailTools.tools(client: gmailClient)
-                + CalendarTools.tools(client: calendarClient)
+            tools: GoogleReadTools.make(gmail: gmailClient, calendar: calendarClient,
+                                       accounts: { [googleAccounts] in try await googleAccounts.connectorAccounts() })
                 + RemindersTools.tools(client: remindersClient)
                 + XTools.make(
                     client: xClient,
                     postsReadCap: { AppModel.xPostsReadCap }
                 )
                 + GitHubTools.make(client: githubClient)
-                + WorkflowTools.make(source: source, watchPoller: WatchPoller(gmail: gmailClient, calendar: calendarClient, github: githubClient)),
+                + WorkflowTools.make(source: source, watchPoller: makeWatchPoller(github: githubClient)),
             writeRegistry: writeRegistry,
             proposalCloud: memoryCloud)
     }

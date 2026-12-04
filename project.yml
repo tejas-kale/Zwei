@@ -75,6 +75,7 @@ targets:
       - App/BackgroundProcessingTask.swift
       - App/EventKitRemindersClient.swift
       - App/MainAppLoginItem.swift
+      - App/MarkdownFormatting.swift
       - App/PostAlerts.swift
       - App/WebAuthSession.swift
     dependencies:
