@@ -18,6 +18,7 @@ struct ChatView: View {
     @State private var selectedEntryID: EntryID?
     @State private var highlightedEntryID: EntryID?
     @State private var visibleJump: AppModel.JumpRequest?
+    @State private var isOlderSpinnerVisible = false
     #if os(iOS)
         @State private var timeRevealOffset: CGFloat = 0
     #endif
@@ -47,9 +48,14 @@ struct ChatView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         if model.hasOlder {
+                            // Keeps loading while the spinner stays in view: a page can add too little to push it
+                            // off screen, and visibility alone would not change again.
                             ProgressView()
                                 .frame(maxWidth: .infinity)
-                                .onAppear { model.loadOlder() }
+                                .onScrollVisibilityChange { isOlderSpinnerVisible = $0 }
+                                .task(id: OlderPageKey(isVisible: isOlderSpinnerVisible, oldest: model.window.first?.id)) {
+                                    if isOlderSpinnerVisible { model.loadOlder() }
+                                }
                         }
                         if timeline.entries.isEmpty && model.inFlight == nil {
                             emptyState
@@ -282,9 +288,19 @@ struct ChatView: View {
         timeline.needsYouPosts
     }
 
+    /// Reruns the older-page load whenever the spinner's visibility or the oldest loaded entry changes.
+    private struct OlderPageKey: Hashable {
+        let isVisible: Bool
+        let oldest: EntryID?
+    }
+
     /// A Turn's tool calls show as one line: at the first of them once the Turn has ended, and below the message (in
     /// the in-flight row) while it runs. The other tool calls of the Turn are not rows of their own.
     private func isShownAsRow(_ entry: SourceEntry, in timeline: ChatTimeline) -> Bool {
+        if entry.kind == .item, let call = entry.target {
+            // Items whose tool call is not loaded share one card, shown at the first of them.
+            return timeline.entries.first { $0.kind == .item && $0.target == call }?.id == entry.id
+        }
         guard entry.kind == .toolCall else { return true }
         if let turn = entry.target, turn == model.inFlight?.message { return false }
         return firstToolCall(of: entry, in: timeline)?.id == entry.id
@@ -297,6 +313,10 @@ struct ChatView: View {
 
     /// Every tool call of `entry`'s Turn with its results, when `entry` is a tool call.
     private func toolGroup(startingAt entry: SourceEntry, in timeline: ChatTimeline) -> [ToolCallResults] {
+        if entry.kind == .item, let call = entry.target {
+            let items = timeline.entries.filter { $0.kind == .item && $0.target == call }
+            return [ToolCallResults(toolCall: nil, items: items)]
+        }
         guard entry.kind == .toolCall else { return [] }
         guard let turn = entry.target else {
             return [ToolCallResults(toolCall: entry, items: timeline.items(for: entry.id))]
@@ -624,7 +644,9 @@ struct EntryRow: View {
         case .toolCall:
             ToolCardView(calls: toolGroup, loadContent: loadItemContent)
         case .item:
-            ToolCardView(calls: [ToolCallResults(toolCall: nil, items: [entry])], loadContent: loadItemContent)
+            ToolCardView(
+                calls: toolGroup.isEmpty ? [ToolCallResults(toolCall: nil, items: [entry])] : toolGroup,
+                loadContent: loadItemContent)
         case .reply:
             VStack(alignment: .leading, spacing: 6) {
                 ReplyBubble {

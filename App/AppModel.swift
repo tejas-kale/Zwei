@@ -164,7 +164,7 @@ final class AppModel {
             self.memoryCloud = cloud
             self.memoryNotes = MemoryNoteStore(cloud: cloud, source: source)
             makeConfiguration = configuration
-            window = try source.newest(Self.pageSize)
+            window = try source.newestChatPage(Self.pageSize)
             hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
             isReady = true
             refreshWorkflows()
@@ -580,14 +580,14 @@ final class AppModel {
     func loadOlder() {
         guard hasOlder, let source, let first = window.first else { return }
         do {
-            let page = try source.page(before: first.id, limit: Self.pageSize)
+            let page = try source.chatPage(before: first.id, limit: Self.pageSize)
             let reactions = try source.reactions(targeting: page.map(\.id))
             let existingIDs = Set(window.map(\.id))
             let additions = (page + reactions).filter { !existingIDs.contains($0.id) }
             window.append(contentsOf: additions)
             window.sort(by: SourceEntry.ordered(_:before:))
             let more = try page.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
-            hasOlder = page.count == Self.pageSize && more
+            hasOlder = more
         } catch {
             lastError = "Could not load older messages: \(error)"
         }
@@ -657,7 +657,7 @@ final class AppModel {
     func jumpToLatest() {
         guard let source else { return }
         do {
-            let latest = try source.newest(Self.pageSize)
+            let latest = try source.newestChatPage(Self.pageSize)
             window = latest
             hasOlder = try window.first.map { try !source.page(before: $0.id, limit: 1).isEmpty } ?? false
             hasNewer = false
