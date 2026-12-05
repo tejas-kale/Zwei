@@ -73,6 +73,8 @@ public enum Decision1Error: Error, Sendable, Equatable {
 public final class Decision1Router: BrainRouter, Sendable {
     public static let modelID = "gemini-decision-1"
     public static let defaultRecentEntriesLimit = 8
+    /// The Brain used when routing fails or returns a Brain that cannot run. Lite, to keep costs down.
+    public static let fallbackBrain: Brain = .lite
 
     private let apiKey: String
     private let endpoint: URL
@@ -108,7 +110,10 @@ public final class Decision1Router: BrainRouter, Sendable {
                 "brain": Question(
                     type: "choice",
                     instructions:
-                        "Choose which Brain should answer the current user message, considering the recent chat context.",
+                        "Choose the cheapest Brain that can give an acceptable answer to the current user message, "
+                        + "considering the recent chat context. Cost matters more than polish: a slightly weaker answer "
+                        + "from a cheaper Brain is preferred. Pick a more capable Brain only when the cheaper one would "
+                        + "clearly fail or get it wrong. When unsure, choose the cheaper Brain.",
                     criteria: Self.criteria(for: availableBrains))
             ])
         request.httpBody = try JSONEncoder().encode(payload)
@@ -154,13 +159,16 @@ public final class Decision1Router: BrainRouter, Sendable {
             switch brain {
             case .lite:
                 map[brain.modelID] =
-                    "Simple, quick questions, brief replies, casual chat or straightforward single-step lookups."
+                    "Cheapest. The default: most messages, including everyday questions, casual chat, lookups, "
+                    + "short drafts, summaries, simple tool use and light reasoning."
             case .hydrogen:
                 map[brain.modelID] =
-                    "Everyday questions, multi-step tool use, drafting, summarising or moderate reasoning."
+                    "Mid-cost. Only when the cheapest Brain would likely fail: several dependent tool calls, long "
+                    + "or careful drafting, or reasoning across many steps."
             case .neon:
                 map[brain.modelID] =
-                    "Complex analysis, deep reasoning, hard debugging, architecture or nuanced synthesis."
+                    "Most expensive. Only for clearly hard work: deep analysis, hard debugging, architecture, or "
+                    + "nuanced synthesis where a weaker answer would be wrong, not just less polished."
             case .private:
                 continue
             }

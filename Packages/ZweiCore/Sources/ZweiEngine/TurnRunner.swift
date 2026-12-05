@@ -678,7 +678,7 @@ public actor TurnRunner {
             let routeStart = ContinuousClock.now
             do {
                 let routed = try await router.route(message: message.text, recentEntries: recent)
-                initialBrain = routed.isGemini ? routed : .hydrogen
+                initialBrain = routed.isGemini ? routed : Decision1Router.fallbackBrain
                 activityRecorder?.recordRoutingCall(
                     turn: message.id,
                     latencyMs: ActivityRecorder.elapsedMs(since: routeStart),
@@ -690,7 +690,7 @@ public actor TurnRunner {
                     latencyMs: ActivityRecorder.elapsedMs(since: routeStart),
                     outcome: .failed(reason: ActivityRecorder.sanitizedFailureReason(String(describing: error)))
                 )
-                initialBrain = .hydrogen
+                initialBrain = Decision1Router.fallbackBrain
             }
         }
         let reply = InFlightReply(message: message.id, author: initialBrain.model, text: "")
