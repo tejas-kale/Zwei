@@ -55,10 +55,7 @@ struct LocalModelSection: View {
         } header: {
             Text("Hugging Face")
         } footer: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("An optional read token uses your account’s download rate limits. Zwei stores it in your Keychain.")
-                Link("Create a read token", destination: URL(string: "https://huggingface.co/settings/tokens")!)
-            }
+            Text("An optional read token uses your account’s download rate limits. Zwei stores it in your Keychain.")
         }
         .task {
             defer { updatingToken = false }
@@ -111,7 +108,44 @@ struct LocalModelSection: View {
         }
     }
 
+    @ViewBuilder
     private var modelDetails: some View {
+        if let bytes = model.localModelState.downloadedBytes {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    modelDescription
+                    Spacer(minLength: 0)
+                    downloadedActions(bytes: bytes)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    modelDescription
+                    downloadedActions(bytes: bytes)
+                }
+            }
+            .confirmationDialog(
+                "Delete the local model?", isPresented: $confirmingDelete, titleVisibility: .visible
+            ) {
+                Button("Delete", role: .destructive) { model.deleteLocalModel() }
+            } message: {
+                Text("Private switches off until you download it again (\(Self.format(bytes))).")
+            }
+        } else {
+            modelDescription
+        }
+    }
+
+    private func downloadedActions(bytes: Int64) -> some View {
+        HStack(spacing: 12) {
+            Label("Downloaded", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            Menu("Manage") {
+                Button("Delete (frees \(Self.format(bytes)))", role: .destructive) { confirmingDelete = true }
+            }
+            .accessibilityLabel("Manage local model")
+            .fixedSize()
+        }
+    }
+
+    private var modelDescription: some View {
         let repository = model.localModelRepository
         let profile = PrivateModelProfile.all.first { $0.modelID == repository.modelID }
         return Label {
@@ -155,17 +189,8 @@ struct LocalModelSection: View {
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             Button("Cancel", role: .cancel) { model.cancelLocalModelDownload() }
-        case .downloaded(let bytes), .loading(let bytes), .loaded(let bytes):
-            Label("Downloaded", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case .downloaded, .loading, .loaded:
             Text(memoryText).font(.caption).foregroundStyle(.secondary)
-            Button("Delete (frees \(Self.format(bytes)))", role: .destructive) { confirmingDelete = true }
-                .confirmationDialog(
-                    "Delete the local model?", isPresented: $confirmingDelete, titleVisibility: .visible
-                ) {
-                    Button("Delete", role: .destructive) { model.deleteLocalModel() }
-                } message: {
-                    Text("Private switches off until you download it again (\(Self.format(bytes))).")
-                }
         case .failed(let failure):
             Label(failure.message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             recoveryActions

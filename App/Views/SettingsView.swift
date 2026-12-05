@@ -164,6 +164,7 @@ struct SettingsView: View {
             Link("Zwei guide", destination: AppModel.docsURL)
             Link("Connectors setup", destination: AppModel.connectionsDocsURL)
             Link("Get a Gemini key in AI Studio", destination: AppModel.geminiKeyURL)
+            Link("Create a read token", destination: URL(string: "https://huggingface.co/settings/tokens")!)
         }
     }
 
