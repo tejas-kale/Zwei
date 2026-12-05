@@ -48,18 +48,18 @@ import ZweiSource
         #expect(router.requests[0].recentEntries.map(\.text) == (3...10).map { "seed-\($0)" })
     }
 
-    @Test func routerFailureFallsBackToHydrogen() async throws {
+    @Test func routerFailureFallsBackToLite() async throws {
         let router = ScriptedRouter()
         router.scriptFailure(RouterDown())
         let gemini = ScriptedProvider.gemini()
-        gemini.script(.text("Hydrogen fallback."))
+        gemini.script(.text("Lite fallback."))
         let harness = try await EngineHarness.make(providers: [gemini], router: router)
 
         _ = try await harness.engine.send("Hello")
         let reply = try await harness.settledReply()
 
         #expect(reply.status == .complete)
-        #expect(reply.author == Brain.hydrogen.model)
+        #expect(reply.author == Brain.lite.model)
         #expect(reply.turn?.origin == .routed)
     }
 

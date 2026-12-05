@@ -553,7 +553,7 @@ public actor WorkflowRunner {
                 routed = try await router.route(message: workflow.prompt, recentEntries: [])
                 outcome = .succeeded
             } catch {
-                routed = .hydrogen
+                routed = Decision1Router.fallbackBrain
                 outcome = .failed(reason: "routing_failed")
                 if case Decision1Error.httpError(let status, let body) = error {
                     let detail = "\(status) \(body)"
