@@ -80,6 +80,11 @@ final class AppModel {
     private(set) var notesRevision: Int = 0
     /// Number of Posts and Proposals in the Needs you tray.
     private(set) var needsYouCount = 0
+    #if os(macOS)
+        private(set) var menuNeedsYou = MenuBarProjection.NeedsYou(posts: [], openProposals: [])
+        private var latestRunPosts: [String: MenuBarProjection.RunPost] = [:]
+        private(set) var openChatRequest: UUID?
+    #endif
 
     private let alertDelegate = PostAlertDelegate.shared
     private var source: SourceStore?
@@ -271,13 +276,15 @@ final class AppModel {
 
     private func refreshAlerts() async {
         guard let source, let entries = try? source.entries(after: nil) else { return }
-        needsYouCount = projectedNeedsYouCount(entries)
-        await alertDelivery.update(entries, needsYouCount)
-    }
-
-    private func projectedNeedsYouCount(_ entries: [SourceEntry]) -> Int {
         let timeline = ChatTimeline(entries)
-        return timeline.needsYouPosts.count + openProposals(in: timeline).count
+        let proposals = openProposals(in: timeline)
+        let posts = timeline.needsYouPosts
+        needsYouCount = posts.count + proposals.count
+        #if os(macOS)
+            menuNeedsYou = MenuBarProjection.NeedsYou(posts: posts, openProposals: proposals)
+            latestRunPosts = MenuBarProjection.RunPost.latestByWorkflow(in: timeline)
+        #endif
+        await alertDelivery.update(entries, needsYouCount)
     }
 
     /// Opens the runner on the saved Gemini key, if there is one and it is not open yet.
@@ -344,6 +351,36 @@ final class AppModel {
     }
 
     // MARK: Workflows
+
+    #if os(macOS)
+        func menuWorkflowActivity(at now: Date) -> MenuBarProjection.WorkflowActivity? {
+            MenuBarProjection.workflowActivity(
+                workflows: workflows, runs: workflowRuns, latestRunPosts: latestRunPosts, now: now
+            ) { failurePost in
+                // A later Run may have made no Post. Activity still records its Calls;
+                // Watch polls have their own reference and don't count as Runs.
+                _ = activityRevision
+                let workflowIDs = Set(workflows.map(\.id))
+                let calls = (try? activity?.calls(startingAfter: failurePost.writtenAt)) ?? []
+                return calls.contains { call in
+                    guard let runID = call.reference?.runID, let workflowID = call.source.workflowID else {
+                        return false
+                    }
+                    return runID != (failurePost.post?.runID ?? failurePost.id.description)
+                        && workflowIDs.contains(workflowID)
+                }
+            }
+        }
+
+        func refreshLoginItemStatus() {
+            guard source != nil else { return }
+            loginItemStatus = MainAppLoginItem().status
+        }
+
+        func showChat() {
+            openChatRequest = UUID()
+        }
+    #endif
 
     /// Re-folds the Workflows from Source and keeps the Mac's login item in step: registered with the first
     /// Workflow, unregistered when none are left.
@@ -934,10 +971,7 @@ final class AppModel {
             default:
                 break
             }
-            if let source, let entries = try? source.entries(after: nil) {
-                needsYouCount = projectedNeedsYouCount(entries)
-                await alertDelivery.update(entries, needsYouCount)
-            }
+            await refreshAlerts()
         }
     }
 

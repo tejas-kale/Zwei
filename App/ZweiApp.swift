@@ -20,6 +20,7 @@ struct ZweiApp: App {
     #if os(macOS)
         @NSApplicationDelegateAdaptor(ZweiAppDelegate.self) private var appDelegate
         @Environment(\.openWindow) private var openWindow
+        @State private var menuTime = Date()
     #endif
 
     init() {
@@ -33,70 +34,88 @@ struct ZweiApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(id: Self.mainWindowID) {
-            RootView()
-                .tint(ZweiTheme.accent)
-                .environment(model)
-                .task {
-                    await model.start(
-                        source: { try AppModel.liveSource() },
-                        configuration: { source, key in model.liveConfiguration(source: source, geminiKey: key) })
-                }
-                // zwei:// links (a Reminder's link back to the Chat) open here, in the window already open.
-                .onOpenURL { url in
-                    #if os(macOS)
-                        NSApp.activate()
-                    #endif
-                    model.open(url)
-                }
-                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-                .onChange(of: scenePhase) { _, newPhase in
-                    #if os(iOS)
-                        PostAlerts.setPhoneForeground(newPhase == .active)
-                    #endif
-                    if newPhase == .background {
-                        BackgroundProcessingTask.memoryWriter.schedule()
-                        model.bookWorkflowBackgroundTask()
-                        model.enteredBackground()
-                    } else if newPhase == .active {
-                        Task { await PostAlerts.register() }
-                        model.refreshRemindersAccess()
-                        model.catchUpWorkflows(checkWatches: true)
-                    }
-                }
-        }
         #if os(macOS)
+            WindowGroup(id: Self.mainWindowID, for: String.self) { _ in
+                mainWindowContent
+            } defaultValue: {
+                Self.mainWindowID
+            }
             Settings {
                 MacSettingsView()
                     .tint(ZweiTheme.accent)
                     .environment(model)
             }
             MenuBarExtra {
-                Button("Open Zwei") {
-                    NSApp.activate()
-                    openWindow(id: Self.mainWindowID)
-                }
-                Divider()
-                Text(model.loginItemStatus.summary)
-                Button("Quit Zwei") { NSApp.terminate(nil) }
+                StatusMenu(model: model, now: menuTime, openMainWindow: showMainWindow)
             } label: {
-                // The label is drawn at launch, window or not (a login launch may open none): start here too.
+                // The label is drawn even when there is no window, including at a login launch.
                 Label {
                     Text(model.needsYouCount > 0 ? "\(model.needsYouCount)" : "")
                 } icon: {
-                    Image(systemName: "bubble.left.and.text.bubble.right")
+                    Image("MenuBarMark").renderingMode(.template)
                 }
-                    .onReceive(NotificationCenter.default.publisher(for: PostAlerts.openMainWindow)) { _ in
-                        openWindow(id: Self.mainWindowID)
+                .onReceive(NotificationCenter.default.publisher(for: PostAlerts.openMainWindow)) { _ in
+                    showMainWindow()
+                }
+                .task { await startModel() }
+                .task {
+                    while !Task.isCancelled {
+                        menuTime = Date()
+                        model.refreshLoginItemStatus()
+                        try? await Task.sleep(for: .seconds(30))
                     }
-                    .task {
-                        await model.start(
-                            source: { try AppModel.liveSource() },
-                            configuration: { source, key in model.liveConfiguration(source: source, geminiKey: key) })
-                    }
+                }
             }
+            .menuBarExtraStyle(.menu)
+        #else
+            WindowGroup(id: Self.mainWindowID) { mainWindowContent }
         #endif
     }
+
+    private var mainWindowContent: some View {
+        RootView()
+            .tint(ZweiTheme.accent)
+            .environment(model)
+            .task { await startModel() }
+            // zwei:// links (a Reminder's link back to the Chat) open here, in the window already open.
+            .onOpenURL { url in
+                #if os(macOS)
+                    NSApp.activate()
+                #endif
+                model.open(url)
+            }
+            .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+            .onChange(of: scenePhase) { _, newPhase in
+                #if os(iOS)
+                    PostAlerts.setPhoneForeground(newPhase == .active)
+                #endif
+                if newPhase == .background {
+                    BackgroundProcessingTask.memoryWriter.schedule()
+                    model.bookWorkflowBackgroundTask()
+                    model.enteredBackground()
+                } else if newPhase == .active {
+                    #if os(macOS)
+                        model.refreshLoginItemStatus()
+                    #endif
+                    Task { await PostAlerts.register() }
+                    model.refreshRemindersAccess()
+                    model.catchUpWorkflows(checkWatches: true)
+                }
+            }
+    }
+
+    private func startModel() async {
+        await model.start(
+            source: { try AppModel.liveSource() },
+            configuration: { source, key in model.liveConfiguration(source: source, geminiKey: key) })
+    }
+
+    #if os(macOS)
+        private func showMainWindow() {
+            NSApp.activate()
+            openWindow(id: Self.mainWindowID, value: Self.mainWindowID)
+        }
+    #endif
 
     static let mainWindowID = "main"
 }

@@ -47,6 +47,7 @@ import ZweiSource
         #expect(shown == .completedElsewhere(by: DeviceID("mac")))
         #expect(model.openProposals(in: initialTimeline).isEmpty)
         #expect(model.needsYouCount == 0)
+        #expect(model.menuNeedsYou.items.isEmpty)
         #expect(try phone.entries(targeting: proposal.id).isEmpty)
         #expect(gmail.labelChanges.count == 1)
 

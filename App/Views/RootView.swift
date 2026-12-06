@@ -65,6 +65,9 @@ struct RootView: View {
         .onChange(of: model.jumpRequest) { _, request in
             if request != nil { place = .chat }
         }
+        #if os(macOS)
+            .onChange(of: model.openChatRequest) { place = .chat }
+        #endif
         .alert(
             "Something went wrong",
             isPresented: Binding(get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })
