@@ -320,6 +320,12 @@ public final class ActivityStore: Sendable {
         return Array(all.filter { filter.matches($0) }.prefix(limit))
     }
 
+    /// Calls that started strictly after `date`, newest first.
+    public func calls(startingAfter date: Date) throws -> [ActivityCall] {
+        try read("SELECT body FROM activity_calls WHERE started_ms >= ? ORDER BY started_ms DESC, id DESC",
+                 [.int(SourceStore.millis(date))]).filter { $0.startedAt > date }
+    }
+
     /// Calls recorded for a specific Chat Turn, oldest first (for "show calls" in the Brain pop-up).
     public func calls(forTurn turnID: EntryID) throws -> [ActivityCall] {
         let all = try read("SELECT body FROM activity_calls ORDER BY started_ms ASC, id ASC", [])

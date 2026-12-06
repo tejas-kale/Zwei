@@ -81,6 +81,7 @@ targets:
       - App/EventKitRemindersClient.swift
       - App/MainAppLoginItem.swift
       - App/MarkdownFormatting.swift
+      - App/MenuBarProjection.swift
       - App/PostAlerts.swift
       - App/WebAuthSession.swift
     dependencies:
