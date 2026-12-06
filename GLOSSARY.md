@@ -123,11 +123,11 @@ One of the four models that can run a Turn: Lite for quick replies, Hydrogen for
 _Avoid_: Model tier, engine
 
 **Routing**:
-Choosing the Brain for a Turn from your message and the last few Source entries. You can override it for one message with Force.
+Choosing the Brain for a Turn from your message and the last few Source entries. You can override it with Force.
 _Avoid_: Model selection, dispatch
 
 **Force**:
-Your choice of a Brain for the next message only, overriding Routing. A forced Turn never falls back to another Brain.
+Your choice of a Brain, overriding Routing. On Mac the Chat keeps your choice between messages. On iPhone it applies to the next message only. A forced Turn never falls back to another Brain.
 _Avoid_: Pin, lock, override
 
 **Step-up**:
