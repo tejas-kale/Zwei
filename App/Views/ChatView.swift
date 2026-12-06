@@ -518,7 +518,7 @@ struct ChatView: View {
         return nil
     }
 
-    /// Auto and the Gemini Brains are explicit choices for the next message, even when Private is the device default.
+    /// Auto and the Gemini Brains can be selected even when Private is the device default.
     private var forceChip: some View {
         Menu {
             Toggle(
@@ -582,7 +582,11 @@ struct ChatView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .disabled(model.isReplying)
-        .help("Choose the Brain for the next message")
+        #if os(macOS)
+            .help("Choose the Brain for your messages")
+        #else
+            .help("Choose the Brain for the next message")
+        #endif
         .accessibilityLabel(
             usesPrivate
                 ? "Private: replies run on this device" : forcedBrain.map { "Force \($0.displayName)" } ?? "Brain routing: Auto")
@@ -596,9 +600,9 @@ struct ChatView: View {
         guard canSend, !model.isReplying else { return }
         showingPrivateNote = false
         model.send(text, force: forcedBrain, usePrivate: usesPrivate)
-        geminiOverride = nil
         draft = ""
         #if os(iOS)
+            geminiOverride = nil
             isComposerFocused = false
         #endif
     }
