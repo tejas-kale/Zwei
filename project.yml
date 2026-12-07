@@ -15,7 +15,7 @@ packages:
     path: Packages/ZweiLocalMLX
 settings:
   base:
-    CURRENT_PROJECT_VERSION: "29"
+    CURRENT_PROJECT_VERSION: "35"
     MARKETING_VERSION: "0.1.0"
     DEVELOPMENT_TEAM: NDMG62GXZA
     CODE_SIGN_STYLE: Automatic
