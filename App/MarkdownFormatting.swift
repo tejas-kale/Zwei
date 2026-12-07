@@ -27,6 +27,102 @@ enum MarkdownFormatting {
         return (try? AttributedString(markdown: raw, options: options)) ?? AttributedString(raw)
     }
 
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    struct SearchSource {
+        let title: String
+        let url: URL
+
+        var needsGitHubDestination: Bool {
+            ["github", "github.com", "www.github.com"].contains(title.lowercased())
+                && GoogleSourceRedirects.isGroundingURL(url)
+        }
+    }
+
+    static func googleSearchOutput(_ text: String) -> (body: String, sources: [SearchSource])? {
+        guard let footer = text.range(of: "\n\nSources:\n", options: .backwards) else { return nil }
+        let lines = text[footer.upperBound...].split(separator: "\n", omittingEmptySubsequences: false)
+        let sources = lines.compactMap { line -> SearchSource? in
+            guard line.hasPrefix("- "), let separator = line.range(of: ": ", options: .backwards),
+                let url = URL(string: String(line[separator.upperBound...]), encodingInvalidCharacters: false),
+                isWebURL(url)
+            else { return nil }
+
+            let title = line[..<separator.lowerBound].dropFirst(2)
+            return SearchSource(title: title.isEmpty ? url.host() ?? url.absoluteString : String(title), url: url)
+        }
+        guard !sources.isEmpty, sources.count == lines.count else { return nil }
+        return (String(text[..<footer.lowerBound]), sources)
+    }
+
+    /// Formats recorded tool text while preserving the original web addresses as link destinations.
+    static func toolOutput(
+        _ text: String, toolName: String, resolvedGitHubURLs: [URL: URL] = [:]
+    ) -> AttributedString {
+        guard toolName == "google_search", let search = googleSearchOutput(text) else {
+            return linkedWebURLs(text)
+        }
+
+        var output = linkedWebURLs(search.body)
+        output += AttributedString("\n\nSources")
+        for (index, source) in search.sources.enumerated() {
+            let destination = resolvedGitHubURLs[source.url] ?? source.url
+            let title = githubRepositoryLabel(destination) ?? source.title
+            output += AttributedString("\n\(index + 1). ")
+            output += webLink(title, to: source.url)
+        }
+        return output
+    }
+
+    static func githubRepositoryLabel(_ url: URL) -> String? {
+        guard isWebURL(url), ["github.com", "www.github.com"].contains(url.host()?.lowercased() ?? "")
+        else { return nil }
+
+        let parts = url.path().split(separator: "/")
+        let siteSections: Set<String> = [
+            "about", "account", "apps", "collections", "customers", "enterprise", "events", "features", "login",
+            "marketplace", "notifications", "orgs", "search", "security", "settings", "site", "sponsors", "topics",
+        ]
+        guard parts.count >= 2, !siteSections.contains(parts[0].lowercased()),
+            parts[0].wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9-]*/) != nil
+        else { return nil }
+        let repo = parts[1].hasSuffix(".git") ? parts[1].dropLast(4) : parts[1]
+        guard repo.wholeMatch(of: /[a-zA-Z0-9_.-]+/) != nil, repo != ".", repo != ".." else { return nil }
+        return "GitHub - \(parts[0])/\(repo)"
+    }
+
+    private static func linkedWebURLs(_ text: String) -> AttributedString {
+        let matches = linkDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
+        var output = AttributedString()
+        var start = text.startIndex
+
+        for match in matches {
+            guard let url = match.url, isWebURL(url), let range = Range(match.range, in: text) else { continue }
+            let address = text[range]
+            guard address.lowercased().hasPrefix("http://") || address.lowercased().hasPrefix("https://")
+            else { continue }
+
+            output += AttributedString(String(text[start..<range.lowerBound]))
+            let compactAddress = address.count > 80 ? "\(address.prefix(48))…\(address.suffix(18))" : String(address)
+            output += webLink(githubRepositoryLabel(url) ?? compactAddress, to: url)
+            start = range.upperBound
+        }
+
+        output += AttributedString(String(text[start...]))
+        return output
+    }
+
+    private static func isWebURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), url.host != nil else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    private static func webLink(_ label: String, to url: URL) -> AttributedString {
+        var link = AttributedString(label)
+        link.link = url
+        return link
+    }
+
     static func normalizeBullet(_ line: String) -> String {
         let leadingSpaces = line.prefix { $0 == " " }
         let rest = line.dropFirst(leadingSpaces.count)
@@ -136,6 +232,58 @@ enum MarkdownFormatting {
         }
 
         return result.isEmpty ? [.text(text)] : result
+    }
+}
+
+/// Reads Google's redirect header for a source label. The browser still opens the original citation link.
+enum GoogleSourceRedirects {
+    static func isGroundingURL(_ url: URL) -> Bool {
+        url.scheme == "https" && url.host() == "vertexaisearch.cloud.google.com"
+            && (url.port == nil || url.port == 443) && url.user() == nil && url.password() == nil
+            && url.path().hasPrefix("/grounding-api-redirect/")
+    }
+
+    static func gitHubDestinations(for urls: [URL]) async -> [URL: URL] {
+        let urls = Set(urls.filter(isGroundingURL))
+        guard !urls.isEmpty else { return [:] }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.timeoutIntervalForResource = 6
+        let session = URLSession(configuration: configuration, delegate: StopAtRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        return await withTaskGroup(of: (URL, URL?).self) { group in
+            for url in urls {
+                group.addTask {
+                    let response = try? await session.bytes(from: url).1
+                    return (url, githubDestination(from: response as? HTTPURLResponse))
+                }
+            }
+
+            var destinations: [URL: URL] = [:]
+            for await (source, destination) in group {
+                destinations[source] = destination
+            }
+            return destinations
+        }
+    }
+
+    static func githubDestination(from response: HTTPURLResponse?) -> URL? {
+        guard let response, (300..<400).contains(response.statusCode),
+            let address = response.value(forHTTPHeaderField: "Location"), let destination = URL(string: address),
+            MarkdownFormatting.githubRepositoryLabel(destination) != nil
+        else { return nil }
+        return destination
+    }
+
+    private final class StopAtRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
     }
 }
 

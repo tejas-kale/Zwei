@@ -764,6 +764,11 @@ public actor TurnRunner {
                 let formatted = WebPageReader.formatPrefetchedPages(pages)
                 if !formatted.isEmpty {
                     submittedText += "\n\n\(formatted)"
+                    for page in pages {
+                        toolCalls.recordResult(
+                            ToolResultRecord(toolName: WebPageReader.toolName, text: WebPageReader.formatToolOutput(page)),
+                            citations: [], in: conversation.id)
+                    }
                 }
             }
             if turn.stopRequested.withLock({ $0 }) { return .settled(.failed("Stopped")) }
@@ -816,6 +821,8 @@ public actor TurnRunner {
         var lastBrain = initialBrain
         var lastOutcome: Outcome = .failed("The reply ended without an answer")
         var lastFed: SourceEntryID?
+        var outputs: [ToolResultRecord] = []
+        var citations: [EmailCitation] = []
         // Why this device's Private model wouldn't load. The Turn ends at once: loading again now would fail alike.
         var localModelFailure: String?
 
@@ -861,6 +868,11 @@ public actor TurnRunner {
                         submission, events: events, harness: harness, timeout: configuration.callTimeout
                     ) { text in await self.showProgress(text, of: message) }
                 }
+                if let conversation = turn.conversation.withLock({ $0 }) {
+                    let captured = toolCalls.takeResults(conversation.id)
+                    outputs.append(contentsOf: captured.results)
+                    citations = captured.citations
+                }
                 lastOutcome = outcome
                 lastFed = fed
 
@@ -902,7 +914,7 @@ public actor TurnRunner {
             }
         await end(
             turn, brain: lastBrain, origin: origin, outcome: lastOutcome, fedBefore: lastFed,
-            localModelFailure: localModelFailure)
+            outputs: outputs, citations: citations, localModelFailure: localModelFailure)
     }
 
     /// Shows the reply's text so far: a delta when it only grew, else the whole text.
@@ -924,7 +936,7 @@ public actor TurnRunner {
     /// Ends the Turn: writes its reply to Source and records how far the kit conversation now holds Source.
     private func end(
         _ turn: Turn, brain: Brain, origin: TurnMetadata.Origin, outcome: Outcome, fedBefore: SourceEntryID?,
-        localModelFailure: String? = nil
+        outputs: [ToolResultRecord], citations: [EmailCitation], localModelFailure: String? = nil
     ) async {
         let stopped = turn.stopRequested.withLock { $0 }
         let conversation = turn.conversation.withLock { $0 }
@@ -938,7 +950,8 @@ public actor TurnRunner {
             0, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
         var metadata = TurnMetadata(origin: origin, durationMs: elapsedMs, corePlacement: turn.corePlacement)
         var draft = NewEntry(
-            kind: .reply, target: turn.message.id, text: inFlight?.text ?? "", author: brain.model, turn: metadata)
+            kind: .reply, target: turn.message.id, text: inFlight?.text ?? "", author: brain.model,
+            toolResults: outputs, turn: metadata)
         var aiStudioStop: (detail: String, kind: GeminiErrorKind)?
         var lastRequestSnapshot: WorkingContextSnapshot?
         let trackedUsage = conversation.flatMap { usageTracker.take($0.id) }
@@ -978,11 +991,7 @@ public actor TurnRunner {
                 metadata.estimatedCostUSD = totalCost
             }
             draft.turn = metadata
-            if let conversation {
-                let captured = toolCalls.takeResults(conversation.id)
-                draft.toolResults = captured.results
-                draft.citations = captured.citations
-            }
+            draft.citations = citations
         case _ where stopped:
             draft.status = .stopped
         case _ where localModelFailure != nil:

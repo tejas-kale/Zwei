@@ -74,7 +74,7 @@ import ZweiSource
             kind: .reply, target: message.id, text: "", status: .failed(.timedOut),
             author: Brain.hydrogen.model, turn: TurnMetadata(origin: .routed)))
 
-        let gemini = ScriptedProvider.gemini()
+        let gemini = ScriptedProvider(id: "google", models: Brain.geminiBrains.map(\.modelID))
         gemini.script(.text("Recovered on Gemini."))
         let model = AppModel(geminiKeyStore: InMemoryGeminiKeyStore(initial: "test"), alertDelivery: .silent)
         await model.start(source: { source }, configuration: { source, _ in

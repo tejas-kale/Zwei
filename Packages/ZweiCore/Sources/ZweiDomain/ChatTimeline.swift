@@ -21,6 +21,7 @@ public struct ChatTimeline: Hashable, Sendable {
     public let newestReplyID: EntryID?
     private let latestReply: [EntryID: SourceEntry]
     private let toolCallsByTurn: [EntryID: [SourceEntry]]
+    private let toolOutputsByTurn: [EntryID: [ToolResultRecord]]
     private let itemsByToolCall: [EntryID: [SourceEntry]]
     private let reactionsByTarget: [EntryID: [SourceEntry]]
     private let proposalStates: [EntryID: ProposalState]
@@ -34,6 +35,7 @@ public struct ChatTimeline: Hashable, Sendable {
         let window = RunLeftovers.removed(from: window.filter { !$0.isForgotten })
         var latest: [EntryID: SourceEntry] = [:]
         var toolCallIDs: Set<EntryID> = []
+        var groupedOutputs: [EntryID: [ToolResultRecord]] = [:]
         var groupedReactions: [EntryID: [SourceEntry]] = [:]
         var proposalStateMap: [EntryID: ProposalState] = [:]
         var undoneByResult: [EntryID: Set<UUID>] = [:]
@@ -72,6 +74,12 @@ public struct ChatTimeline: Hashable, Sendable {
             } else if entry.kind == .writeUndo, let target = entry.target {
                 let ids = entry.writeResult?.results.filter(\.succeeded).map(\.id) ?? []
                 undoneByResult[target, default: []].formUnion(ids)
+            }
+            if !entry.toolResults.isEmpty {
+                let turn = entry.kind == .post ? entry.id : entry.target
+                if let turn {
+                    groupedOutputs[turn, default: []].append(contentsOf: entry.toolResults)
+                }
             }
             if entry.kind == .post {
                 for folded in entry.post?.supersedes ?? [] where postStateMap[folded] != .acknowledged {
@@ -143,6 +151,7 @@ public struct ChatTimeline: Hashable, Sendable {
         newestReplyID = folded.last(where: { $0.kind == .reply })?.id
         latestReply = latest
         toolCallsByTurn = groupedToolCalls
+        toolOutputsByTurn = groupedOutputs
         itemsByToolCall = groupedItems
         reactionsByTarget = groupedReactions
         proposalStates = proposalStateMap
@@ -155,6 +164,9 @@ public struct ChatTimeline: Hashable, Sendable {
 
     /// The tool calls of a Turn in Source order.
     public func toolCalls(for turn: EntryID) -> [SourceEntry] { toolCallsByTurn[turn] ?? [] }
+
+    /// Recorded outputs in Source order, including replies that a retry replaced in the Chat.
+    public func toolOutputs(for turn: EntryID) -> [ToolResultRecord] { toolOutputsByTurn[turn] ?? [] }
 
     /// The Item entries attached to `toolCall` in this window, in Source order.
     public func items(for toolCall: EntryID) -> [SourceEntry] { itemsByToolCall[toolCall] ?? [] }
