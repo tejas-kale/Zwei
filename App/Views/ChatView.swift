@@ -14,12 +14,7 @@ struct ChatView: View {
     var openMemory: () -> Void = {}
     var openLibrary: (EntryID) -> Void = { _ in }
     @State private var draft = ""
-    private enum GeminiOverride {
-        case auto
-        case force(Brain)
-    }
-
-    @State private var geminiOverride: GeminiOverride?
+    @State private var forcedBrain: Brain?
     /// Shows the one-line Private note from switching Private on until the next send.
     @State private var showingPrivateNote = false
     @State private var inspectingTurnCalls: EntryID?
@@ -81,9 +76,10 @@ struct ChatView: View {
                                     isHighlighted: highlightedEntryID == entry.id,
                                     timeRevealOffset: currentTimeRevealOffset,
                                     loadItemContent: { model.itemContent(for: $0) },
-                                    canRetry: entry.id == retryableReply?.id && model.canRetryOnOriginalBrain(entry),
+                                    canRetry: entry.id == retryableReply?.id
+                                        && model.canRetryOnOriginalBrain(entry, usePrivate: usesPrivate),
                                     canSendWithGemini: entry.id == retryableReply?.id && model.wasPrivate(entry),
-                                    retry: { model.retry(entry) },
+                                    retry: { model.retry(entry, usePrivate: usesPrivate) },
                                     sendWithGemini: { model.sendWithGemini(entry) },
                                     openSettings: openSettings,
                                     showCalls: { inspectingTurnCalls = $0 },
@@ -273,7 +269,7 @@ struct ChatView: View {
             composer
         }
         .onChange(of: model.privateSwitchedOnCount) { _, _ in
-            geminiOverride = nil
+            forcedBrain = nil
             withAnimation { showingPrivateNote = true }
         }
         .background(ZweiTheme.canvas)
@@ -511,12 +507,7 @@ struct ChatView: View {
             .contentShape(Rectangle())
     }
 
-    private var usesPrivate: Bool { model.isPrivateActive && geminiOverride == nil }
-
-    private var forcedBrain: Brain? {
-        if case .force(let brain) = geminiOverride { return brain }
-        return nil
-    }
+    private var usesPrivate: Bool { model.isPrivateActive && forcedBrain == nil }
 
     /// Auto and the Gemini Brains can be selected even when Private is the device default.
     private var forceChip: some View {
@@ -526,7 +517,7 @@ struct ChatView: View {
                     get: { usesPrivate },
                     set: { on in
                         if model.isPrivateOn != on { model.setPrivate(on) }
-                        geminiOverride = nil
+                        forcedBrain = nil
                     })
             ) {
                 Label("Private", systemImage: "lock.fill")
@@ -537,7 +528,8 @@ struct ChatView: View {
             }
             Divider()
             Button {
-                geminiOverride = .auto
+                if model.isPrivateOn { model.setPrivate(false) }
+                forcedBrain = nil
             } label: {
                 if !usesPrivate && forcedBrain == nil {
                     Label("Auto", systemImage: "checkmark")
@@ -547,7 +539,10 @@ struct ChatView: View {
             }
             ForEach(Brain.geminiBrains, id: \.self) { brain in
                 Button {
-                    geminiOverride = .force(brain)
+                    #if os(macOS)
+                        if model.isPrivateOn { model.setPrivate(false) }
+                    #endif
+                    forcedBrain = brain
                 } label: {
                     if forcedBrain == brain {
                         Label(brain.displayName, systemImage: "checkmark")
@@ -602,7 +597,7 @@ struct ChatView: View {
         model.send(text, force: forcedBrain, usePrivate: usesPrivate)
         draft = ""
         #if os(iOS)
-            geminiOverride = nil
+            forcedBrain = nil
             isComposerFocused = false
         #endif
     }

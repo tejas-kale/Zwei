@@ -939,13 +939,14 @@ final class AppModel {
         return reply.author == nil && reply.status == .failed(.interrupted) && isPrivateOn
     }
 
-    func canRetryOnOriginalBrain(_ reply: SourceEntry) -> Bool {
-        !(wasPrivate(reply) || isPrivateActive) || isLocalModelAvailable
+    func canRetryOnOriginalBrain(_ reply: SourceEntry, usePrivate: Bool? = nil) -> Bool {
+        let privately = wasPrivate(reply) || (usePrivate ?? isPrivateActive)
+        return !privately || isLocalModelAvailable
     }
 
     /// Answers the failed message again, keeping Private replies on-device.
-    func retry(_ reply: SourceEntry) {
-        let privately = wasPrivate(reply) || isPrivateActive
+    func retry(_ reply: SourceEntry, usePrivate: Bool? = nil) {
+        let privately = wasPrivate(reply) || (usePrivate ?? isPrivateActive)
         guard !privately || isLocalModelAvailable else { return }
         Task {
             await perform {
@@ -1436,7 +1437,11 @@ extension AppModel {
         return TurnRunner.Configuration(
             source: source,
             providers: .gemini(apiKey: geminiKey),
-            tools: GoogleReadTools.make(gmail: gmailClient, calendar: calendarClient,
+            tools: [
+                GeminiSearch.tool(apiKey: geminiKey),
+                WebPageReader.tool(),
+            ]
+                + GoogleReadTools.make(gmail: gmailClient, calendar: calendarClient,
                                        accounts: { [googleAccounts] in try await googleAccounts.connectorAccounts() })
                 + RemindersTools.tools(client: remindersClient)
                 + XTools.make(
@@ -1447,7 +1452,8 @@ extension AppModel {
                 + WorkflowTools.make(source: source, watchPoller: makeWatchPoller(github: githubClient)),
             writeRegistry: writeRegistry,
             proposalCloud: memoryCloud,
-            localModel: localModel)
+            localModel: localModel,
+            urlFetcher: WebPageReader.liveFetcher)
     }
 
     /// This device's id on the Source entries it writes: made once and kept in UserDefaults, which is per device.

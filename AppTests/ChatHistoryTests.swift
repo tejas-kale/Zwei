@@ -56,4 +56,49 @@ import ZweiSource
         #expect(model.timeline.reactionEmojis(for: oldest.id) == ["👍"])
         #expect(model.window.filter { $0.id == reaction.id }.count == 1)
     }
+
+    @Test func retryingAGeminiFailureWithAutoSelectedDoesNotRunOnPrivate() async throws {
+        let savedPrivate = UserDefaults.standard.object(forKey: AppModel.privateOnKey)
+        defer {
+            if let savedPrivate {
+                UserDefaults.standard.set(savedPrivate, forKey: AppModel.privateOnKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AppModel.privateOnKey)
+            }
+        }
+        UserDefaults.standard.set(true, forKey: AppModel.privateOnKey)
+
+        let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
+        let message = try source.append(.message("Hello"))
+        let failed = try source.append(NewEntry(
+            kind: .reply, target: message.id, text: "", status: .failed(.timedOut),
+            author: Brain.hydrogen.model, turn: TurnMetadata(origin: .routed)))
+
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(.text("Recovered on Gemini."))
+        let model = AppModel(geminiKeyStore: InMemoryGeminiKeyStore(initial: "test"), alertDelivery: .silent)
+        await model.start(source: { source }, configuration: { source, _ in
+            TurnRunner.Configuration(source: source, providers: .scripted([gemini]))
+        })
+
+        #expect(model.isPrivateOn)
+        #expect(!model.wasPrivate(failed))
+        #expect(model.canRetryOnOriginalBrain(failed, usePrivate: false))
+
+        model.setPrivate(false)
+        #expect(!model.isPrivateOn)
+        #expect(!model.isPrivateActive)
+        model.retry(failed, usePrivate: false)
+
+        for _ in 0..<50 {
+            if let latest = try? source.newest(10).last, latest.kind == .reply, latest.id != failed.id {
+                #expect(latest.status == .complete)
+                #expect(latest.author?.brain?.isGemini == true)
+                #expect(latest.turn?.origin == .routed)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        Issue.record("Expected retried Gemini reply to complete")
+    }
 }
