@@ -69,6 +69,7 @@ struct ChatView: View {
                                     entry: entry,
                                     items: timeline.items(for: entry.id),
                                     toolGroup: toolGroup(startingAt: entry, in: timeline),
+                                    toolOutputs: toolOutputs(for: entry, in: timeline),
                                     reactions: timeline.reactionEmojis(for: entry.id),
                                     alwaysShowActions: entry.id == timeline.newestReplyID
                                         || timeline.isUnacknowledgedPost(entry),
@@ -371,6 +372,20 @@ struct ChatView: View {
         return toolCalls(forTurn: turn, in: timeline)
     }
 
+    private func toolOutputs(for entry: SourceEntry, in timeline: ChatTimeline) -> [ToolResultRecord] {
+        switch entry.kind {
+        case .toolCall:
+            guard let turn = entry.target else { return [] }
+            return timeline.toolOutputs(for: turn)
+        case .reply, .post:
+            guard let turn = entry.kind == .post ? entry.id : entry.target else { return entry.toolResults }
+            if turn != model.inFlight?.message, !timeline.toolCalls(for: turn).isEmpty { return [] }
+            return timeline.toolOutputs(for: turn)
+        default:
+            return []
+        }
+    }
+
     private func toolCalls(forTurn turn: EntryID, in timeline: ChatTimeline) -> [ToolCallResults] {
         timeline.toolCalls(for: turn).map {
             ToolCallResults(toolCall: $0, items: timeline.items(for: $0.id))
@@ -633,6 +648,7 @@ struct EntryRow: View {
     let items: [SourceEntry]
     /// Every tool call of the Turn with its results, when this row is the Turn's first tool call.
     var toolGroup: [ToolCallResults] = []
+    var toolOutputs: [ToolResultRecord] = []
     let reactions: [String]
     let alwaysShowActions: Bool
     let isSelected: Bool
@@ -747,13 +763,16 @@ struct EntryRow: View {
                 }
             }
         case .toolCall:
-            ToolCardView(calls: toolGroup, loadContent: loadItemContent)
+            ToolCardView(calls: toolGroup, outputs: toolOutputs, loadContent: loadItemContent)
         case .item:
             ToolCardView(
                 calls: toolGroup.isEmpty ? [ToolCallResults(toolCall: nil, items: [entry])] : toolGroup,
                 loadContent: loadItemContent)
         case .reply:
             VStack(alignment: .leading, spacing: 6) {
+                if !toolOutputs.isEmpty {
+                    ToolCardView(calls: [], outputs: toolOutputs, loadContent: loadItemContent)
+                }
                 ReplyBubble {
                     if !entry.text.isEmpty {
                         MarkdownText(text: entry.text)
@@ -782,6 +801,9 @@ struct EntryRow: View {
             }
         case .post:
             VStack(alignment: .leading, spacing: 6) {
+                if !toolOutputs.isEmpty {
+                    ToolCardView(calls: [], outputs: toolOutputs, loadContent: loadItemContent)
+                }
                 PostRow(entry: entry)
                 #if os(iOS)
                     .contentShape(Rectangle())

@@ -62,6 +62,28 @@ import ZweiSource
         #expect(reply.toolResults.contains { $0.toolName == GeminiSearch.toolName && $0.text.contains("18C") })
     }
 
+    @Test func googleSearchOutputSurvivesAReplyFailure() async throws {
+        let gemini = ScriptedProvider.gemini()
+        gemini.script(
+            .toolCall(GeminiSearch.toolName, ["query": "Berlin weather"]),
+            .failure("The model failed after calling the tool.")
+        )
+        let tool = GeminiSearch.tool(apiKey: "unused") { _ in
+            GeminiSearch.Answer(text: "Sunny, 18C in Berlin.", sources: [], suggestionsHTML: nil)
+        }
+        let harness = try await EngineHarness.make(providers: [gemini], tools: [tool])
+        _ = try await harness.engine.send("What is the weather in Berlin?")
+        let reply = try await harness.settledReply()
+
+        guard case .failed = reply.status else {
+            Issue.record("Expected a failed reply")
+            return
+        }
+        #expect(reply.toolResults == [
+            ToolResultRecord(toolName: GeminiSearch.toolName, text: "Sunny, 18C in Berlin.")
+        ])
+    }
+
     @Test func xToolsGuidanceDiscouragesEagerSearch() {
         #expect(XTools.citationGuidance.localizedCaseInsensitiveContains("do not search x"))
         #expect(XTools.citationGuidance.contains("google_search"))
@@ -152,6 +174,11 @@ import ZweiSource
         let submitted = try #require(gemini.receivedPrompts.first)
         #expect(submitted.contains("<web_page url=\"https://example.com/milk\" title=\"Milk Post\">"))
         #expect(submitted.contains("Recommended brands: Oatly and Alpro."))
+        #expect(reply.toolResults == [
+            ToolResultRecord(
+                toolName: WebPageReader.toolName,
+                text: "Title: Milk Post\nURL: https://example.com/milk\n\nRecommended brands: Oatly and Alpro.")
+        ])
         // Source preserves the user's original message unchanged.
         #expect(try source.newest(10).first { $0.kind == .message }?.text == prompt)
     }

@@ -2,31 +2,56 @@ import SwiftUI
 import ZweiDomain
 
 /// One tool call's entry and the Item entries it returned.
-struct ToolCallResults: Identifiable {
+struct ToolCallResults {
     let toolCall: SourceEntry?
     let items: [SourceEntry]
 
-    var id: String { (toolCall ?? items.first).map { $0.id.description } ?? "" }
     var payloads: [ItemPayload] { items.compactMap(\.item) }
 }
 
-/// A Turn's connector tool calls above the reply, collapsed to one tappable line. While the Turn runs it is a ticker
-/// naming the tool being called; afterwards it summarises the calls (service, query and count for a single call).
-/// Tapping it opens every call's results in a pop-up: a preview per Item that expands to the stored full text, a link
-/// to the Item at the service, and its attachments by name.
+/// A Turn's tool calls above the reply, collapsed to one line that opens the recorded outputs and Items.
 struct ToolCardView: View {
+    private struct Result: Identifiable {
+        let id: Int
+        let call: ToolCallResults?
+        let output: ToolResultRecord?
+
+        var name: String? { output?.toolName ?? call?.toolCall?.toolCall?.toolName }
+        var items: [SourceEntry] { call?.items ?? [] }
+        var payloads: [ItemPayload] { call?.payloads ?? [] }
+        var arguments: [String: String] { call?.toolCall?.toolCall?.arguments ?? [:] }
+    }
+
     let calls: [ToolCallResults]
+    var outputs: [ToolResultRecord] = []
     /// The tool being called now, while the Turn runs; nil once it has ended.
     var liveToolName: String? = nil
     let loadContent: (ItemVersionID) -> ItemContent?
 
     @State private var isShowingResults = false
 
-    private var callsWithResults: [ToolCallResults] { calls.filter { !$0.payloads.isEmpty } }
-    private var resultCount: Int { calls.reduce(0) { $0 + $1.payloads.count } }
+    private var results: [Result] {
+        var remaining = calls.filter { !$0.payloads.isEmpty }
+        // Structured outputs include the Source IDs of their Items. Pair by ID so repeated calls to the same tool
+        // still display the correct Items, including when part of the Turn falls outside the loaded Chat window.
+        var results = outputs.enumerated().map { index, output in
+            let match = remaining.firstIndex { call in
+                call.toolCall?.toolCall?.toolName == output.toolName && call.items.contains { item in
+                    output.text.contains("\nItem ID: \(item.id)\n") ||
+                        output.text.hasSuffix("\nItem ID: \(item.id)")
+                }
+            }
+            return Result(id: index, call: match.map { remaining.remove(at: $0) }, output: output)
+        }
+        let outputCount = results.count
+        results += remaining.enumerated().map { index, call in
+            Result(id: outputCount + index, call: call, output: nil)
+        }
+        return results
+    }
 
     var body: some View {
-        let withResults = callsWithResults
+        let withResults = results
         if liveToolName != nil || !withResults.isEmpty {
             Button {
                 if !withResults.isEmpty { isShowingResults = true }
@@ -40,7 +65,6 @@ struct ToolCardView: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(ZweiTheme.border, lineWidth: 1)
             )
-            .accessibilityHint(withResults.isEmpty ? "" : "Shows the results")
             .sheet(isPresented: $isShowingResults) {
                 resultsSheet(withResults: withResults)
             }
@@ -48,33 +72,35 @@ struct ToolCardView: View {
     }
 
     @ViewBuilder
-    private func summaryLine(withResults: [ToolCallResults]) -> some View {
+    private func summaryLine(withResults: [Result]) -> some View {
+        let resultCount = withResults.reduce(0) { $0 + $1.payloads.count }
+        let count = resultCount > 0 ? Self.countLabel(count: resultCount, kind: nil) : nil
         if let liveToolName {
             let service = Self.service(forTool: liveToolName)
             line(
                 icon: Self.iconName(forTool: liveToolName, service: service),
                 title: "\(Self.cardTitle(toolName: liveToolName, service: service))…",
-                subtitle: nil, trailing: resultCount > 0 ? Self.countLabel(count: resultCount, kind: nil) : nil,
+                subtitle: nil, trailing: count,
                 isLive: true, showsChevron: !withResults.isEmpty)
         } else if withResults.count == 1, let only = withResults.first {
             header(for: only, showsChevron: true)
         } else {
             let last = withResults.last
             let titles = withResults.reduce(into: [String]()) { titles, call in
-                let title = Self.cardTitle(toolName: call.toolCall?.toolCall?.toolName, service: call.payloads.first?.service)
+                let title = Self.cardTitle(toolName: call.name, service: call.payloads.first?.service)
                 if !titles.contains(title) { titles.append(title) }
             }
             line(
-                icon: Self.iconName(for: last?.payloads.first?.service), title: "\(withResults.count) tool calls",
-                subtitle: titles.joined(separator: ", "), trailing: Self.countLabel(count: resultCount, kind: nil),
+                icon: Self.iconName(forTool: last?.name, service: last?.payloads.first?.service),
+                title: "\(withResults.count) tool calls", subtitle: titles.joined(separator: ", "), trailing: count,
                 isLive: false, showsChevron: true)
         }
     }
 
-    private func resultsSheet(withResults: [ToolCallResults]) -> some View {
+    private func resultsSheet(withResults: [Result]) -> some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(withResults) { call in
                         VStack(alignment: .leading, spacing: 0) {
                             header(for: call, showsChevron: false)
@@ -87,6 +113,19 @@ struct ToolCardView: View {
                                             .padding(.horizontal, 12)
                                     }
                                     ItemRowView(item: item, loadContent: loadContent)
+                                }
+                            }
+                            if let output = call.output {
+                                if call.items.isEmpty {
+                                    ToolOutputText(output: output)
+                                        .padding(12)
+                                } else {
+                                    Divider().overlay(ZweiTheme.border)
+                                    DisclosureGroup("Tool output") {
+                                        ToolOutputText(output: output)
+                                            .padding(.top, 6)
+                                    }
+                                    .padding(12)
                                 }
                             }
                         }
@@ -117,18 +156,18 @@ struct ToolCardView: View {
         #endif
     }
 
-    private func sheetTitle(_ call: ToolCallResults) -> String {
-        Self.cardTitle(toolName: call.toolCall?.toolCall?.toolName, service: call.payloads.first?.service)
+    private func sheetTitle(_ call: Result) -> String {
+        Self.cardTitle(toolName: call.name, service: call.payloads.first?.service)
     }
 
-    private func header(for call: ToolCallResults, showsChevron: Bool) -> some View {
+    private func header(for call: Result, showsChevron: Bool) -> some View {
         let payloads = call.payloads
         let service = payloads.first?.service
         return line(
-            icon: Self.iconName(for: service),
-            title: Self.cardTitle(toolName: call.toolCall?.toolCall?.toolName, service: service),
-            subtitle: Self.cardSubtitle(arguments: call.toolCall?.toolCall?.arguments ?? [:]),
-            trailing: Self.countLabel(count: payloads.count, kind: payloads.first?.kind),
+            icon: Self.iconName(forTool: call.name, service: service),
+            title: Self.cardTitle(toolName: call.name, service: service),
+            subtitle: Self.cardSubtitle(arguments: call.arguments),
+            trailing: payloads.isEmpty ? nil : Self.countLabel(count: payloads.count, kind: payloads.first?.kind),
             isLive: false, showsChevron: showsChevron)
     }
 
@@ -257,6 +296,33 @@ struct ToolCardView: View {
         default: (singular, plural) = ("item", "items")
         }
         return count == 1 ? "1 \(singular)" : "\(count) \(plural)"
+    }
+}
+
+private struct ToolOutputText: View {
+    let output: ToolResultRecord
+    @State private var resolvedGitHubURLs: [URL: URL] = [:]
+
+    private var redirectURLs: [URL] {
+        guard output.toolName == "google_search",
+            let search = MarkdownFormatting.googleSearchOutput(output.text)
+        else { return [] }
+        return search.sources.filter(\.needsGitHubDestination).map(\.url)
+    }
+
+    var body: some View {
+        let urls = redirectURLs
+        let content = output.text.isEmpty
+            ? AttributedString("Empty output")
+            : MarkdownFormatting.toolOutput(output.text, toolName: output.toolName, resolvedGitHubURLs: resolvedGitHubURLs)
+        Text(content)
+            .font(.callout)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .task(id: urls) {
+                let destinations = await GoogleSourceRedirects.gitHubDestinations(for: urls)
+                if !Task.isCancelled { resolvedGitHubURLs = destinations }
+            }
     }
 }
 

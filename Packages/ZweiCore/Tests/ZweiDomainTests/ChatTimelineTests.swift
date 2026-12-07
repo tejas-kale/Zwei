@@ -37,13 +37,18 @@ import ZweiDomain
 
     @Test func aRetriedReplyReplacesTheFailedOne() {
         let question = message("Two", at(7, 9))
-        let failed = reply(to: question, "", at(7, 9), .failed(.providerError("429")))
-        let retried = reply(to: question, "Second answer.", at(7, 10))
+        let firstOutput = ToolResultRecord(toolName: "google_search", text: "First result")
+        let secondOutput = ToolResultRecord(toolName: "google_search", text: "Second result")
+        var failed = reply(to: question, "", at(7, 9), .failed(.providerError("429")))
+        failed.toolResults = [firstOutput]
+        var retried = reply(to: question, "Second answer.", at(7, 10))
+        retried.toolResults = [secondOutput]
 
         let timeline = ChatTimeline([question, failed, retried], calendar: calendar)
 
         #expect(timeline.entries.map(\.text) == ["Two", "Second answer."])
         #expect(timeline.lastReply(to: question.id) == retried)
+        #expect(timeline.toolOutputs(for: question.id) == [firstOutput, secondOutput])
     }
 
     @Test func kindsTheChatDoesNotKnowAreKept() {

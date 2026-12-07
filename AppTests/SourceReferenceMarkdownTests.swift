@@ -23,6 +23,66 @@ import ZweiSource
         #expect(preview.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
     }
 
+    @Test func googleSearchSourcesUseShortLabelsAndKeepExactRedirectURLs() {
+        let redirect = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/"
+        let first = redirect + String(repeating: "abc", count: 40) + "=="
+        let second = redirect + String(repeating: "xyz", count: 40) + "="
+        let text = "Search result.\n\nSources:\n- github.com: \(first)\n- github.com: \(second)"
+
+        let output = MarkdownFormatting.toolOutput(text, toolName: "google_search")
+
+        #expect(String(output.characters) == "Search result.\n\nSources\n1. github.com\n2. github.com")
+        #expect(output.runs.compactMap { $0.link?.absoluteString } == [first, second])
+    }
+
+    @Test func githubSourceLabelsUseTheRepositoryAndKeepTheOriginalLink() throws {
+        let redirect = try #require(URL(string: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/opaque=="))
+        let github = try #require(URL(string: "https://github.com/googlecolab/colabtools/issues/6377"))
+        let text = """
+            Search result.
+
+            Sources:
+            - github.com: \(redirect.absoluteString)
+            - Source: \(github.absoluteString)
+            - GitHub Topics: https://github.com/topics/swift
+            """
+        let output = MarkdownFormatting.toolOutput(text, toolName: "google_search", resolvedGitHubURLs: [redirect: github])
+
+        #expect(String(output.characters) ==
+            "Search result.\n\nSources\n1. GitHub - googlecolab/colabtools\n2. GitHub - googlecolab/colabtools\n3. GitHub Topics")
+        #expect(output.runs.compactMap { $0.link?.absoluteString } ==
+            [redirect.absoluteString, github.absoluteString, "https://github.com/topics/swift"])
+        let search = try #require(MarkdownFormatting.googleSearchOutput(text))
+        #expect(search.sources.filter(\.needsGitHubDestination).map(\.url) == [redirect])
+    }
+
+    @Test func googleRedirectOnlyUsesGitHubRepositoryDestinationsFromRedirectHeaders() throws {
+        let google = try #require(URL(string: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/token"))
+        let github = try #require(URL(string: "https://github.com/owner/repo"))
+        let redirect = HTTPURLResponse(
+            url: google, statusCode: 302, httpVersion: nil, headerFields: ["Location": github.absoluteString])
+        let wrongHost = HTTPURLResponse(
+            url: google, statusCode: 302, httpVersion: nil, headerFields: ["Location": "https://github.com.example/owner/repo"])
+        let nonRedirect = HTTPURLResponse(
+            url: google, statusCode: 200, httpVersion: nil, headerFields: ["Location": github.absoluteString])
+
+        #expect(GoogleSourceRedirects.githubDestination(from: redirect) == github)
+        #expect(GoogleSourceRedirects.githubDestination(from: wrongHost) == nil)
+        #expect(GoogleSourceRedirects.githubDestination(from: nonRedirect) == nil)
+    }
+
+    @Test func toolOutputShortensLongInlineURLsAndPreservesSurroundingText() {
+        let url = "https://example.com/" + String(repeating: "abc", count: 30) + "?ref=a%2Bb"
+        let github = "https://github.com/owner/repo/pull/42"
+        let text = "Read (\(url)), then visit \(github).\nfile:///tmp/report"
+
+        let output = MarkdownFormatting.toolOutput(text, toolName: "read_url")
+
+        #expect(String(output.characters) ==
+            "Read (\(url.prefix(48))…\(url.suffix(18))), then visit GitHub - owner/repo.\nfile:///tmp/report")
+        #expect(output.runs.compactMap { $0.link?.absoluteString } == [url, github])
+    }
+
     @Test func parseBlockquotePrefixHandlesSingleNestedAndBlankQuotes() {
         #expect(MarkdownFormatting.parseBlockquotePrefix("> Hello") == (1, "Hello"))
         #expect(MarkdownFormatting.parseBlockquotePrefix(">Hello") == (1, "Hello"))
