@@ -107,9 +107,9 @@ private struct FlowBacklinksView: View {
 
 // MARK: - Note Document Body
 
-/// Renders a Topic note (or Core) line by line as formatted Markdown (headings, nested bullet and numbered lists,
-/// bold, italics, code) with inline citations, `✎` hand-edit marks, `[[Note]]` links, line selection, and inline
-/// hand-editing.
+/// Renders a Topic note (or Core) line by line as formatted Markdown (headings, blockquotes, nested bullet and
+/// numbered lists, bold, italics, code) with inline citations, `✎` hand-edit marks, `[[Note]]` links, line selection,
+/// and inline hand-editing.
 struct NoteDocumentBodyView: View {
     let document: NoteDocument
     let selectedLineIndex: Int?
@@ -123,31 +123,93 @@ struct NoteDocumentBodyView: View {
     let onSelectCitation: (Int, EntryID?) -> Void
 
     var body: some View {
+        let firstNonEmptyIndex = visibleLines.first(where: { !$0.isEmpty })?.index
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(visibleLines) { line in
-                if line.isEmpty {
+            ForEach(NoteBodyBlock.group(visibleLines)) { block in
+                switch block {
+                case .blank:
                     Spacer().frame(height: 4)
-                } else if editingLineIndex == line.index {
-                    LineEditorCard(
-                        initialText: line.editableText,
-                        isCore: document.note.isCore,
-                        otherLinesCharacterCount: otherLinesCharCount(excluding: line.index),
-                        onSave: { newText in try await onSaveEdit(line.index, newText) },
-                        onCancel: onCancelEdit
-                    )
-                } else {
-                    NoteDocumentLineRow(
-                        line: line,
-                        isFirst: line.index == visibleLines.first(where: { !$0.isEmpty })?.index,
-                        isSelected: selectedLineIndex == line.index,
-                        onSelect: { onSelectLine(line.index) },
-                        onEdit: { onStartEditing(line.index) },
-                        onNavigateNote: onNavigateNote,
-                        onSelectCitation: { entryID in onSelectCitation(line.index, entryID) }
-                    )
+                case .line(let line):
+                    if editingLineIndex == line.index {
+                        lineEditor(for: line)
+                    } else {
+                        NoteDocumentLineRow(
+                            line: line,
+                            parsed: NoteLineMarkdown.parse(line),
+                            isFirst: line.index == firstNonEmptyIndex,
+                            isSelected: selectedLineIndex == line.index,
+                            onSelect: { onSelectLine(line.index) },
+                            onEdit: { onStartEditing(line.index) },
+                            onNavigateNote: onNavigateNote,
+                            onSelectCitation: { entryID in onSelectCitation(line.index, entryID) }
+                        )
+                    }
+                case .quote(let lines):
+                    quoteBlock(for: lines)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func quoteBlock(for lines: [NoteDocument.Line]) -> some View {
+        let items = lines.map { ($0, NoteLineMarkdown.parse($0)) }
+        let trimmedItems = trimEdgeBlankQuoteLines(items)
+        if !trimmedItems.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(trimmedItems, id: \.0.id) { line, parsed in
+                    if editingLineIndex == line.index {
+                        lineEditor(for: line)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 2)
+                    } else if parsed.isBlankQuoteLine && line.citations.isEmpty {
+                        Spacer().frame(height: 6)
+                    } else {
+                        NoteDocumentLineRow(
+                            line: line,
+                            parsed: parsed,
+                            isFirst: false,
+                            isSelected: selectedLineIndex == line.index,
+                            onSelect: { onSelectLine(line.index) },
+                            onEdit: { onStartEditing(line.index) },
+                            onNavigateNote: onNavigateNote,
+                            onSelectCitation: { entryID in onSelectCitation(line.index, entryID) }
+                        )
+                    }
+                }
+            }
+            .padding(.leading, 9)
+            .overlay(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(ZweiTheme.borderStrong)
+                    .frame(width: 3)
+                    .padding(.vertical, 3)
+            }
+            .padding(.leading, 10)
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func trimEdgeBlankQuoteLines(
+        _ items: [(NoteDocument.Line, NoteLineMarkdown)]
+    ) -> [(NoteDocument.Line, NoteLineMarkdown)] {
+        func isDroppable(_ item: (NoteDocument.Line, NoteLineMarkdown)) -> Bool {
+            item.1.isBlankQuoteLine && item.0.citations.isEmpty && editingLineIndex != item.0.index
+        }
+        var slice = items[...]
+        while let first = slice.first, isDroppable(first) { slice = slice.dropFirst() }
+        while let last = slice.last, isDroppable(last) { slice = slice.dropLast() }
+        return Array(slice)
+    }
+
+    private func lineEditor(for line: NoteDocument.Line) -> some View {
+        LineEditorCard(
+            initialText: line.editableText,
+            isCore: document.note.isCore,
+            otherLinesCharacterCount: otherLinesCharCount(excluding: line.index),
+            onSave: { newText in try await onSaveEdit(line.index, newText) },
+            onCancel: onCancelEdit
+        )
     }
 
     /// The note's lines without a leading `# Title` that only repeats the note's title shown in the header.
@@ -180,6 +242,7 @@ struct NoteDocumentBodyView: View {
 
 private struct NoteDocumentLineRow: View {
     let line: NoteDocument.Line
+    let parsed: NoteLineMarkdown
     let isFirst: Bool
     let isSelected: Bool
     let onSelect: () -> Void
@@ -189,8 +252,11 @@ private struct NoteDocumentLineRow: View {
 
     @State private var isHovering = false
 
+    private var nestedQuoteDepth: Int {
+        max(0, parsed.quoteLevel - 1)
+    }
+
     var body: some View {
-        let parsed = NoteLineMarkdown.parse(line)
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let marker = parsed.marker {
@@ -201,12 +267,25 @@ private struct NoteDocumentLineRow: View {
                 }
                 InlineLineTextView(
                     line: line,
-                    content: parsed.segments,
+                    parsed: parsed,
                     onNavigateNote: onNavigateNote,
                     onSelectCitation: onSelectCitation
                 )
             }
             .padding(.leading, CGFloat(parsed.indentLevel) * 20)
+            .padding(.leading, CGFloat(nestedQuoteDepth) * 12)
+            .overlay(alignment: .leading) {
+                if nestedQuoteDepth > 0 {
+                    HStack(spacing: 9) {
+                        ForEach(0..<nestedQuoteDepth, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                .fill(ZweiTheme.borderStrong)
+                                .frame(width: 3)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             #if os(macOS)
@@ -225,7 +304,7 @@ private struct NoteDocumentLineRow: View {
             #endif
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, line.isHeading ? 4 : 3)
+        .padding(.vertical, parsed.isHeading ? 4 : 3)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(isSelected ? ZweiTheme.accent.opacity(0.10) : (isHovering ? ZweiTheme.surface : Color.clear))
@@ -236,57 +315,10 @@ private struct NoteDocumentLineRow: View {
         )
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
-        .padding(.top, line.isHeading && !isFirst ? 14 : 0)
+        .padding(.top, parsed.isHeading && !isFirst ? 14 : 0)
         #if os(macOS)
             .onHover { hovering in isHovering = hovering }
         #endif
-    }
-}
-
-/// The Markdown shape of one note line: list marker, nesting level, and the inline content after the marker.
-struct NoteLineMarkdown {
-    /// `•` for a bullet, `1.` for a numbered item, `nil` otherwise.
-    let marker: String?
-    let indentLevel: Int
-    /// The line's segments with the heading or list prefix removed.
-    let segments: [NoteDocument.InlineSegment]
-
-    /// Plain text of ``segments`` (wiki links as their target).
-    var content: String {
-        segments.map { segment in
-            switch segment {
-            case .text(let text): text
-            case .wikiLink(let target, _): target
-            }
-        }.joined()
-    }
-
-    static func parse(_ line: NoteDocument.Line) -> NoteLineMarkdown {
-        guard let first = line.segments.first, case .text(let leading) = first else {
-            return NoteLineMarkdown(marker: nil, indentLevel: 0, segments: line.segments)
-        }
-        let leadingWhitespace = leading.prefix { $0 == " " || $0 == "\t" }
-        let indent = leadingWhitespace.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } / 2
-        var rest = Substring(leading.dropFirst(leadingWhitespace.count))
-        var marker: String?
-
-        if line.isHeading {
-            rest = rest.drop { $0 == "#" }.drop { $0 == " " }
-        } else if rest.hasPrefix("- ") || rest.hasPrefix("* ") || rest.hasPrefix("+ ") {
-            marker = "•"
-            rest = rest.dropFirst(2)
-        } else {
-            let digits = rest.prefix(while: \.isNumber)
-            let afterDigits = rest.dropFirst(digits.count)
-            if (1...3).contains(digits.count), afterDigits.hasPrefix(". ") || afterDigits.hasPrefix(") ") {
-                marker = "\(digits)."
-                rest = afterDigits.dropFirst(2)
-            }
-        }
-
-        var segments = line.segments
-        segments[0] = .text(String(rest))
-        return NoteLineMarkdown(marker: marker, indentLevel: line.isHeading ? 0 : indent, segments: segments)
     }
 }
 
@@ -295,7 +327,7 @@ struct NoteLineMarkdown {
 /// collapse to one "N sources" that shows them all.
 struct InlineLineTextView: View {
     let line: NoteDocument.Line
-    let content: [NoteDocument.InlineSegment]
+    let parsed: NoteLineMarkdown
     let onNavigateNote: (String) -> Void
     let onSelectCitation: (EntryID?) -> Void
 
@@ -305,7 +337,7 @@ struct InlineLineTextView: View {
     var body: some View {
         Text(attributedContent)
             .font(lineFont)
-            .foregroundStyle(.primary)
+            .foregroundStyle(parsed.quoteLevel > 0 ? .secondary : .primary)
             .lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
             .tint(ZweiTheme.accent)
@@ -326,8 +358,8 @@ struct InlineLineTextView: View {
     }
 
     private var lineFont: Font {
-        if line.isHeading {
-            switch line.headingLevel {
+        if parsed.isHeading {
+            switch parsed.headingLevel {
             case 1: return .title2.weight(.semibold)
             case 2: return .title3.weight(.semibold)
             default: return .headline
@@ -337,7 +369,7 @@ struct InlineLineTextView: View {
     }
 
     private var attributedContent: AttributedString {
-        var result = Self.renderMarkdown(Self.markdownSource(for: content))
+        var result = Self.renderMarkdown(Self.markdownSource(for: parsed.segments))
         if !line.citations.isEmpty {
             result.append(citationsText)
         }
