@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import ZweiDomain
+import ZweiMemory
 import ZweiSource
 
 @MainActor @Suite struct SourceReferenceMarkdownTests {
@@ -11,5 +12,150 @@ import ZweiSource
 
         #expect(String(preview.characters) == "Draft Morning brief\n\n• Schedule: Daily")
         #expect(preview.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+    }
+
+    @Test func anAssistantReplyPreviewStripsBlockquoteMarkers() throws {
+        let source = try SourceStore.open(at: nil, device: DeviceID("test"))
+        let entry = try source.append(NewEntry(kind: .reply, text: "> **Quoted** text\n>\n> - Item"))
+        let preview = MarkdownFormatting.sourcePreview(entry)
+
+        #expect(String(preview.characters) == "Quoted text\n\n• Item")
+        #expect(preview.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+    }
+
+    @Test func parseBlockquotePrefixHandlesSingleNestedAndBlankQuotes() {
+        #expect(MarkdownFormatting.parseBlockquotePrefix("> Hello") == (1, "Hello"))
+        #expect(MarkdownFormatting.parseBlockquotePrefix(">Hello") == (1, "Hello"))
+        #expect(MarkdownFormatting.parseBlockquotePrefix(">") == (1, ""))
+        #expect(MarkdownFormatting.parseBlockquotePrefix("> ") == (1, ""))
+        #expect(MarkdownFormatting.parseBlockquotePrefix("> > Nested") == (2, "Nested"))
+        #expect(MarkdownFormatting.parseBlockquotePrefix(">> Nested") == (2, "Nested"))
+        #expect(MarkdownFormatting.parseBlockquotePrefix("  > Indented quote") == (1, "Indented quote"))
+        #expect(MarkdownFormatting.parseBlockquotePrefix("Plain text") == (0, "Plain text"))
+        #expect(MarkdownFormatting.parseBlockquotePrefix("a > b") == (0, "a > b"))
+    }
+
+    @Test func parseBlocksGroupsMultiParagraphAndNestedBlockquotes() {
+        let markdown = """
+            Summary line
+
+            > First paragraph
+            >
+            > Second paragraph
+            > > Nested line
+
+            After quote
+            """
+
+        let blocks = MarkdownFormatting.parseBlocks(markdown)
+        #expect(blocks == [
+            .text("Summary line"),
+            .quote("First paragraph\n\nSecond paragraph\n> Nested line"),
+            .text("After quote"),
+        ])
+
+        if case .quote(let inner) = blocks[1] {
+            let innerBlocks = MarkdownFormatting.parseBlocks(inner)
+            #expect(innerBlocks == [
+                .text("First paragraph\n\nSecond paragraph"),
+                .quote("Nested line"),
+            ])
+        } else {
+            Issue.record("Expected second block to be a quote")
+        }
+    }
+
+    @Test func noteLineMarkdownParsesQuotedTextBlankQuotesListsHeadingsAndLinks() {
+        let now = Date()
+        let note = TopicNote(
+            id: "saved-readings",
+            title: "Saved Readings",
+            body: """
+                - Summary: Overview
+                > First quoted paragraph.
+                >
+                > - Quoted bullet
+                > ### Quoted heading
+                > > Nested quote about [[Other Note]]
+                """,
+            updatedAt: now
+        )
+        let links = LinksView(
+            incomingNotes: [:],
+            titlesByID: ["other-note": "Other Note"]
+        )
+        let document = NoteDocument.parse(note: note, links: links) { _ in nil }
+
+        let parsed = document.lines.map(NoteLineMarkdown.parse)
+
+        #expect(parsed[0].quoteLevel == 0)
+        #expect(parsed[0].marker == "•")
+        #expect(parsed[0].content == "Summary: Overview")
+
+        #expect(parsed[1].quoteLevel == 1)
+        #expect(!parsed[1].isBlankQuoteLine)
+        #expect(parsed[1].content == "First quoted paragraph.")
+
+        #expect(parsed[2].quoteLevel == 1)
+        #expect(parsed[2].isBlankQuoteLine)
+
+        #expect(parsed[3].quoteLevel == 1)
+        #expect(parsed[3].marker == "•")
+        #expect(parsed[3].content == "Quoted bullet")
+
+        #expect(parsed[4].quoteLevel == 1)
+        #expect(parsed[4].isHeading)
+        #expect(parsed[4].headingLevel == 3)
+        #expect(parsed[4].content == "Quoted heading")
+
+        #expect(parsed[5].quoteLevel == 2)
+        #expect(parsed[5].content == "Nested quote about Other Note")
+    }
+
+    @Test func noteBodyBlockGroupsConsecutiveQuotesAndSplitsOnBlankLines() {
+        let now = Date()
+        let note = TopicNote(
+            id: "saved-readings",
+            title: "Saved Readings",
+            body: """
+                Intro
+                > Quote A1
+                >
+                > Quote A2
+
+                > Quote B1
+                Outro
+                """,
+            updatedAt: now
+        )
+        let document = NoteDocument.parse(note: note, links: LinksView(incomingNotes: [:], titlesByID: [:])) { _ in nil }
+        let blocks = NoteBodyBlock.group(document.lines)
+
+        #expect(blocks.count == 5)
+        if case .line(let intro) = blocks[0] {
+            #expect(intro.editableText == "Intro")
+        } else {
+            Issue.record("Expected line block at index 0")
+        }
+        if case .quote(let quoteA) = blocks[1] {
+            #expect(quoteA.count == 3)
+        } else {
+            Issue.record("Expected quote block at index 1")
+        }
+        if case .blank = blocks[2] {
+            // Expected blank separator between separate blockquotes.
+        } else {
+            Issue.record("Expected blank block at index 2")
+        }
+        if case .quote(let quoteB) = blocks[3] {
+            #expect(quoteB.count == 1)
+        } else {
+            Issue.record("Expected quote block at index 3")
+        }
+        if case .line(let outro) = blocks[4] {
+            #expect(outro.editableText == "Outro")
+        } else {
+            Issue.record("Expected line block at index 4")
+        }
     }
 }
