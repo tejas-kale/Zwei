@@ -52,7 +52,8 @@ struct ToolCardView: View {
         if let liveToolName {
             let service = Self.service(forTool: liveToolName)
             line(
-                icon: Self.iconName(for: service), title: "\(Self.cardTitle(toolName: liveToolName, service: service))…",
+                icon: Self.iconName(forTool: liveToolName, service: service),
+                title: "\(Self.cardTitle(toolName: liveToolName, service: service))…",
                 subtitle: nil, trailing: resultCount > 0 ? Self.countLabel(count: resultCount, kind: nil) : nil,
                 isLive: true, showsChevron: !withResults.isEmpty)
         } else if withResults.count == 1, let only = withResults.first {
@@ -177,6 +178,11 @@ struct ToolCardView: View {
         return nil
     }
 
+    private static func iconName(forTool name: String?, service: ItemService?) -> String {
+        if name == "google_search" || name == "read_url" { return "globe" }
+        return iconName(for: service)
+    }
+
     private static func iconName(for service: ItemService?) -> String {
         switch service {
         case .gmail?: "envelope"
@@ -208,6 +214,8 @@ struct ToolCardView: View {
         case "reminders_list_lists": "Reminders lists"
         case "reminders_list": "Reminders"
         case "reminders_get": "Reminder"
+        case "google_search": "Google Search"
+        case "read_url": "Web page"
         default:
             switch service {
             case .gmail?: "Gmail"
@@ -221,7 +229,7 @@ struct ToolCardView: View {
     }
 
     private static func cardSubtitle(arguments: [String: String]) -> String? {
-        let preferredKeys = ["query", "repo", "username", "list"]
+        let preferredKeys = ["query", "url", "repo", "username", "list"]
         for key in preferredKeys {
             if let value = arguments[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
                 if key == "repo", let number = arguments["number"], !number.isEmpty {

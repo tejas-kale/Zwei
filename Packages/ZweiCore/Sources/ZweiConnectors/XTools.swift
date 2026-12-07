@@ -11,7 +11,9 @@ public enum XTools {
 
     /// System-prompt guidance included when X tools are registered.
     public static let citationGuidance =
-        "When you answer using posts from X, always include the canonical https://x.com/.../status/... link for each post you cite."
+        "Do not search X by default for general web questions. Only use search_x_posts when the user explicitly asks "
+        + "to search X or Twitter, or when google_search does not return a satisfactory answer. When you answer using "
+        + "posts from X, always include the canonical https://x.com/.../status/... link for each post you cite."
 
     private static let citationInstruction =
         "When answering, link to the posts you used with their canonical https://x.com/... URLs."
@@ -26,7 +28,9 @@ public enum XTools {
             ChatTool(
                 name: "search_x_posts",
                 description:
-                    "Search recent public posts on X matching a query. Read-only. \(citationInstruction)",
+                    "Search recent public posts on X matching a query. Read-only. Do not use this for general web "
+                    + "searches; only call it when the user explicitly asks to search X or when google_search did not "
+                    + "return a satisfactory answer. \(citationInstruction)",
                 parameters: [
                     "query": "Search query for recent public posts on X"
                 ]

@@ -100,6 +100,8 @@ final class ActivityRecorder: Sendable {
         if toolName.hasPrefix("reminders_") { return "reminders" }
         if toolName.hasPrefix("github_") { return "github" }
         if toolName.hasPrefix("x_") || toolName.contains("_x_") { return "x" }
+        if toolName == GeminiSearch.toolName { return "google_search" }
+        if toolName == WebPageReader.toolName { return "web" }
         return nil
     }
 

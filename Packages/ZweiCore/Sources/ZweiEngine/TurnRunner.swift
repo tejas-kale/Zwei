@@ -69,6 +69,8 @@ public actor TurnRunner {
         public var timeZone: TimeZone
         /// The model on this device that runs Private Turns (``sendPrivately(_:)``), if any.
         public var localModel: (any LocalModelRuntime)?
+        /// Optional fetcher used to prefetch URLs mentioned in a user's prompt on non-Private Turns.
+        public var urlFetcher: URLFetcher?
 
         public init(
             source: SourceStore, notes: any NoteStore = EmptyNoteStore(), providers: Providers,
@@ -84,7 +86,8 @@ public actor TurnRunner {
             proposalCloud: (any MemoryCloudDatabase)? = nil,
             clock: @escaping @Sendable () -> Date = Date.init,
             timeZone: TimeZone = .current,
-            localModel: (any LocalModelRuntime)? = nil
+            localModel: (any LocalModelRuntime)? = nil,
+            urlFetcher: URLFetcher? = nil
         ) {
             self.source = source
             self.notes = notes
@@ -104,6 +107,7 @@ public actor TurnRunner {
             self.clock = clock
             self.timeZone = timeZone
             self.localModel = localModel
+            self.urlFetcher = urlFetcher
         }
     }
 
@@ -357,6 +361,12 @@ public actor TurnRunner {
                     sections.append(
                         PromptSection(
                             "reminders-suggestions", tag: false, text: WriteToolRegistry.reminderSuggestionGuidance))
+                }
+                if allConfiguredTools.contains(where: { $0.name == GeminiSearch.toolName }) {
+                    sections.append(PromptSection("google-search-guidance", tag: false, text: GeminiSearch.guidance))
+                }
+                if allConfiguredTools.contains(where: { $0.name == WebPageReader.toolName }) {
+                    sections.append(PromptSection("web-page-guidance", tag: false, text: WebPageReader.guidance))
                 }
                 let writeHooks: [Hook] = [
                     Hook.beforeTool { call, context in
@@ -746,11 +756,42 @@ public actor TurnRunner {
                 ]))
             // The current time goes with the message, not in the system text, so the cached prefix stays fixed.
             let note = Self.currentTimeNote(configuration.clock(), timeZone: configuration.timeZone)
-            let submission = try await conversation.submit(
-                "\(note)\n\n\(turn.message.text)", whenBusy: .reject, entry: inputEntry)
+            var submittedText = "\(note)\n\n\(turn.message.text)"
+            if case .private = turn.choice {
+                // Private Turns stay on-device and do not prefetch external URLs automatically.
+            } else if let urlFetcher = configuration.urlFetcher {
+                let pages = await Self.prefetchURLs(in: turn.message.text, using: urlFetcher)
+                let formatted = WebPageReader.formatPrefetchedPages(pages)
+                if !formatted.isEmpty {
+                    submittedText += "\n\n\(formatted)"
+                }
+            }
+            if turn.stopRequested.withLock({ $0 }) { return .settled(.failed("Stopped")) }
+            let submission = try await conversation.submit(submittedText, whenBusy: .reject, entry: inputEntry)
             return .submitted(submission, events, fedThrough: fed)
         } catch {
             return .settled(.failed(String(describing: error)))
+        }
+    }
+
+    /// Best-effort prefetch of up to ``WebPageReader/maxPrefetchURLs`` URLs mentioned in a user's prompt.
+    private static func prefetchURLs(in text: String, using fetcher: @escaping URLFetcher) async -> [WebPage] {
+        let urls = Array(WebPageReader.extractURLs(from: text).prefix(WebPageReader.maxPrefetchURLs))
+        guard !urls.isEmpty else { return [] }
+        return await withTaskGroup(of: (Int, WebPage?).self) { group in
+            for (index, url) in urls.enumerated() {
+                group.addTask {
+                    let page = try? await fetcher(url)
+                    return (index, page)
+                }
+            }
+            var indexed: [(Int, WebPage)] = []
+            for await (index, page) in group {
+                if let page, !page.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    indexed.append((index, page))
+                }
+            }
+            return indexed.sorted { $0.0 < $1.0 }.map(\.1)
         }
     }
 
