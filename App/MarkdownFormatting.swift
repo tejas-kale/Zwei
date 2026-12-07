@@ -8,6 +8,7 @@ enum MarkdownFormatting {
         case heading(level: Int, text: String)
         case code(language: String?, content: String)
         case quote(String)
+        case thematicBreak
     }
 
     static func sourcePreview(_ entry: SourceEntry) -> AttributedString {
@@ -55,23 +56,15 @@ enum MarkdownFormatting {
         return (String(text[..<footer.lowerBound]), sources)
     }
 
-    /// Formats recorded tool text while preserving the original web addresses as link destinations.
-    static func toolOutput(
-        _ text: String, toolName: String, resolvedGitHubURLs: [URL: URL] = [:]
-    ) -> AttributedString {
-        guard toolName == "google_search", let search = googleSearchOutput(text) else {
-            return linkedWebURLs(text)
-        }
-
-        var output = linkedWebURLs(search.body)
-        output += AttributedString("\n\nSources")
-        for (index, source) in search.sources.enumerated() {
+    static func searchSourceLinks(_ sources: [SearchSource], resolvedGitHubURLs: [URL: URL]) -> AttributedString {
+        var links = AttributedString("Sources")
+        for (index, source) in sources.enumerated() {
             let destination = resolvedGitHubURLs[source.url] ?? source.url
             let title = githubRepositoryLabel(destination) ?? source.title
-            output += AttributedString("\n\(index + 1). ")
-            output += webLink(title, to: source.url)
+            links += AttributedString("\n\(index + 1). ")
+            links += webLink(title, to: source.url)
         }
-        return output
+        return links
     }
 
     static func githubRepositoryLabel(_ url: URL) -> String? {
@@ -91,25 +84,41 @@ enum MarkdownFormatting {
         return "GitHub - \(parts[0])/\(repo)"
     }
 
-    private static func linkedWebURLs(_ text: String) -> AttributedString {
-        let matches = linkDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
-        var output = AttributedString()
-        var start = text.startIndex
+    /// Renders inline Markdown and shortens displayed web addresses while preserving link targets and code spans.
+    static func toolInlineContent(_ text: String) -> AttributedString {
+        var content = inlineContent(text)
+        for run in content.runs where run.link.map({ !isWebURL($0) }) == true {
+            content[run.range].link = nil
+        }
 
-        for match in matches {
-            guard let url = match.url, isWebURL(url), let range = Range(match.range, in: text) else { continue }
-            let address = text[range]
+        let plainText = String(content.characters)
+        let matches = linkDetector?.matches(in: plainText, range: NSRange(plainText.startIndex..., in: plainText)) ?? []
+        for match in matches.reversed() {
+            guard let url = match.url, isWebURL(url), let range = Range(match.range, in: plainText),
+                let lower = AttributedString.Index(range.lowerBound, within: content),
+                let upper = AttributedString.Index(range.upperBound, within: content)
+            else { continue }
+            let address = plainText[range]
             guard address.lowercased().hasPrefix("http://") || address.lowercased().hasPrefix("https://")
             else { continue }
 
-            output += AttributedString(String(text[start..<range.lowerBound]))
-            let compactAddress = address.count > 80 ? "\(address.prefix(48))…\(address.suffix(18))" : String(address)
-            output += webLink(githubRepositoryLabel(url) ?? compactAddress, to: url)
-            start = range.upperBound
-        }
+            let span = lower..<upper
+            let runs = content[span].runs
+            guard !runs.contains(where: {
+                $0.link.map { $0 != url } == true || $0.inlinePresentationIntent?.contains(.code) == true
+            }) else { continue }
 
-        output += AttributedString(String(text[start...]))
-        return output
+            let compactAddress = address.count > 80 ? "\(address.prefix(48))…\(address.suffix(18))" : String(address)
+            let label = githubRepositoryLabel(url) ?? compactAddress
+            if label == address {
+                content[span].link = url
+            } else {
+                var link = AttributedString(label, attributes: runs.first?.attributes ?? AttributeContainer())
+                link.link = url
+                content.replaceSubrange(span, with: link)
+            }
+        }
+        return content
     }
 
     private static func isWebURL(_ url: URL) -> Bool {
@@ -158,7 +167,13 @@ enum MarkdownFormatting {
         return (hashes.count, String(rest.dropFirst()))
     }
 
-    /// Splits Markdown text into top-level blocks (prose, headings, fenced code blocks, and blockquotes).
+    private static func isThematicBreak(_ line: String) -> Bool {
+        let markers = line.filter { !$0.isWhitespace }
+        guard markers.count >= 3, let first = markers.first, "-*_".contains(first) else { return false }
+        return markers.allSatisfy { $0 == first }
+    }
+
+    /// Splits Markdown into the blocks rendered by the Chat.
     static func parseBlocks(_ text: String) -> [Block] {
         var result: [Block] = []
         var textLines: [String] = []
@@ -216,7 +231,10 @@ enum MarkdownFormatting {
 
             flushQuote()
 
-            if let heading = parseHeading(trimmed) {
+            if isThematicBreak(trimmed) {
+                flushText()
+                result.append(.thematicBreak)
+            } else if let heading = parseHeading(trimmed) {
                 flushText()
                 result.append(.heading(level: heading.level, text: heading.text))
             } else {

@@ -1212,25 +1212,26 @@ struct MarkdownText: View {
     let text: String
     var font: Font = EntryRow.messageFont
     var lineSpacing: CGFloat = 6
+    var inlineContent: (String) -> AttributedString = MarkdownFormatting.inlineContent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(MarkdownFormatting.parseBlocks(text).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .text(let content):
-                    Text(MarkdownFormatting.inlineContent(content))
+                    Text(inlineContent(content))
                         .font(font)
                         .lineSpacing(lineSpacing)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 case .heading(let level, let content):
-                    Text(MarkdownFormatting.inlineContent(content))
+                    Text(inlineContent(content))
                         .font(headingFont(for: level))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 4)
                 case .quote(let content):
-                    MarkdownText(text: content, font: font, lineSpacing: lineSpacing)
+                    MarkdownText(text: content, font: font, lineSpacing: lineSpacing, inlineContent: inlineContent)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 12)
                         .padding(.vertical, 2)
@@ -1239,6 +1240,8 @@ struct MarkdownText: View {
                                 .fill(ZweiTheme.borderStrong)
                                 .frame(width: 3)
                         }
+                case .thematicBreak:
+                    Divider()
                 case .code(let language, let content):
                     VStack(alignment: .leading, spacing: 0) {
                         if let language, !language.isEmpty {

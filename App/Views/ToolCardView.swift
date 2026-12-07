@@ -303,26 +303,31 @@ private struct ToolOutputText: View {
     let output: ToolResultRecord
     @State private var resolvedGitHubURLs: [URL: URL] = [:]
 
-    private var redirectURLs: [URL] {
-        guard output.toolName == "google_search",
-            let search = MarkdownFormatting.googleSearchOutput(output.text)
-        else { return [] }
-        return search.sources.filter(\.needsGitHubDestination).map(\.url)
-    }
-
     var body: some View {
-        let urls = redirectURLs
-        let content = output.text.isEmpty
-            ? AttributedString("Empty output")
-            : MarkdownFormatting.toolOutput(output.text, toolName: output.toolName, resolvedGitHubURLs: resolvedGitHubURLs)
-        Text(content)
-            .font(.callout)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .task(id: urls) {
-                let destinations = await GoogleSourceRedirects.gitHubDestinations(for: urls)
-                if !Task.isCancelled { resolvedGitHubURLs = destinations }
+        let search = output.toolName == "google_search" ? MarkdownFormatting.googleSearchOutput(output.text) : nil
+        let sources = search?.sources ?? []
+        let urls = sources.filter(\.needsGitHubDestination).map(\.url)
+
+        VStack(alignment: .leading, spacing: 12) {
+            if output.text.isEmpty {
+                Text("Empty output")
+                    .font(.callout)
+            } else {
+                MarkdownText(
+                    text: search?.body ?? output.text, font: .callout, lineSpacing: 3,
+                    inlineContent: MarkdownFormatting.toolInlineContent)
             }
+            if !sources.isEmpty {
+                Text(MarkdownFormatting.searchSourceLinks(sources, resolvedGitHubURLs: resolvedGitHubURLs))
+                    .font(.callout)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: urls) {
+            let destinations = await GoogleSourceRedirects.gitHubDestinations(for: urls)
+            if !Task.isCancelled { resolvedGitHubURLs = destinations }
+        }
     }
 }
 

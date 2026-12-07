@@ -23,15 +23,17 @@ import ZweiSource
         #expect(preview.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
     }
 
-    @Test func googleSearchSourcesUseShortLabelsAndKeepExactRedirectURLs() {
+    @Test func googleSearchSourcesUseShortLabelsAndKeepExactRedirectURLs() throws {
         let redirect = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/"
         let first = redirect + String(repeating: "abc", count: 40) + "=="
         let second = redirect + String(repeating: "xyz", count: 40) + "="
         let text = "Search result.\n\nSources:\n- github.com: \(first)\n- github.com: \(second)"
 
-        let output = MarkdownFormatting.toolOutput(text, toolName: "google_search")
+        let search = try #require(MarkdownFormatting.googleSearchOutput(text))
+        let output = MarkdownFormatting.searchSourceLinks(search.sources, resolvedGitHubURLs: [:])
 
-        #expect(String(output.characters) == "Search result.\n\nSources\n1. github.com\n2. github.com")
+        #expect(search.body == "Search result.")
+        #expect(String(output.characters) == "Sources\n1. github.com\n2. github.com")
         #expect(output.runs.compactMap { $0.link?.absoluteString } == [first, second])
     }
 
@@ -46,13 +48,13 @@ import ZweiSource
             - Source: \(github.absoluteString)
             - GitHub Topics: https://github.com/topics/swift
             """
-        let output = MarkdownFormatting.toolOutput(text, toolName: "google_search", resolvedGitHubURLs: [redirect: github])
+        let search = try #require(MarkdownFormatting.googleSearchOutput(text))
+        let output = MarkdownFormatting.searchSourceLinks(search.sources, resolvedGitHubURLs: [redirect: github])
 
         #expect(String(output.characters) ==
-            "Search result.\n\nSources\n1. GitHub - googlecolab/colabtools\n2. GitHub - googlecolab/colabtools\n3. GitHub Topics")
+            "Sources\n1. GitHub - googlecolab/colabtools\n2. GitHub - googlecolab/colabtools\n3. GitHub Topics")
         #expect(output.runs.compactMap { $0.link?.absoluteString } ==
             [redirect.absoluteString, github.absoluteString, "https://github.com/topics/swift"])
-        let search = try #require(MarkdownFormatting.googleSearchOutput(text))
         #expect(search.sources.filter(\.needsGitHubDestination).map(\.url) == [redirect])
     }
 
@@ -76,11 +78,30 @@ import ZweiSource
         let github = "https://github.com/owner/repo/pull/42"
         let text = "Read (\(url)), then visit \(github).\nfile:///tmp/report"
 
-        let output = MarkdownFormatting.toolOutput(text, toolName: "read_url")
+        let output = MarkdownFormatting.toolInlineContent(text)
 
         #expect(String(output.characters) ==
             "Read (\(url.prefix(48))…\(url.suffix(18))), then visit GitHub - owner/repo.\nfile:///tmp/report")
         #expect(output.runs.compactMap { $0.link?.absoluteString } == [url, github])
+    }
+
+    @Test func toolMarkdownRendersEmphasisAndPreservesExplicitLinksAndCode() {
+        let github = "https://github.com/owner/repo/pull/42"
+        let text = "**Result**: [Pull request](\(github)) and `\(github)`. Visit **\(github)**. [Local file](file:///tmp/report)"
+
+        let output = MarkdownFormatting.toolInlineContent(text)
+        let links = output.runs.filter { $0.link != nil }
+
+        #expect(String(output.characters) == "Result: Pull request and \(github). Visit GitHub - owner/repo. Local file")
+        #expect(links.map { $0.link?.absoluteString } == [github, github])
+        #expect(links.last?.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+        #expect(output.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true && $0.link == nil })
+    }
+
+    @Test func markdownRecognizesThematicBreaksAlongsideHeadingsAndQuotes() {
+        let blocks = MarkdownFormatting.parseBlocks("Before\n\n---\n\n### Results\n> Quoted\n\n- Item")
+        #expect(blocks == [.text("Before"), .thematicBreak, .heading(level: 3, text: "Results"), .quote("Quoted"), .text("• Item")])
+        #expect(MarkdownFormatting.parseBlocks("```\n---\n```") == [.code(language: nil, content: "---")])
     }
 
     @Test func parseBlockquotePrefixHandlesSingleNestedAndBlankQuotes() {
