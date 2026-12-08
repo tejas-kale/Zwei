@@ -256,9 +256,11 @@ final class AppModel {
                 await show(link)
             }
             #if os(macOS) && ZWEI_CLOUDKIT
-                macPresenceLoop = Task {
+                // The Mac has no CloudKit push, so its sync engine fetches only when asked. While the Mac is in use the
+                // iPhone leaves its Posts' Alerts to it: fetch them here so the source listener can show them.
+                macPresenceLoop = Task { [weak self] in
                     while !Task.isCancelled {
-                        await PostAlerts.publishMacActivity()
+                        if await PostAlerts.publishMacActivity() { try? await self?.sync?.fetchChanges() }
                         try? await Task.sleep(for: .seconds(30))
                     }
                 }

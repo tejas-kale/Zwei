@@ -19,6 +19,18 @@ public enum AlertPolicy {
         return now.timeIntervalSince(macLastUsed) > 120
     }
 
+    /// The Mac app has no CloudKit push, so its sync engine never learns of other devices' records by itself. While
+    /// the Mac is in use (exactly when an iPhone-written Post leaves its Alert to the Mac), it fetches on a timer.
+    public static func macShouldFetchChanges(macLastUsed: Date?, now: Date) -> Bool {
+        !phoneLocalAlert(macLastUsed: macLastUsed, now: now)
+    }
+
+    /// The Mac's Chat is in front only when Zwei is the active app and a Chat window is its main window: Zwei can be
+    /// active with only Settings open, or just after its last window closed, and a Post must still alert then.
+    public static func isChatInFront(appIsActive: Bool, chatWindowIsMain: Bool) -> Bool {
+        appIsActive && chatWindowIsMain
+    }
+
     /// The fallback text contains only the Workflow name, never the Post's contents.
     public static func title(workflowName: String?, isFailure: Bool, hasProposal: Bool) -> String {
         guard let workflowName, !workflowName.isEmpty else { return "Zwei" }

@@ -46,4 +46,27 @@ import ZweiDomain
         #expect(!AlertPolicy.shouldShowBanner(isPost: true, isForeground: true))
         #expect(AlertPolicy.shouldShowBanner(isPost: true, isForeground: false))
     }
+
+    /// The Mac app can be the active app with no Chat on screen (only Settings, or just after closing the window);
+    /// a Post must still alert then.
+    @Test func theMacChatIsInFrontOnlyWhenItsWindowIsMain() {
+        #expect(AlertPolicy.isChatInFront(appIsActive: true, chatWindowIsMain: true))
+        #expect(!AlertPolicy.isChatInFront(appIsActive: true, chatWindowIsMain: false))
+        #expect(!AlertPolicy.isChatInFront(appIsActive: false, chatWindowIsMain: true))
+        #expect(AlertPolicy.shouldShowBanner(
+            isPost: true, isForeground: AlertPolicy.isChatInFront(appIsActive: true, chatWindowIsMain: false)))
+    }
+
+    /// The Mac gets no CloudKit pushes, so while it is in use it fetches. Otherwise the iPhone defers its Alert to the
+    /// Mac, the Mac never sees the Post, and neither alerts.
+    @Test func aMacInUseFetchesExactlyWhenTheIPhoneDefersToIt() {
+        let now = Date(timeIntervalSince1970: 1000)
+        let times: [Date?] = [now, now.addingTimeInterval(-60), now.addingTimeInterval(-120),
+                              now.addingTimeInterval(-121), now.addingTimeInterval(5), nil]
+        for lastUsed in times {
+            #expect(AlertPolicy.macShouldFetchChanges(macLastUsed: lastUsed, now: now)
+                == !AlertPolicy.phoneLocalAlert(macLastUsed: lastUsed, now: now))
+        }
+        #expect(AlertPolicy.macShouldFetchChanges(macLastUsed: now.addingTimeInterval(-30), now: now))
+    }
 }
