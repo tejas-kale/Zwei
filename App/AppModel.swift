@@ -193,7 +193,7 @@ final class AppModel {
                     if let self {
                         await self.refreshAlerts()
                         #if os(macOS)
-                            let shouldAlert = entry.kind == .post && entry.post?.suppressMacAlert != true
+                            let shouldAlert = PostAlerts.macShouldAlert(for: entry, thisDevice: source.device)
                         #else
                             let shouldAlert = entry.kind == .post && entry.device == source.device
                         #endif
@@ -1626,6 +1626,10 @@ extension AppModel {
                 try? await sync.start()
                 backgroundSync = sync
             } else { backgroundSync = nil }
+        #endif
+        #if os(iOS) && ZWEI_CLOUDKIT
+            // Each Post this Run writes decides once whether the iPhone alerts or leaves it to a Mac in use.
+            await PostAlerts.refreshMacActivity()
         #endif
         let outcomes = await runner.runDue()
         for outcome in outcomes {

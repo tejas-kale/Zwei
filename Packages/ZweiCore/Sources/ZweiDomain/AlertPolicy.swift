@@ -19,10 +19,34 @@ public enum AlertPolicy {
         return now.timeIntervalSince(macLastUsed) > 120
     }
 
-    /// The Mac app has no CloudKit push, so its sync engine never learns of other devices' records by itself. While
-    /// the Mac is in use (exactly when an iPhone-written Post leaves its Alert to the Mac), it fetches on a timer.
+    /// How long after its last input the Mac keeps fetching. An iPhone that saw the Mac used up to two minutes ago
+    /// leaves its Post's Alert to the Mac; the extra two minutes cover the Mac's 30-second fetch interval and the
+    /// iPhone's upload, so a Post deferred just before the cut-off still reaches the Mac.
+    public static let macFetchWindow: TimeInterval = 240
+
+    /// The Mac app has no CloudKit push, so its sync engine never learns of other devices' records by itself. It
+    /// fetches on a timer while it is, or was just, in use: the times an iPhone-written Post leaves its Alert to it.
     public static func macShouldFetchChanges(macLastUsed: Date?, now: Date) -> Bool {
-        !phoneLocalAlert(macLastUsed: macLastUsed, now: now)
+        guard let macLastUsed else { return false }
+        return now.timeIntervalSince(macLastUsed) <= macFetchWindow
+    }
+
+    /// A Mac-written Post alerts on the Mac only while the Mac is in use; otherwise its record enables the iPhone
+    /// push instead (`phonePushEnabled`), so exactly one device alerts.
+    public static func macLocalAlert(macLastUsed: Date?, now: Date) -> Bool {
+        !phonePushEnabled(writingDevice: .mac, macLastUsed: macLastUsed, now: now)
+    }
+
+    /// The iPhone tells the Mac not to alert for its Post when Tejas saw it on the iPhone (Zwei in front) or the
+    /// iPhone alerted for it itself.
+    public static func phoneSuppressesMacAlert(phoneInFront: Bool, phoneAlertedLocally: Bool) -> Bool {
+        phoneInFront || phoneAlertedLocally
+    }
+
+    /// Whether the Mac's source listener alerts for a Post: its own Post when the Mac decided to alert locally,
+    /// another device's Post unless that device suppressed the Mac's Alert.
+    public static func macShouldAlert(writtenByThisMac: Bool, macAlertsLocally: Bool, suppressedByPhone: Bool) -> Bool {
+        writtenByThisMac ? macAlertsLocally : !suppressedByPhone
     }
 
     /// The Mac's Chat is in front only when Zwei is the active app and a Chat window is its main window: Zwei can be

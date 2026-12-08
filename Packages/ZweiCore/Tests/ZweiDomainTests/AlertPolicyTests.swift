@@ -57,16 +57,41 @@ import ZweiDomain
             isPost: true, isForeground: AlertPolicy.isChatInFront(appIsActive: true, chatWindowIsMain: false)))
     }
 
-    /// The Mac gets no CloudKit pushes, so while it is in use it fetches. Otherwise the iPhone defers its Alert to the
-    /// Mac, the Mac never sees the Post, and neither alerts.
-    @Test func aMacInUseFetchesExactlyWhenTheIPhoneDefersToIt() {
-        let now = Date(timeIntervalSince1970: 1000)
-        let times: [Date?] = [now, now.addingTimeInterval(-60), now.addingTimeInterval(-120),
-                              now.addingTimeInterval(-121), now.addingTimeInterval(5), nil]
-        for lastUsed in times {
-            #expect(AlertPolicy.macShouldFetchChanges(macLastUsed: lastUsed, now: now)
-                == !AlertPolicy.phoneLocalAlert(macLastUsed: lastUsed, now: now))
+    /// The Mac gets no CloudKit pushes, so it fetches while in use. Otherwise the iPhone defers its Alert to the Mac,
+    /// the Mac never sees the Post, and neither alerts.
+    @Test func aPostTheIPhoneDefersJustBeforeTheCutOffIsStillFetchedByTheMac() {
+        let macLastUsed = Date(timeIntervalSince1970: 1000)
+        // The iPhone posts 115 s after the Mac's last input, so it leaves the Alert to the Mac.
+        #expect(!AlertPolicy.phoneLocalAlert(macLastUsed: macLastUsed, now: macLastUsed.addingTimeInterval(115)))
+        // The Mac's next 30-second ticks, and a slow upload, still fetch it.
+        for idle in [145.0, 175, 205, 235] {
+            #expect(AlertPolicy.macShouldFetchChanges(macLastUsed: macLastUsed, now: macLastUsed.addingTimeInterval(idle)))
         }
-        #expect(AlertPolicy.macShouldFetchChanges(macLastUsed: now.addingTimeInterval(-30), now: now))
+        #expect(!AlertPolicy.macShouldFetchChanges(macLastUsed: macLastUsed, now: macLastUsed.addingTimeInterval(300)))
+        #expect(!AlertPolicy.macShouldFetchChanges(macLastUsed: nil, now: macLastUsed))
+    }
+
+    /// Each Post alerts on exactly one device.
+    @Test func aMacWrittenPostAlertsOnTheMacOrTheIPhoneButNotBoth() {
+        let now = Date(timeIntervalSince1970: 1000)
+        for idle in [0.0, 60, 120, 121, 600] {
+            let lastUsed = now.addingTimeInterval(-idle)
+            let mac = AlertPolicy.macShouldAlert(
+                writtenByThisMac: true, macAlertsLocally: AlertPolicy.macLocalAlert(macLastUsed: lastUsed, now: now),
+                suppressedByPhone: false)
+            let phone = AlertPolicy.phonePushEnabled(writingDevice: .mac, macLastUsed: lastUsed, now: now)
+            #expect(mac != phone, "idle \(idle) s")
+        }
+    }
+
+    @Test func anIPhonePostThatAlertedOnTheIPhoneDoesNotAlertAgainOnTheMac() {
+        let now = Date(timeIntervalSince1970: 1000)
+        for macLastUsed in [now.addingTimeInterval(-30), now.addingTimeInterval(-600), nil] {
+            let phone = AlertPolicy.phoneLocalAlert(macLastUsed: macLastUsed, now: now)
+            let suppressed = AlertPolicy.phoneSuppressesMacAlert(phoneInFront: false, phoneAlertedLocally: phone)
+            let mac = AlertPolicy.macShouldAlert(writtenByThisMac: false, macAlertsLocally: true, suppressedByPhone: suppressed)
+            #expect(mac != phone)
+        }
+        #expect(AlertPolicy.phoneSuppressesMacAlert(phoneInFront: true, phoneAlertedLocally: false))
     }
 }
