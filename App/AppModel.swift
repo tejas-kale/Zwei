@@ -193,7 +193,7 @@ final class AppModel {
                     if let self {
                         await self.refreshAlerts()
                         #if os(macOS)
-                            let shouldAlert = entry.kind == .post && entry.post?.suppressMacAlert != true
+                            let shouldAlert = PostAlerts.macShouldAlert(for: entry, thisDevice: source.device)
                         #else
                             let shouldAlert = entry.kind == .post && entry.device == source.device
                         #endif
@@ -256,9 +256,11 @@ final class AppModel {
                 await show(link)
             }
             #if os(macOS) && ZWEI_CLOUDKIT
-                macPresenceLoop = Task {
+                // The Mac has no CloudKit push, so its sync engine fetches only when asked. While the Mac is in use the
+                // iPhone leaves its Posts' Alerts to it: fetch them here so the source listener can show them.
+                macPresenceLoop = Task { [weak self] in
                     while !Task.isCancelled {
-                        await PostAlerts.publishMacActivity()
+                        if await PostAlerts.publishMacActivity() { try? await self?.sync?.fetchChanges() }
                         try? await Task.sleep(for: .seconds(30))
                     }
                 }
@@ -1624,6 +1626,10 @@ extension AppModel {
                 try? await sync.start()
                 backgroundSync = sync
             } else { backgroundSync = nil }
+        #endif
+        #if os(iOS) && ZWEI_CLOUDKIT
+            // Each Post this Run writes decides once whether the iPhone alerts or leaves it to a Mac in use.
+            await PostAlerts.refreshMacActivity()
         #endif
         let outcomes = await runner.runDue()
         for outcome in outcomes {

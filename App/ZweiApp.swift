@@ -117,5 +117,5 @@ struct ZweiApp: App {
         }
     #endif
 
-    static let mainWindowID = "main"
+    static let mainWindowID = PostAlerts.chatWindowID
 }

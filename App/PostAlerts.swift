@@ -35,11 +35,31 @@ import ZweiDomain
 /// The platform boundary for Post alerts. Content stays encrypted except for the agreed fallback title.
 enum PostAlerts {
     static let openMainWindow = Notification.Name("Zwei.openMainWindowForPost")
+    /// The Chat window group's id; SwiftUI starts its windows' identifiers with it.
+    static let chatWindowID = "main"
     private static let phoneForeground = Mutex(false)
     static func setPhoneForeground(_ value: Bool) { phoneForeground.withLock { $0 = value } }
+
+    /// Whether this device alerts for each of its own Posts, decided once: the Alert and the flag uploaded for the
+    /// other device (`phonePushEnabled`, `suppressMacAlert`) read the same decision, so exactly one device alerts.
+    private static let localDecisions = Mutex<[EntryID: Bool]>([:])
+    private static func decideOnce(_ id: EntryID, _ decide: () -> Bool) -> Bool {
+        localDecisions.withLock { decisions in
+            if let decided = decisions[id] { return decided }
+            let decided = decide()
+            decisions[id] = decided
+            return decided
+        }
+    }
+
+    /// The Mac's last input as the iPhone last read it from `MacActivity`; nil (never read, or unreadable) lets the
+    /// iPhone alert.
+    private static let knownMacLastUsed = Mutex<Date?>(nil)
+
     static func shouldSuppressMacAlert(for entry: SourceEntry) -> Bool {
         #if os(iOS)
-            phoneForeground.withLock { $0 }
+            AlertPolicy.phoneSuppressesMacAlert(
+                phoneInFront: phoneForeground.withLock { $0 }, phoneAlertedLocally: phoneAlertsLocally(for: entry))
         #else
             false
         #endif
@@ -49,24 +69,57 @@ enum PostAlerts {
 
     static func phonePushEnabled(for entry: SourceEntry) -> Bool {
         #if os(macOS)
-            let now = Date()
-            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
-            return AlertPolicy.phonePushEnabled(writingDevice: .mac, macLastUsed: now.addingTimeInterval(-idle), now: now)
+            !macAlertsLocally(for: entry)
         #else
-            return false
+            false
         #endif
     }
 
+    #if os(macOS)
+        private static func macLastUsed(now: Date) -> Date {
+            now.addingTimeInterval(-CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null))
+        }
+
+        /// A Mac-written Post alerts on the Mac while the Mac is in use, otherwise on the iPhone.
+        static func macAlertsLocally(for entry: SourceEntry) -> Bool {
+            decideOnce(entry.id) {
+                let now = Date()
+                return AlertPolicy.macLocalAlert(macLastUsed: macLastUsed(now: now), now: now)
+            }
+        }
+
+        /// Whether the Mac's source listener alerts for `entry`, written by this Mac or synced from the iPhone.
+        static func macShouldAlert(for entry: SourceEntry, thisDevice: DeviceID) -> Bool {
+            let own = entry.device == thisDevice
+            return entry.kind == .post && AlertPolicy.macShouldAlert(
+                writtenByThisMac: own, macAlertsLocally: own && macAlertsLocally(for: entry),
+                suppressedByPhone: entry.post?.suppressMacAlert == true)
+        }
+    #else
+        /// An iPhone-written Post alerts on the iPhone unless the Mac was used in the last two minutes.
+        static func phoneAlertsLocally(for entry: SourceEntry) -> Bool {
+            decideOnce(entry.id) {
+                AlertPolicy.phoneLocalAlert(macLastUsed: knownMacLastUsed.withLock { $0 }, now: Date())
+            }
+        }
+    #endif
+
     @MainActor static func show(_ post: SourceEntry) async {
         #if os(macOS)
-            let foreground = NSApp.isActive
+            let chatWindowIsMain = NSApp.mainWindow?.identifier?.rawValue.hasPrefix(chatWindowID) ?? false
+            let foreground = AlertPolicy.isChatInFront(appIsActive: NSApp.isActive, chatWindowIsMain: chatWindowIsMain)
         #else
             let foreground = UIApplication.shared.applicationState == .active
         #endif
-        guard AlertPolicy.shouldShowBanner(isPost: post.kind == .post, isForeground: foreground) else { return }
-        #if os(iOS) && ZWEI_CLOUDKIT
-            let macLastUsed = await lastMacActivity()
-            guard AlertPolicy.phoneLocalAlert(macLastUsed: macLastUsed, now: Date()) else { return }
+        guard AlertPolicy.shouldShowBanner(isPost: post.kind == .post, isForeground: foreground) else {
+            logger.notice("Post alert skipped: Chat in front (\(post.id.description, privacy: .public))")
+            return
+        }
+        #if os(iOS)
+            guard phoneAlertsLocally(for: post) else {
+                logger.notice("Post alert left to the Mac in use (\(post.id.description, privacy: .public))")
+                return
+            }
         #endif
         let content = UNMutableNotificationContent()
         content.title = AlertPolicy.title(workflowName: post.post?.workflowName,
@@ -76,6 +129,7 @@ enum PostAlerts {
         do {
             try await UNUserNotificationCenter.current().add(UNNotificationRequest(
                 identifier: "post.\(post.id)", content: content, trigger: nil))
+            logger.notice("Post alert added (\(post.id.description, privacy: .public))")
         } catch { logger.error("Local Post alert failed: \(error.localizedDescription, privacy: .public)") }
     }
 
@@ -103,9 +157,13 @@ enum PostAlerts {
         }
 
         #if os(macOS)
-            static func publishMacActivity() async {
-                let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
-                guard idle <= 120 else { return }
+            /// Records when the Mac was last used while it is in use, and returns whether the Mac should fetch: the
+            /// iPhone leaves its Posts' Alerts to a Mac in use, and the Mac has no push to learn of them.
+            @discardableResult static func publishMacActivity() async -> Bool {
+                let now = Date()
+                let lastUsed = macLastUsed(now: now)
+                let shouldFetch = AlertPolicy.macShouldFetchChanges(macLastUsed: lastUsed, now: now)
+                guard AlertPolicy.macLocalAlert(macLastUsed: lastUsed, now: now) else { return shouldFetch }
                 let db = CKContainer(identifier: SourceSyncSchema.containerIdentifier).privateCloudDatabase
                 do {
                     let record: CKRecord
@@ -113,18 +171,23 @@ enum PostAlerts {
                     catch let error as CKError where error.code == .unknownItem {
                         record = CKRecord(recordType: "MacActivity", recordID: presenceID)
                     }
-                    record["lastUsed"] = Date().addingTimeInterval(-idle) as CKRecordValue
+                    record["lastUsed"] = lastUsed as CKRecordValue
                     _ = try await db.save(record)
                 } catch { logger.error("Mac activity update failed: \(error.localizedDescription, privacy: .public)") }
+                return shouldFetch
             }
         #else
-            private static func lastMacActivity() async -> Date? {
+            /// Reads the Mac's last input before this iPhone writes Posts (a background Run), so each Post's decision
+            /// to alert here or leave it to the Mac uses it.
+            static func refreshMacActivity() async {
                 let db = CKContainer(identifier: SourceSyncSchema.containerIdentifier).privateCloudDatabase
-                do { return try await db.record(for: presenceID)["lastUsed"] as? Date }
+                let lastUsed: Date?
+                do { lastUsed = try await db.record(for: presenceID)["lastUsed"] as? Date }
                 catch {
                     logger.info("Mac activity unavailable; iPhone may alert")
-                    return nil
+                    lastUsed = nil
                 }
+                knownMacLastUsed.withLock { $0 = lastUsed }
             }
         #endif
     #endif
@@ -134,8 +197,14 @@ enum PostAlerts {
             setPhoneForeground(UIApplication.shared.applicationState == .active)
         #endif
         do {
-            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            if granted {
+                logger.notice("Alerts allowed")
+            } else {
+                logger.error("Alerts not allowed: turn on Zwei in System Settings → Notifications")
+            }
             #if os(iOS) && ZWEI_CLOUDKIT
+                await refreshMacActivity()
                 UIApplication.shared.registerForRemoteNotifications()
                 let predicate = NSPredicate(format: "kind == %@ AND phonePushEnabled == %d", "post", 1)
                 let subscription = CKQuerySubscription(recordType: SourceSyncSchema.entryRecordType,
@@ -147,14 +216,20 @@ enum PostAlerts {
                 info.shouldSendMutableContent = true
                 info.soundName = "default"
                 subscription.notificationInfo = info
+                // Saved once per definition, not only when missing: saving under the same ID replaces a subscription
+                // that an earlier build registered with another predicate or notification info. Change the key
+                // whenever the definition above changes.
+                let savedKey = "postAlerts.subscriptionSaved.2"
                 let db = CKContainer(identifier: SourceSyncSchema.containerIdentifier).privateCloudDatabase
-                logger.info("Visible Post subscription predicate: kind = post, phonePushEnabled = 1")
-                do {
-                    _ = try await db.subscription(for: "post-alerts-v1")
-                    logger.info("Visible Post subscription already registered")
-                } catch let error as CKError where error.code == .unknownItem {
+                var needsSave = !UserDefaults.standard.bool(forKey: savedKey)
+                if !needsSave {
+                    do { _ = try await db.subscription(for: "post-alerts-v1") }
+                    catch let error as CKError where error.code == .unknownItem { needsSave = true }
+                }
+                if needsSave {
                     _ = try await db.save(subscription)
-                    logger.info("Visible Post subscription registered")
+                    UserDefaults.standard.set(true, forKey: savedKey)
+                    logger.notice("Visible Post subscription saved: kind = post, phonePushEnabled = 1")
                 }
             #endif
         } catch {
@@ -174,6 +249,15 @@ enum PostAlerts {
                 onTap(pendingTap)
             }
         }
+    }
+
+    /// A local Post alert is added only after `PostAlerts.show` decided the Chat is not in front. Without this, the
+    /// system hides it whenever Zwei is the active app (for example with only Settings open on the Mac). CloudKit
+    /// pushes arriving while Zwei is open stay hidden, as before.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        notification.request.content.userInfo["postID"] is String ? [.banner, .list, .sound] : []
     }
 
     nonisolated func userNotificationCenter(
