@@ -1,0 +1,16 @@
+# Does nothing itself: its completion starts merge-gate (workflow_run), which runs main's copy of the gate.
+# GitHub blocks pull_request_target on public repos by default, so this relay replaces it. See docs/ci.md.
+name: PR event
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions: {}
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: 'echo "PR ${{ github.event.pull_request.number }}: ${{ github.event.action }}"'

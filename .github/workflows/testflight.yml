@@ -1,0 +1,104 @@
+# Nightly TestFlight build of main, iOS and Mac, when main changed since the last successful run. The App Store Connect
+# key and distribution certificate live in the "testflight" environment, which only main may use. See docs/ci.md.
+name: TestFlight
+
+on:
+  schedule:
+    - cron: "29 2 * * *"   # 02:29 UTC every night
+  workflow_dispatch:       # run now, even if main hasn't changed
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  changed:
+    name: Did main change?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ship: ${{ steps.check.outputs.ship }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          [[ $REF == refs/heads/main ]] || { echo "only main ships"; echo ship=false >> "$GITHUB_OUTPUT"; exit 0; }
+          if [[ $EVENT == workflow_dispatch ]]; then echo ship=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          last=$(gh run list -R "$GITHUB_REPOSITORY" --workflow testflight.yml --branch main --status success \
+            --limit 1 --json headSha -q '.[0].headSha // ""')
+          if [[ $last == "$SHA" ]]; then
+            echo "main is still at ${SHA:0:7}, already shipped"; echo ship=false >> "$GITHUB_OUTPUT"
+          else
+            echo "main moved: ${last:0:7} -> ${SHA:0:7}"; echo ship=true >> "$GITHUB_OUTPUT"
+          fi
+
+  ship:
+    name: Test, archive and upload
+    needs: changed
+    if: needs.changed.outputs.ship == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 120
+    environment: testflight
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: swift test (ZweiCore)
+        run: swift test --package-path Packages/ZweiCore --no-parallel
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Ensure Metal Toolchain
+        run: xcrun metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - name: Install the signing identities and API key
+        env:
+          DIST_P12: ${{ secrets.DIST_P12 }}
+          DIST_P12_PASSWORD: ${{ secrets.DIST_P12_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
+          # A throwaway keychain holding the Apple Distribution and Mac Installer Distribution identities.
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kcpw=$(uuidgen)
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          printf '%s' "$DIST_P12" | base64 --decode > "$RUNNER_TEMP/asc/dist.p12"
+          security import "$RUNNER_TEMP/asc/dist.p12" -k "$kc" -P "$DIST_P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/productbuild -T /usr/bin/security
+          rm "$RUNNER_TEMP/asc/dist.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v "$kc"
+      # One build number for both platforms, above every number shipped from the Mac.
+      - name: Ship iOS
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          CI_SIGNING: manual
+        run: |
+          ASC_KEY_PATH="$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
+            scripts/release.sh --platform ios --build $((1000 + GITHUB_RUN_NUMBER))
+      - name: Ship Mac
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          CI_SIGNING: manual
+        run: |
+          ASC_KEY_PATH="$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
+            scripts/release.sh --platform mac --build $((1000 + GITHUB_RUN_NUMBER))
+      - name: Remove the key and keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/asc"
