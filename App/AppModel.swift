@@ -25,8 +25,23 @@ final class AppModel {
 
     /// A pending jump-to-entry request from the palette (nonce lets repeated jumps to the same entry scroll again).
     struct JumpRequest: Equatable {
+        enum Style: Equatable {
+            /// Centre the entry and highlight it briefly (the palette, an Alert, a link).
+            case entry
+            /// Open the Chat with the first new Post near the top, under its divider, without a highlight.
+            case firstNewPost
+        }
+
         let entryID: EntryID
+        var style: Style = .entry
         let nonce = UUID()
+    }
+
+    /// The new Posts in Source: unacknowledged Posts written after the last message (``ChatTimeline/newPosts``).
+    struct NewPosts: Equatable {
+        /// The first new Post, where the Chat opens and the divider goes.
+        let firstID: EntryID
+        let count: Int
     }
 
     /// The loaded window of Source, in Source order (oldest first).
@@ -40,6 +55,13 @@ final class AppModel {
     private(set) var hasNewer = false
     /// Pending scroll target after jumping from the palette.
     private(set) var jumpRequest: JumpRequest?
+    /// The new Posts across all of Source, or nil when there are none (the Chat then opens at the end).
+    private(set) var newPosts: NewPosts?
+    @ObservationIgnored private var newestNewPostID: EntryID?
+    /// Set while Zwei is not in front: the newest new Post when it left, so returning moves the Chat only if a Post
+    /// arrived meanwhile.
+    @ObservationIgnored private var isAway = false
+    @ObservationIgnored private var newestNewPostIDWhenLeft: EntryID?
     /// A `zwei://` link opened before Source was, shown once it is.
     private var pendingLink: ZweiLink?
     /// Entry selected via "Show in Library", for the Library screen to focus once it lands.
@@ -186,6 +208,9 @@ final class AppModel {
             isReady = true
             refreshWorkflows()
             await refreshAlerts()
+            // Open at the first new Post from what this device already holds; Posts that sync in later do not move
+            // a Chat that may already be being read.
+            showFirstNewPost()
             let sourceChanges = source.changes()
             sourceListener = Task { [weak self] in
                 for await entry in sourceChanges {
@@ -282,6 +307,9 @@ final class AppModel {
         let proposals = openProposals(in: timeline)
         let posts = timeline.needsYouPosts
         needsYouCount = posts.count + proposals.count
+        let newPostEntries = timeline.newPosts
+        newPosts = newPostEntries.first.map { NewPosts(firstID: $0.id, count: newPostEntries.count) }
+        newestNewPostID = newPostEntries.last?.id
         #if os(macOS)
             menuNeedsYou = MenuBarProjection.NeedsYou(posts: posts, openProposals: proposals)
             latestRunPosts = MenuBarProjection.RunPost.latestByWorkflow(in: timeline)
@@ -679,7 +707,7 @@ final class AppModel {
     }
 
     /// Jumps the Chat to `target`, loading a window around it.
-    func jump(to target: EntryID) {
+    func jump(to target: EntryID, style: JumpRequest.Style = .entry) {
         guard let source else { return }
         do {
             let loaded = try source.window(around: target, before: 50, after: 50)
@@ -687,10 +715,38 @@ final class AppModel {
             window = loaded.entries
             hasOlder = loaded.hasOlder
             hasNewer = loaded.hasNewer
-            jumpRequest = JumpRequest(entryID: target)
+            jumpRequest = JumpRequest(entryID: target, style: style)
         } catch {
             lastError = "Could not jump to message: \(error)"
         }
+    }
+
+    /// Moves the Chat to the first new Post, if there is one, keeping the newest page when it already holds it.
+    private func showFirstNewPost() {
+        guard let target = newPosts?.firstID else { return }
+        if !hasNewer, window.contains(where: { $0.id == target }) {
+            jumpRequest = JumpRequest(entryID: target, style: .firstNewPost)
+        } else {
+            jump(to: target, style: .firstNewPost)
+        }
+    }
+
+    /// Zwei went to the background (iPhone) or another app came to the front (Mac).
+    func leftFront() {
+        guard !isAway else { return }
+        isAway = true
+        newestNewPostIDWhenLeft = newestNewPostID
+    }
+
+    /// Zwei came back to the front: reopen at the first new Post only if a Post arrived while it was away.
+    func returnedToFront() async {
+        guard isAway else { return }
+        isAway = false
+        let newestWhenLeft = newestNewPostIDWhenLeft
+        try? await sync?.fetchChanges()
+        await refreshAlerts()
+        guard !isAway, newestNewPostID != nil, newestNewPostID != newestWhenLeft else { return }
+        showFirstNewPost()
     }
 
     /// Opens a `zwei://` link, such as a Reminder's link back to the Chat: shows that Source entry in the Chat,

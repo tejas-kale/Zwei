@@ -89,6 +89,11 @@ struct ZweiApp: App {
                 #if os(iOS)
                     PostAlerts.setPhoneForeground(newPhase == .active)
                 #endif
+                if newPhase == .active {
+                    Task { await model.returnedToFront() }
+                } else {
+                    model.leftFront()
+                }
                 if newPhase == .background {
                     BackgroundProcessingTask.memoryWriter.schedule()
                     model.bookWorkflowBackgroundTask()
@@ -102,6 +107,15 @@ struct ZweiApp: App {
                     model.catchUpWorkflows(checkWatches: true)
                 }
             }
+            #if os(macOS)
+                // On the Mac the scene stays active while another app is in front, so follow the app instead.
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                    model.leftFront()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    Task { await model.returnedToFront() }
+                }
+            #endif
     }
 
     private func startModel() async {
