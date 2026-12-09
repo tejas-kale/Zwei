@@ -34,10 +34,14 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Zwei listens while you dictate a message. Speech is turned into text on this device and never sent anywhere.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Zwei reads your Reminders across all lists and can set or change them when you ask or confirm.</string>
 	<key>NSRemindersUsageDescription</key>
 	<string>Zwei reads your Reminders across all lists and can set or change them when you ask or confirm.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Zwei turns your dictation into text on this device. Audio is never sent anywhere.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>processing</string>

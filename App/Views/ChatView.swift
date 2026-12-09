@@ -13,7 +13,7 @@ struct ChatView: View {
     /// Opens Memory directly (the Mac toolbar; on iPhone Memory is a group inside Settings).
     var openMemory: () -> Void = {}
     var openLibrary: (EntryID) -> Void = { _ in }
-    @State private var draft = ""
+    private var draft: String { model.composer.draft }
     @State private var forcedBrain: Brain?
     /// Shows the one-line Private note from switching Private on until the next send.
     @State private var showingPrivateNote = false
@@ -240,6 +240,9 @@ struct ChatView: View {
                     .padding(.horizontal, 24)
                     .transition(.opacity)
             }
+            if model.composer.dictation.explanation != nil {
+                dictationExplanation
+            }
             if model.isPrivateWarmingUp {
                 // You can type and send meanwhile; the send waits for the model.
                 HStack(spacing: 6) {
@@ -253,6 +256,8 @@ struct ChatView: View {
                 .transition(.opacity)
             }
             composer
+                // Leaving the Chat (Memory on iPhone, or closing the Mac window) releases the microphone.
+                .onDisappear { model.composer.stopDictation() }
         }
         .onChange(of: model.privateSwitchedOnCount) { _, _ in
             forcedBrain = nil
@@ -489,34 +494,44 @@ struct ChatView: View {
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextField("Message Zwei…", text: $draft, axis: .vertical)
-                .focused($isComposerFocused)
-                .lineLimit(1...8)
-                .textFieldStyle(.plain)
-                .font(Self.composerFont)
-                .padding(.vertical, 4)
-                .frame(minHeight: Self.composerControlHeight)
-                #if os(macOS)
-                    // Handle both keys here so AppKit's field submission can't send on Shift-Return.
-                    .onKeyPress(keys: [.return], phases: .down) { press in
-                        guard press.modifiers.intersection([.command, .control, .option]).isEmpty,
-                            let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
-                            !editor.hasMarkedText()
-                        else { return .ignored }
-                        if press.modifiers.contains(.shift) {
-                            editor.insertNewlineIgnoringFieldEditor(nil)
-                        } else {
-                            send()
+            VStack(alignment: .leading, spacing: 0) {
+                TextField("Message Zwei…", text: Bindable(model.composer).draft, axis: .vertical)
+                    .focused($isComposerFocused)
+                    .lineLimit(1...8)
+                    .textFieldStyle(.plain)
+                    .font(Self.composerFont)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: Self.composerControlHeight)
+                    #if os(macOS)
+                        // Handle both keys here so AppKit's field submission can't send on Shift-Return.
+                        .onKeyPress(keys: [.return], phases: .down) { press in
+                            guard press.modifiers.intersection([.command, .control, .option]).isEmpty,
+                                let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+                                !editor.hasMarkedText()
+                            else { return .ignored }
+                            if press.modifiers.contains(.shift) {
+                                editor.insertNewlineIgnoringFieldEditor(nil)
+                            } else {
+                                send()
+                            }
+                            return .handled
                         }
-                        return .handled
-                    }
-                #else
-                    // A hardware keyboard's Return adds the line but also submits, which ends editing; stay in the
-                    // field so typing carries on. (The on-screen Return key never submits a vertical field.)
-                    .onSubmit {
-                        Task { @MainActor in isComposerFocused = true }
-                    }
-                #endif
+                    #else
+                        // A hardware keyboard's Return adds the line but also submits, which ends editing; stay in the
+                        // field so typing carries on. (The on-screen Return key never submits a vertical field.)
+                        .onSubmit {
+                            Task { @MainActor in isComposerFocused = true }
+                        }
+                    #endif
+                if !model.composer.volatileText.isEmpty {
+                    // Provisional dictation, lighter until it is final and joins the draft.
+                    Text(model.composer.volatileText)
+                        .font(Self.composerFont)
+                        .foregroundStyle(.tertiary)
+                        .padding(.bottom, 4)
+                        .accessibilityLabel("Hearing: \(model.composer.volatileText)")
+                }
+            }
 
             if model.hasGeminiKey && !usesPrivate {
                 Button {
@@ -535,6 +550,8 @@ struct ChatView: View {
             }
 
             forceChip
+
+            dictationButton
 
             if model.isReplying {
                 Button {
@@ -579,6 +596,75 @@ struct ChatView: View {
             .background(enabled ? ZweiTheme.accent : Color.secondary.opacity(0.15), in: Circle())
             .frame(width: Self.composerControlHeight, height: Self.composerControlHeight)
             .contentShape(Rectangle())
+    }
+
+    /// Tap to listen, tap again to stop. Shows the model download's progress, and a slashed microphone when access was
+    /// refused (the line above the composer says how to allow it).
+    private var dictationButton: some View {
+        let state = model.composer.dictation
+        return Button { model.composer.toggleDictation() } label: {
+            Group {
+                switch state {
+                case .downloading(let fraction):
+                    ProgressView(value: fraction)
+                        .progressViewStyle(.circular)
+                        .controlSize(.small)
+                case .starting:
+                    ProgressView().controlSize(.small)
+                case .listening:
+                    Image(systemName: "mic.fill")
+                        .foregroundStyle(.red)
+                        .symbolEffect(.pulse, options: .repeating)
+                case .denied, .unavailable:
+                    Image(systemName: "mic.slash")
+                        .foregroundStyle(.secondary)
+                case .idle:
+                    Image(systemName: "mic")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(minWidth: Self.composerControlHeight, minHeight: Self.composerControlHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Self.dictationLabel(state))
+        .help(Self.dictationLabel(state))
+    }
+
+    private static func dictationLabel(_ state: DictationState) -> String {
+        switch state {
+        case .idle: "Dictate"
+        case .downloading(let fraction): "Downloading the dictation model, \(Int(fraction * 100))%. Tap to cancel"
+        case .starting: "Starting dictation. Tap to cancel"
+        case .listening: "Stop dictating"
+        case .denied, .unavailable: state.explanation ?? "Dictation unavailable"
+        }
+    }
+
+    private var dictationExplanation: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Label(model.composer.dictation.explanation ?? "", systemImage: "mic.slash")
+            if model.composer.dictation == .denied, let url = Self.microphoneSettingsURL {
+                Link("Open Settings", destination: url)
+            }
+            Spacer(minLength: 0)
+            Button("Dismiss", systemImage: "xmark") { model.composer.dismissDictationExplanation() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
+        .padding(.horizontal, 24)
+        .transition(.opacity)
+    }
+
+    private static var microphoneSettingsURL: URL? {
+        #if os(macOS)
+            URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        #else
+            URL(string: UIApplication.openSettingsURLString)
+        #endif
     }
 
     private var usesPrivate: Bool { model.isPrivateActive && forcedBrain == nil }
@@ -661,15 +747,17 @@ struct ChatView: View {
                 ? "Private: replies run on this device" : forcedBrain.map { "Force \($0.displayName)" } ?? "Brain routing: Auto")
     }
 
-    private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var canSend: Bool { !trimmedDraft.isEmpty && model.canSend }
+    /// Provisional dictation counts: Send sends the words as shown.
+    private var canSend: Bool {
+        let composer = model.composer
+        return !(composer.draft + composer.volatileText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && model.canSend
+    }
 
     private func send() {
-        let text = trimmedDraft
         guard canSend, !model.isReplying else { return }
         showingPrivateNote = false
-        model.send(text, force: forcedBrain, usePrivate: usesPrivate)
-        draft = ""
+        model.send(model.composer.takeDraft(), force: forcedBrain, usePrivate: usesPrivate)
         #if os(iOS)
             forcedBrain = nil
             isComposerFocused = false

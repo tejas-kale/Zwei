@@ -36,6 +36,9 @@ targets:
         # Reminders (design note 0004): full access is asked for only when you connect Reminders in Settings.
         NSRemindersFullAccessUsageDescription: Zwei reads your Reminders across all lists and can set or change them when you ask or confirm.
         NSRemindersUsageDescription: Zwei reads your Reminders across all lists and can set or change them when you ask or confirm.
+        # Dictation in the composer (on-device SpeechAnalyzer): asked for on the first tap of the microphone button.
+        NSMicrophoneUsageDescription: Zwei listens while you dictate a message. Speech is turned into text on this device and never sent anywhere.
+        NSSpeechRecognitionUsageDescription: Zwei turns your dictation into text on this device. Audio is never sent anywhere.
         # zwei:// links open the Chat at a Source entry (ZweiLink). X's OAuth callback (zwei://oauth/x) uses the same
         # scheme but is taken by its sign-in session.
         CFBundleURLTypes:
@@ -78,11 +81,13 @@ targets:
       - AppTests
       - App/AppModel.swift
       - App/BackgroundProcessingTask.swift
+      - App/Dictation.swift
       - App/EventKitRemindersClient.swift
       - App/MainAppLoginItem.swift
       - App/MarkdownFormatting.swift
       - App/MenuBarProjection.swift
       - App/PostAlerts.swift
+      - App/SpeechAnalyzerTranscriber.swift
       - App/WebAuthSession.swift
     dependencies:
       - package: ZweiCore

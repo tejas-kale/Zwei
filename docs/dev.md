@@ -25,7 +25,10 @@ audit log; #49 built the walking skeleton: one Chat on Source, Turns on Hydrogen
   opens Settings (on the Mac, the app's own Settings window, one tab per group, with ⌘,; Memory moves to the Chat
   toolbar there). Settings groups Connectors, Workflows, Gemini, Spend, Memory, working context and Help. Memory
   reuses `LibraryView` (Core, Topic notes and their sources). There is no tab bar on either device. Setup links
-  live in Help; cache idle uses a numeric minutes field; each view labels Spend estimates once.
+  live in Help; cache idle uses a numeric minutes field; each view labels Spend estimates once. The composer's
+  draft and its microphone button live in `Composer` (`App/Dictation.swift`), which dictates through the injectable
+  `Transcriber` boundary: `SpeechAnalyzerTranscriber` on the device (`DictationTranscriber`, models through
+  `AssetInventory`), a fake in `AppTests/DictationTests.swift`. Dictation makes no Call.
 - `NotificationService/`: iOS notification service extension, fetching the encrypted Post first line when CloudKit is available and retaining the fallback on failure. Its CloudKit diagnostics omit Post content.
 - `project.yml`: the xcodegen spec. `Zwei.xcodeproj` is generated and git-ignored.
 
