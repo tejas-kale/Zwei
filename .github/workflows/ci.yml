@@ -28,7 +28,7 @@ jobs:
       - name: Toolchain
         run: xcodebuild -version && swift --version
       - name: swift test (ZweiCore)
-        run: swift test --package-path Packages/ZweiCore
+        run: swift test --package-path Packages/ZweiCore --no-parallel
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate the Xcode project
@@ -36,8 +36,8 @@ jobs:
       - name: Ensure Metal Toolchain
         run: xcrun metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
       - name: Run ZweiAppTests (macOS)
-        run: xcodebuild test -project Zwei.xcodeproj -scheme ZweiAppTests -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO -quiet
+        run: xcodebuild test -project Zwei.xcodeproj -scheme ZweiAppTests -destination 'platform=macOS' -skipMacroValidation CODE_SIGNING_ALLOWED=NO -quiet
       - name: Build the Mac app (unsigned)
-        run: xcodebuild build -project Zwei.xcodeproj -scheme Zwei -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO MTL_COMPILER_FLAGS="-Wno-c++17-extensions" -quiet
+        run: xcodebuild build -project Zwei.xcodeproj -scheme Zwei -destination 'generic/platform=macOS' -skipMacroValidation CODE_SIGNING_ALLOWED=NO MTL_COMPILER_FLAGS="-Wno-c++17-extensions" -quiet
       - name: Build the iOS app (unsigned, simulator)
-        run: xcodebuild build -project Zwei.xcodeproj -scheme Zwei -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO -quiet
+        run: xcodebuild build -project Zwei.xcodeproj -scheme Zwei -destination 'generic/platform=iOS Simulator' -skipMacroValidation CODE_SIGNING_ALLOWED=NO -quiet

@@ -52,7 +52,7 @@ jobs:
         with:
           persist-credentials: false
       - name: swift test (ZweiCore)
-        run: swift test --package-path Packages/ZweiCore
+        run: swift test --package-path Packages/ZweiCore --no-parallel
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Ensure Metal Toolchain
