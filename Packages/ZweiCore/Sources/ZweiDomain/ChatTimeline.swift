@@ -201,6 +201,17 @@ public struct ChatTimeline: Hashable, Sendable {
         entries.filter { isUnacknowledgedPost($0) && ($0.post?.needsAttention ?? true) }
     }
 
+    /// The new Posts, oldest first: unacknowledged Posts written after the last message (from either device), or
+    /// every unacknowledged Post when this timeline holds no message. The Chat opens at the first of them.
+    public var newPosts: [SourceEntry] {
+        let lastMessage = entries.lastIndex { $0.kind == .message }
+        let afterLastMessage = lastMessage.map { entries[($0 + 1)...] } ?? entries[...]
+        return afterLastMessage.filter(isUnacknowledgedPost)
+    }
+
+    /// The first of ``newPosts``, or nil when there is none.
+    public var firstNewPostID: EntryID? { newPosts.first?.id }
+
     /// Unacknowledged Posts of one Workflow, oldest first: what its next Run folds in.
     public func unacknowledgedPosts(ofWorkflow workflowID: String) -> [SourceEntry] {
         entries.filter { isUnacknowledgedPost($0) && $0.post?.workflowID == workflowID }

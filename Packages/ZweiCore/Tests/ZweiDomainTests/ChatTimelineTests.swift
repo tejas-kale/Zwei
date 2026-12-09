@@ -171,4 +171,73 @@ import ZweiDomain
         #expect(after.entries.map(\.id) == [post.id])
         #expect(after.reactionEmojis(for: post.id) == ["👍"])
     }
+
+    func runPost(_ workflow: String, _ date: Date, supersedes: [EntryID]? = nil) -> SourceEntry {
+        SourceEntry(
+            kind: .post, writtenAt: date, device: device, text: "\(workflow) post",
+            post: PostPayload(workflowID: workflow, workflowName: workflow, supersedes: supersedes))
+    }
+
+    @Test func noPostsMeansNoFirstNewPost() {
+        let question = message("Hi", at(7, 9))
+        let timeline = ChatTimeline([question, reply(to: question, "Hello", at(7, 9))], calendar: calendar)
+
+        #expect(timeline.firstNewPostID == nil)
+        #expect(timeline.newPosts.isEmpty)
+    }
+
+    @Test func postsOnlyBeforeTheLastMessageAreNotNew() {
+        let early = runPost("Brief", at(7, 8))
+        let question = message("Hi", at(7, 9))
+        let timeline = ChatTimeline([early, question, reply(to: question, "Hello", at(7, 9))], calendar: calendar)
+
+        #expect(timeline.firstNewPostID == nil)
+    }
+
+    @Test func theFirstOfThreePostsAfterTheLastMessageIsTheFirstNewPost() {
+        let older = message("Earlier", at(7, 7))
+        let earlyPost = runPost("Brief", at(7, 8))
+        let question = message("Hi", at(7, 9))
+        let answer = reply(to: question, "Hello", at(7, 9))
+        let first = runPost("Brief", at(7, 10))
+        let second = runPost("Inbox", at(7, 11))
+        let third = runPost("News", at(7, 12))
+
+        let timeline = ChatTimeline([older, earlyPost, question, answer, first, second, third], calendar: calendar)
+
+        #expect(timeline.firstNewPostID == first.id)
+        #expect(timeline.newPosts.map(\.id) == [first.id, second.id, third.id])
+    }
+
+    @Test func acknowledgedPostsAfterTheLastMessageAreNotNew() {
+        let question = message("Hi", at(7, 9))
+        let seen = runPost("Brief", at(7, 10))
+        let unseen = runPost("Inbox", at(7, 11))
+        let thumbsUp = SourceEntry(kind: .reaction, writtenAt: at(7, 12), device: device, target: seen.id, text: "👍")
+
+        let timeline = ChatTimeline([question, seen, unseen, thumbsUp], calendar: calendar)
+        #expect(timeline.firstNewPostID == unseen.id)
+        #expect(timeline.newPosts.map(\.id) == [unseen.id])
+
+        let allSeen = ChatTimeline([question, seen, thumbsUp], calendar: calendar)
+        #expect(allSeen.firstNewPostID == nil)
+    }
+
+    @Test func aSupersededPostIsNotNewButThePostThatSupersedesItIs() {
+        let question = message("Hi", at(7, 9))
+        let first = runPost("Brief", at(7, 10))
+        let later = runPost("Brief", at(7, 11), supersedes: [first.id])
+
+        let timeline = ChatTimeline([question, first, later], calendar: calendar)
+
+        #expect(timeline.firstNewPostID == later.id)
+        #expect(timeline.newPosts.map(\.id) == [later.id])
+    }
+
+    @Test func withNoMessageEveryUnacknowledgedPostIsNew() {
+        let first = runPost("Brief", at(7, 10))
+        let timeline = ChatTimeline([first], calendar: calendar)
+
+        #expect(timeline.firstNewPostID == first.id)
+    }
 }
