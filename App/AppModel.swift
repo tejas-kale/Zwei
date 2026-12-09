@@ -136,6 +136,8 @@ final class AppModel {
     private var listener: Task<Void, Never>?
     private let geminiKeyStore: any GeminiKeyStore
     private let alertDelivery: PostAlertDelivery
+    /// The Chat composer's draft and dictation into it.
+    let composer: Composer
     private let webAuthSession = WebAuthSession()
     /// Google OAuth client (Gmail + Calendar; tokens kept only in the Keychain, synced through iCloud Keychain).
     private let googleAccounts: GoogleAccounts
@@ -160,6 +162,7 @@ final class AppModel {
 
     init(
         geminiKeyStore: any GeminiKeyStore = KeychainGeminiKeyStore(), alertDelivery: PostAlertDelivery = .live,
+        transcriber: any Transcriber = SpeechAnalyzerTranscriber(),
         localModel: (any LocalModelRuntime)? = nil,
         localModelManager: LocalModelManager? = nil
     ) {
@@ -178,6 +181,7 @@ final class AppModel {
         self.cacheIdleMinutes = Self.savedCacheIdleMinutes
         self.geminiKeyStore = geminiKeyStore
         self.alertDelivery = alertDelivery
+        self.composer = Composer(transcriber: transcriber)
 
         let oauth = GmailOAuthClient(
             configuration: GmailOAuthConfiguration(clientID: Self.gmailClientID),
