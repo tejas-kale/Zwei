@@ -25,6 +25,8 @@ struct ChatView: View {
     @State private var highlightedEntryID: EntryID?
     @State private var visibleJump: AppModel.JumpRequest?
     @State private var isNearOlderHistory = false
+    /// Whether the end of the Chat is on screen ("Jump to latest" shows when it is not).
+    @State private var isAtEnd = true
     #if os(iOS)
         @State private var timeRevealOffset: CGFloat = 0
     #endif
@@ -43,6 +45,10 @@ struct ChatView: View {
     }
 
     private static let bottom = "chat-bottom"
+    private static let newPostsDivider = "new-posts-divider"
+    /// Where the first new Post's divider sits when the Chat opens there: near the top, leaving room above it for the
+    /// last message and its reply.
+    private static let newPostsAnchor = UnitPoint(x: 0.5, y: 0.25)
     #if os(iOS)
         private static let maxTimeReveal: CGFloat = 54
     #endif
@@ -65,56 +71,8 @@ struct ChatView: View {
                         ForEach(timeline.days) { day in
                             DaySeparator(day: day.day)
                             ForEach(day.entries.filter { isShownAsRow($0, in: timeline) }) { entry in
-                                EntryRow(
-                                    entry: entry,
-                                    items: timeline.items(for: entry.id),
-                                    toolGroup: toolGroup(startingAt: entry, in: timeline),
-                                    toolOutputs: toolOutputs(for: entry, in: timeline),
-                                    reactions: timeline.reactionEmojis(for: entry.id),
-                                    alwaysShowActions: entry.id == timeline.newestReplyID
-                                        || timeline.isUnacknowledgedPost(entry),
-                                    isSelected: selectedEntryID == entry.id,
-                                    isHighlighted: highlightedEntryID == entry.id,
-                                    timeRevealOffset: currentTimeRevealOffset,
-                                    loadItemContent: { model.itemContent(for: $0) },
-                                    canRetry: entry.id == retryableReply?.id
-                                        && model.canRetryOnOriginalBrain(entry, usePrivate: usesPrivate),
-                                    canSendWithGemini: entry.id == retryableReply?.id && model.wasPrivate(entry),
-                                    retry: { model.retry(entry, usePrivate: usesPrivate) },
-                                    sendWithGemini: { model.sendWithGemini(entry) },
-                                    openSettings: openSettings,
-                                    showCalls: { inspectingTurnCalls = $0 },
-                                    onTapToggleActions: {
-                                        withAnimation(.easeInOut(duration: 0.15)) {
-                                            selectedEntryID = selectedEntryID == entry.id ? nil : entry.id
-                                        }
-                                    },
-                                    onReact: { emoji in model.react(emoji, to: entry.id) },
-                                    onShowInLibrary: { openLibrary(entry.id) },
-                                    proposalState: model.proposalState(entry.id, in: timeline),
-                                    isUndone: { writeID in timeline.isUndone(writeID: writeID, in: entry.id) },
-                                    onConfirmProposal: { model.confirmProposal(entry.id) },
-                                    onCancelProposal: { model.cancelProposal(entry.id) },
-                                    onRetryProposal: { proposalID in model.retryProposal(proposalID) },
-                                    onReviseProposal: { isComposerFocused = true },
-                                    onUndoWrite: { writeID in model.undoWrite(writeID: writeID, in: entry.id) },
-                                    onForget: { forgetting = ForgetRequest(target: .entry(entry.id)) },
-                                    workflowDraftConfirmed: entry.kind == .workflowDraft
-                                        && model.isWorkflowDraftConfirmed(entry.id),
-                                    onConfirmWorkflow: { model.confirmWorkflowDraft(entry.id) }
-                                )
-                                .id(entry.id)
-                                .overlay {
-                                    if let request = model.jumpRequest, request.entryID == entry.id {
-                                        Color.clear
-                                            .allowsHitTesting(false)
-                                            .accessibilityHidden(true)
-                                            .onScrollVisibilityChange(threshold: 0.1) { visible in
-                                                if visible { visibleJump = request }
-                                            }
-                                            .id(request.nonce)
-                                    }
-                                }
+                                newPostsDivider(above: entry)
+                                entryRow(entry, in: timeline, retryableReply: retryableReply)
                             }
                         }
                         // Wait for the jump to become visible before paging past its newly loaded window.
@@ -148,6 +106,11 @@ struct ChatView: View {
                     geometry.contentOffset.y + geometry.contentInsets.top < geometry.containerSize.height * 1.5
                 } action: { _, nearTop in
                     isNearOlderHistory = nearTop
+                }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.visibleRect.maxY >= geometry.contentSize.height - 80
+                } action: { _, atEnd in
+                    isAtEnd = atEnd
                 }
                 .task(id: OlderPageKey(
                     isNearTop: isNearOlderHistory, oldest: model.window.first?.id,
@@ -208,6 +171,14 @@ struct ChatView: View {
                         proxy.scrollTo(Self.bottom, anchor: .bottom)
                         return
                     }
+                    if request.style == .firstNewPost {
+                        if model.newPosts?.firstID == request.entryID {
+                            proxy.scrollTo(Self.newPostsDivider, anchor: Self.newPostsAnchor)
+                        } else {
+                            proxy.scrollTo(request.entryID, anchor: Self.newPostsAnchor)
+                        }
+                        return
+                    }
                     proxy.scrollTo(request.entryID, anchor: .center)
                     highlightedEntryID = request.entryID
                     try? await Task.sleep(for: .seconds(2))
@@ -217,31 +188,43 @@ struct ChatView: View {
                     }
                 }
 
-                let openProposals = model.openProposals(in: timeline)
-                let attentionPosts = needsAttentionPosts(in: timeline)
-                if !openProposals.isEmpty || !attentionPosts.isEmpty {
-                    NeedsYouTray(proposals: openProposals, posts: attentionPosts) { targetID in
-                        withAnimation {
-                            proxy.scrollTo(targetID, anchor: .center)
+                // Needs you on the left and "Jump to latest" on the right, in one row so they never overlap.
+                let needsYou = needsYouItems(in: timeline)
+                let showsJumpToLatest = model.hasNewer || !isAtEnd
+                if !needsYou.isEmpty || showsJumpToLatest {
+                    HStack(alignment: .bottom, spacing: 8) {
+                        if !needsYou.isEmpty {
+                            NeedsYouTray(items: needsYou) { targetID in
+                                withAnimation {
+                                    proxy.scrollTo(targetID, anchor: .center)
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        if showsJumpToLatest {
+                            Button {
+                                if model.hasNewer {
+                                    model.jumpToLatest()
+                                } else {
+                                    withAnimation { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+                                }
+                            } label: {
+                                Label("Jump to latest", systemImage: "arrow.down")
+                                    .font(.caption.weight(.medium))
+                                    .fixedSize()
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(ZweiTheme.surface, in: Capsule())
+                                    .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
+                                    .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: ZweiTheme.readingMaxWidth)
                 }
-            }
-
-            if model.hasNewer {
-                Button {
-                    model.jumpToLatest()
-                } label: {
-                    Label("Jump to latest", systemImage: "arrow.down")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(ZweiTheme.surface, in: Capsule())
-                        .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
-                        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, 6)
             }
 
             if !model.canSend && !model.hasGeminiKey {
@@ -331,8 +314,82 @@ struct ChatView: View {
         #endif
     }
 
-    private func needsAttentionPosts(in timeline: ChatTimeline) -> [SourceEntry] {
-        timeline.needsYouPosts
+    private func entryRow(_ entry: SourceEntry, in timeline: ChatTimeline, retryableReply: SourceEntry?) -> some View {
+        EntryRow(
+            entry: entry,
+            items: timeline.items(for: entry.id),
+            toolGroup: toolGroup(startingAt: entry, in: timeline),
+            toolOutputs: toolOutputs(for: entry, in: timeline),
+            reactions: timeline.reactionEmojis(for: entry.id),
+            alwaysShowActions: entry.id == timeline.newestReplyID
+                || timeline.isUnacknowledgedPost(entry),
+            isSelected: selectedEntryID == entry.id,
+            isHighlighted: highlightedEntryID == entry.id,
+            timeRevealOffset: currentTimeRevealOffset,
+            loadItemContent: { model.itemContent(for: $0) },
+            canRetry: entry.id == retryableReply?.id
+                && model.canRetryOnOriginalBrain(entry, usePrivate: usesPrivate),
+            canSendWithGemini: entry.id == retryableReply?.id && model.wasPrivate(entry),
+            retry: { model.retry(entry, usePrivate: usesPrivate) },
+            sendWithGemini: { model.sendWithGemini(entry) },
+            openSettings: openSettings,
+            showCalls: { inspectingTurnCalls = $0 },
+            onTapToggleActions: {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    selectedEntryID = selectedEntryID == entry.id ? nil : entry.id
+                }
+            },
+            onReact: { emoji in model.react(emoji, to: entry.id) },
+            onShowInLibrary: { openLibrary(entry.id) },
+            proposalState: model.proposalState(entry.id, in: timeline),
+            isUndone: { writeID in timeline.isUndone(writeID: writeID, in: entry.id) },
+            onConfirmProposal: { model.confirmProposal(entry.id) },
+            onCancelProposal: { model.cancelProposal(entry.id) },
+            onRetryProposal: { proposalID in model.retryProposal(proposalID) },
+            onReviseProposal: { isComposerFocused = true },
+            onUndoWrite: { writeID in model.undoWrite(writeID: writeID, in: entry.id) },
+            onForget: { forgetting = ForgetRequest(target: .entry(entry.id)) },
+            workflowDraftConfirmed: entry.kind == .workflowDraft
+                && model.isWorkflowDraftConfirmed(entry.id),
+            onConfirmWorkflow: { model.confirmWorkflowDraft(entry.id) }
+        )
+        .id(entry.id)
+        .overlay {
+            if let request = model.jumpRequest, request.entryID == entry.id {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .onScrollVisibilityChange(threshold: 0.1) { visible in
+                        if visible { visibleJump = request }
+                    }
+                    .id(request.nonce)
+            }
+        }
+    }
+
+    /// The "New since your last message" divider when `entry` is the first new Post; it goes once Tejas sends.
+    @ViewBuilder private func newPostsDivider(above entry: SourceEntry) -> some View {
+        if let newPosts = model.newPosts, newPosts.firstID == entry.id {
+            NewPostsDivider(count: newPosts.count)
+                .id(Self.newPostsDivider)
+        }
+    }
+
+    /// Open Proposals and Posts that need you, oldest first.
+    private func needsYouItems(in timeline: ChatTimeline) -> [NeedsYouItem] {
+        let entries = (model.openProposals(in: timeline) + timeline.needsYouPosts)
+            .sorted(by: SourceEntry.ordered(_:before:))
+        return entries.map { entry in
+            if entry.kind == .proposal {
+                let post = entry.target.flatMap { target in timeline.entries.first { $0.id == target } }
+                return NeedsYouItem(
+                    id: entry.id, title: post?.post?.workflowName ?? NeedsYouItem.proposalTitle(entry),
+                    time: entry.writtenAt, isProposal: true, isFailure: false)
+            }
+            return NeedsYouItem(
+                id: entry.id, title: NeedsYouItem.postTitle(entry), time: entry.writtenAt, isProposal: false,
+                isFailure: entry.post?.isFailure == true)
+        }
     }
 
     /// Prefetches again if a page leaves the reader near the start of the loaded history.
@@ -940,123 +997,145 @@ private struct PostRow: View {
     }
 }
 
-/// Compact "Needs you" tray above the composer listing open Proposals and unacknowledged Posts; tapping jumps to the
-/// entry. On iPhone it shrinks to an "N need you" pill that expands on tap.
-private struct NeedsYouTray: View {
-    let proposals: [SourceEntry]
-    let posts: [SourceEntry]
-    let jumpTo: (EntryID) -> Void
-    #if os(iOS)
-        @State private var expanded = false
-    #endif
-
-    private var totalCount: Int { proposals.count + posts.count }
+/// A divider above the first new Post: what arrived since your last message.
+private struct NewPostsDivider: View {
+    let count: Int
 
     var body: some View {
-        #if os(iOS)
-            VStack(alignment: .leading, spacing: 6) {
-                if expanded {
-                    chipsStrip
-                }
-                Button {
-                    if totalCount == 1, let only = proposals.first ?? posts.first {
-                        jumpTo(only.id)
-                    } else {
-                        withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(ZweiTheme.accent)
-                            .frame(width: 7, height: 7)
-                        Text("\(totalCount) need you")
-                            .font(.caption.weight(.semibold))
-                        if totalCount > 1 {
-                            Image(systemName: expanded ? "chevron.down" : "chevron.up")
-                                .font(.caption2)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(ZweiTheme.surface, in: Capsule())
-                    .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 16)
-            }
-            .padding(.vertical, 4)
-            .frame(maxWidth: ZweiTheme.readingMaxWidth, alignment: .leading)
-        #else
-            chipsStrip
-                .frame(maxWidth: ZweiTheme.readingMaxWidth)
-        #endif
-    }
-
-    private var chipsStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Text("Needs you")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(ZweiTheme.accent)
-                ForEach(proposals) { proposal in
-                    Button {
-                        jumpTo(proposal.id)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "checkmark.shield")
-                                .font(.caption2)
-                                .foregroundStyle(ZweiTheme.accent)
-                            Text(proposalLabel(for: proposal))
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(ZweiTheme.surface, in: Capsule())
-                        .overlay(Capsule().stroke(ZweiTheme.accent.opacity(0.5), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-                ForEach(posts) { post in
-                    Button {
-                        jumpTo(post.id)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(post.post?.isFailure == true ? Color.red : ZweiTheme.accent)
-                                .frame(width: 6, height: 6)
-                            Text(label(for: post))
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(ZweiTheme.surface, in: Capsule())
-                        .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
+        HStack(spacing: 10) {
+            Rectangle().fill(ZweiTheme.accent).frame(height: 1)
+            Text("New since your last message · \(count)")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(ZweiTheme.accent)
+                .fixedSize()
+            Rectangle().fill(ZweiTheme.accent).frame(height: 1)
         }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
+}
 
-    private func proposalLabel(for proposal: SourceEntry) -> String {
-        let count = proposal.proposal?.writes.count ?? 0
-        if count == 1, let first = proposal.proposal?.writes.first {
-            return first.summary
-        }
-        return "Proposal (\(count) writes)"
-    }
+/// One row of the Needs you list: an open Proposal or a Post that needs you.
+private struct NeedsYouItem: Identifiable, Equatable {
+    let id: EntryID
+    let title: String
+    let time: Date
+    let isProposal: Bool
+    let isFailure: Bool
 
-    private func label(for post: SourceEntry) -> String {
+    static func postTitle(_ post: SourceEntry) -> String {
         if let name = post.post?.workflowName { return name }
         switch post.post?.noticeKind {
         case .budgetWarning: return "80% of budget"
         case .spendCapReached: return "AI Studio stopped calls"
         case nil: return "Zwei notice"
         }
+    }
+
+    /// For a Proposal with no Post to name its Workflow (one made in a Chat Turn).
+    static func proposalTitle(_ proposal: SourceEntry) -> String {
+        let count = proposal.proposal?.writes.count ?? 0
+        if count == 1, let first = proposal.proposal?.writes.first {
+            return first.summary
+        }
+        return "\(count) writes"
+    }
+}
+
+/// "N need you" pill above the composer for open Proposals and unacknowledged Posts. With one item it jumps straight
+/// to it; with more it opens a list above itself, oldest first, where a row jumps to its entry and closes the list.
+private struct NeedsYouTray: View {
+    let items: [NeedsYouItem]
+    let jumpTo: (EntryID) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if expanded && items.count > 1 {
+                list
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            Button {
+                if items.count == 1, let only = items.first {
+                    jumpTo(only.id)
+                } else {
+                    withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(ZweiTheme.accent)
+                        .frame(width: 7, height: 7)
+                    Text("\(items.count) need you")
+                        .font(.caption.weight(.semibold))
+                    if items.count > 1 {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.up")
+                            .font(.caption2)
+                    }
+                }
+                .fixedSize()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(ZweiTheme.surface, in: Capsule())
+                .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+        }
+        .onChange(of: items.count) { _, count in
+            if count <= 1 { expanded = false }
+        }
+    }
+
+    private var list: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(items) { item in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) { expanded = false }
+                        jumpTo(item.id)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(item.isFailure ? Color.red : ZweiTheme.accent)
+                                .frame(width: 6, height: 6)
+                            Text(item.title)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                            if item.isProposal {
+                                Text("Proposal")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(ZweiTheme.accent)
+                            }
+                            Spacer(minLength: 12)
+                            Text(timeLabel(item.time))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if item.id != items.last?.id {
+                        Divider().padding(.leading, 26)
+                    }
+                }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 280)
+        .frame(maxHeight: 240)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(ZweiTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(ZweiTheme.borderStrong, lineWidth: 1))
+        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+    }
+
+    private func timeLabel(_ time: Date) -> String {
+        Calendar.current.isDateInToday(time)
+            ? time.formatted(date: .omitted, time: .shortened)
+            : time.formatted(.dateTime.day().month(.abbreviated).hour().minute())
     }
 }
 
