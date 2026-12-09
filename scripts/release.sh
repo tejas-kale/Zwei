@@ -156,7 +156,7 @@ xcodegen generate --quiet
 
 echo "==> Archiving (Release)"
 xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
-  -destination "$DEST" -archivePath "$ARCHIVE" \
+  -destination "$DEST" -archivePath "$ARCHIVE" -skipMacroValidation \
   "${SIGN_ARGS[@]}" \
   DEVELOPMENT_TEAM="$TEAM" MTL_COMPILER_FLAGS="-Wno-c++17-extensions" archive -quiet \
   || die "archive failed; check signing or re-run with --keep-build once fixed"
