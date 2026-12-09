@@ -57,11 +57,14 @@ final class AppModel {
     private(set) var jumpRequest: JumpRequest?
     /// The new Posts across all of Source, or nil when there are none (the Chat then opens at the end).
     private(set) var newPosts: NewPosts?
-    @ObservationIgnored private var newestNewPostID: EntryID?
-    /// Set while Zwei is not in front: the newest new Post when it left, so returning moves the Chat only if a Post
+    @ObservationIgnored private var newPostIDs: Set<EntryID> = []
+    /// Set while Zwei is not in front: the new Posts when it left, so returning moves the Chat only if a Post
     /// arrived meanwhile.
     @ObservationIgnored private var isAway = false
-    @ObservationIgnored private var newestNewPostIDWhenLeft: EntryID?
+    @ObservationIgnored private var newPostIDsWhenLeft: Set<EntryID> = []
+    /// Whether an explicit jump (an Alert, the palette, a link) happened since Zwei left the front: it wins over
+    /// reopening at the first new Post.
+    @ObservationIgnored private var jumpedSinceLeft = false
     /// A `zwei://` link opened before Source was, shown once it is.
     private var pendingLink: ZweiLink?
     /// Entry selected via "Show in Library", for the Library screen to focus once it lands.
@@ -309,7 +312,7 @@ final class AppModel {
         needsYouCount = posts.count + proposals.count
         let newPostEntries = timeline.newPosts
         newPosts = newPostEntries.first.map { NewPosts(firstID: $0.id, count: newPostEntries.count) }
-        newestNewPostID = newPostEntries.last?.id
+        newPostIDs = Set(newPostEntries.map(\.id))
         #if os(macOS)
             menuNeedsYou = MenuBarProjection.NeedsYou(posts: posts, openProposals: proposals)
             latestRunPosts = MenuBarProjection.RunPost.latestByWorkflow(in: timeline)
@@ -716,6 +719,7 @@ final class AppModel {
             hasOlder = loaded.hasOlder
             hasNewer = loaded.hasNewer
             jumpRequest = JumpRequest(entryID: target, style: style)
+            if style == .entry { jumpedSinceLeft = true }
         } catch {
             lastError = "Could not jump to message: \(error)"
         }
@@ -735,17 +739,19 @@ final class AppModel {
     func leftFront() {
         guard !isAway else { return }
         isAway = true
-        newestNewPostIDWhenLeft = newestNewPostID
+        newPostIDsWhenLeft = newPostIDs
+        jumpedSinceLeft = false
     }
 
-    /// Zwei came back to the front: reopen at the first new Post only if a Post arrived while it was away.
+    /// Zwei came back to the front: reopen at the first new Post only if a Post arrived while it was away, and not
+    /// over an explicit jump (an Alert tap) made meanwhile.
     func returnedToFront() async {
         guard isAway else { return }
         isAway = false
-        let newestWhenLeft = newestNewPostIDWhenLeft
+        let idsWhenLeft = newPostIDsWhenLeft
         try? await sync?.fetchChanges()
         await refreshAlerts()
-        guard !isAway, newestNewPostID != nil, newestNewPostID != newestWhenLeft else { return }
+        guard !isAway, !jumpedSinceLeft, !newPostIDs.subtracting(idsWhenLeft).isEmpty else { return }
         showFirstNewPost()
     }
 

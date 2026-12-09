@@ -79,6 +79,37 @@ import ZweiSource
         #expect(model.jumpRequest == opened)
     }
 
+    @Test func acknowledgingTheNewestPostWhileAwayDoesNotMoveTheChat() async throws {
+        let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
+        try source.append(.message("Hello"))
+        try appendPost("Brief", to: source)
+        let newest = try appendPost("Inbox", to: source)
+        let model = await started(source)
+        let opened = model.jumpRequest
+
+        model.leftFront()
+        try source.append(.reaction("👍", targeting: newest.id))
+        await model.returnedToFront()
+
+        #expect(model.newPosts?.count == 1)
+        #expect(model.jumpRequest == opened)
+    }
+
+    @Test func anExplicitJumpWhileReturningIsNotOverridden() async throws {
+        let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
+        let message = try source.append(.message("Hello"))
+        let model = await started(source)
+
+        model.leftFront()
+        try appendPost("Brief", to: source)
+        let returning = Task { await model.returnedToFront() }
+        model.jump(to: message.id)
+        await returning.value
+
+        #expect(model.jumpRequest?.entryID == message.id)
+        #expect(model.jumpRequest?.style == .entry)
+    }
+
     @Test func aPostThatArrivedWhileAwayReopensAtTheFirstNewPost() async throws {
         let source = try SourceStore.open(at: nil, device: DeviceID("mac"))
         try source.append(.message("Hello"))

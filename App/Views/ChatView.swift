@@ -142,23 +142,25 @@ struct ChatView: View {
                     )
                     .onTapGesture { isComposerFocused = false }
                 #endif
+                // Follow the end only while reading at the end, or after sending: a Post or Run arriving while
+                // Tejas reads further up never moves the Chat.
                 .onChange(of: timeline.entries.last?.id) {
-                    if !model.hasNewer {
+                    if !model.hasNewer, isAtEnd || timeline.entries.last?.kind == .message {
                         proxy.scrollTo(Self.bottom, anchor: .bottom)
                     }
                 }
                 .onChange(of: model.workflowRuns) {
-                    if !model.hasNewer {
+                    if !model.hasNewer, isAtEnd {
                         withAnimation { proxy.scrollTo(Self.bottom, anchor: .bottom) }
                     }
                 }
                 .onChange(of: model.activeToolName) {
-                    if !model.hasNewer {
+                    if !model.hasNewer, isAtEnd {
                         proxy.scrollTo(Self.bottom, anchor: .bottom)
                     }
                 }
                 .onChange(of: model.inFlight?.text) {
-                    if !model.hasNewer {
+                    if !model.hasNewer, isAtEnd {
                         proxy.scrollTo(Self.bottom, anchor: .bottom)
                     }
                 }
@@ -1050,40 +1052,46 @@ private struct NeedsYouTray: View {
     @State private var expanded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if expanded && items.count > 1 {
-                list
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-            Button {
-                if items.count == 1, let only = items.first {
-                    jumpTo(only.id)
-                } else {
-                    withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+        pill
+            // The list floats above the pill rather than widening the row, so "Jump to latest" keeps its place.
+            .overlay(alignment: .topLeading) {
+                if expanded && items.count > 1 {
+                    list
+                        .alignmentGuide(.top) { $0[.bottom] + 6 }
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(ZweiTheme.accent)
-                        .frame(width: 7, height: 7)
-                    Text("\(items.count) need you")
-                        .font(.caption.weight(.semibold))
-                    if items.count > 1 {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.up")
-                            .font(.caption2)
-                    }
-                }
-                .fixedSize()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(ZweiTheme.surface, in: Capsule())
-                .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .onChange(of: items.count) { _, count in
+                if count <= 1 { expanded = false }
+            }
+    }
+
+    private var pill: some View {
+        Button {
+            if items.count == 1, let only = items.first {
+                jumpTo(only.id)
+            } else {
+                withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(ZweiTheme.accent)
+                    .frame(width: 7, height: 7)
+                Text("\(items.count) need you")
+                    .font(.caption.weight(.semibold))
+                if items.count > 1 {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.up")
+                        .font(.caption2)
+                }
+            }
+            .fixedSize()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(ZweiTheme.surface, in: Capsule())
+            .overlay(Capsule().stroke(ZweiTheme.borderStrong, lineWidth: 1))
         }
-        .onChange(of: items.count) { _, count in
-            if count <= 1 { expanded = false }
-        }
+        .buttonStyle(.plain)
     }
 
     private var list: some View {
