@@ -256,6 +256,8 @@ struct ChatView: View {
                 .transition(.opacity)
             }
             composer
+                // Leaving the Chat (Memory on iPhone, or closing the Mac window) releases the microphone.
+                .onDisappear { model.composer.stopDictation() }
         }
         .onChange(of: model.privateSwitchedOnCount) { _, _ in
             forcedBrain = nil
@@ -745,16 +747,17 @@ struct ChatView: View {
                 ? "Private: replies run on this device" : forcedBrain.map { "Force \($0.displayName)" } ?? "Brain routing: Auto")
     }
 
-    private var trimmedDraft: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var canSend: Bool { !trimmedDraft.isEmpty && model.canSend }
+    /// Provisional dictation counts: Send sends the words as shown.
+    private var canSend: Bool {
+        let composer = model.composer
+        return !(composer.draft + composer.volatileText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && model.canSend
+    }
 
     private func send() {
-        let text = trimmedDraft
         guard canSend, !model.isReplying else { return }
         showingPrivateNote = false
-        model.composer.stopDictation()
-        model.send(text, force: forcedBrain, usePrivate: usesPrivate)
-        model.composer.draft = ""
+        model.send(model.composer.takeDraft(), force: forcedBrain, usePrivate: usesPrivate)
         #if os(iOS)
             forcedBrain = nil
             isComposerFocused = false

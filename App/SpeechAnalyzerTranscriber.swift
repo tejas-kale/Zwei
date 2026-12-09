@@ -9,7 +9,8 @@ actor SpeechAnalyzerTranscriber: Transcriber {
     private struct Session {
         let engine: AVAudioEngine
         let analyzer: SpeechAnalyzer
-        let input: AsyncStream<AnalyzerInput>.Continuation
+        let sink: TapSink
+        let results: Task<Void, Never>
     }
 
     /// Feeds microphone buffers to the analyzer from the audio thread.
@@ -28,6 +29,16 @@ actor SpeechAnalyzerTranscriber: Transcriber {
                 SpeechAnalyzerTranscriber.logger.error("Audio conversion failed: \(error.localizedDescription, privacy: .public)")
             }
         }
+
+        /// Sends audio the converter still holds, then ends the input. Call after the tap is removed.
+        func finish() {
+            do {
+                for item in try converter.flush() { input.yield(item) }
+            } catch {
+                SpeechAnalyzerTranscriber.logger.error("Audio flush failed: \(error.localizedDescription, privacy: .public)")
+            }
+            input.finish()
+        }
     }
 
     static let logger = Logger(subsystem: "com.tejaskale.zwei", category: "Dictation")
@@ -41,7 +52,8 @@ actor SpeechAnalyzerTranscriber: Transcriber {
     func start(downloadProgress: @escaping @Sendable (Double) -> Void) async throws
         -> AsyncThrowingStream<TranscriptUpdate, any Error>
     {
-        guard session == nil else { throw TranscriberError.unavailable("Dictation is already listening.") }
+        // A session left from an earlier start (its stop still queued) is ended first.
+        await stop()
         guard await AVAudioApplication.requestRecordPermission() else { throw TranscriberError.microphoneDenied }
 
         let wanted = Self.deviceLocale
@@ -57,34 +69,51 @@ actor SpeechAnalyzerTranscriber: Transcriber {
             locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
             reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [])
         try await Self.installModel(for: transcriber, progress: downloadProgress)
+        try Task.checkCancellation()
 
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
         try await analyzer.prepareToAnalyze(in: analyzerFormat)
         let converter = try await AnalyzerInputConverter.converter(compatibleWith: [transcriber])
+        // Cancelled while preparing (a second tap during the download): never open the microphone.
+        try Task.checkCancellation()
 
         let (updates, output) = AsyncThrowingStream<TranscriptUpdate, any Error>.makeStream()
-        Task {
+        let results = Task { [weak self] in
+            var reconciler = TranscriptReconciler()
             do {
                 for try await result in transcriber.results {
-                    output.yield(TranscriptUpdate(text: String(result.text.characters), isFinal: result.isFinal))
+                    let range = result.range
+                    for update in reconciler.receive(
+                        String(result.text.characters), start: range.start.seconds, end: range.end.seconds,
+                        isFinal: result.isFinal)
+                    {
+                        output.yield(update)
+                    }
                 }
                 output.finish()
             } catch {
                 output.finish(throwing: error)
+                // A failed recogniser must not leave the microphone open.
+                await self?.stop()
             }
         }
 
         let (inputs, input) = AsyncStream<AnalyzerInput>.makeStream()
+        let sink = TapSink(converter: converter, input: input)
         let engine = AVAudioEngine()
         do {
             #if os(iOS)
                 let audioSession = AVAudioSession.sharedInstance()
-                try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
-                try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+                try audioSession.setCategory(.record, mode: .measurement)
+                try audioSession.setActive(true)
             #endif
-            let sink = TapSink(converter: converter, input: input)
             let microphone = engine.inputNode
+            let hardware = microphone.inputFormat(forBus: 0)
+            // Installing a tap with no usable input raises an Objective-C exception that Swift cannot catch.
+            guard hardware.sampleRate > 0, hardware.channelCount > 0 else {
+                throw TranscriberError.unavailable("No microphone is available.")
+            }
             microphone.installTap(onBus: 0, bufferSize: 4096, format: microphone.outputFormat(forBus: 0)) { buffer, _ in
                 sink.receive(buffer)
             }
@@ -95,11 +124,13 @@ actor SpeechAnalyzerTranscriber: Transcriber {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
             input.finish()
+            results.cancel()
+            output.finish()
             await analyzer.cancelAndFinishNow()
             Self.deactivateAudioSession()
             throw error
         }
-        session = Session(engine: engine, analyzer: analyzer, input: input)
+        session = Session(engine: engine, analyzer: analyzer, sink: sink, results: results)
         return updates
     }
 
@@ -108,7 +139,7 @@ actor SpeechAnalyzerTranscriber: Transcriber {
         self.session = nil
         session.engine.inputNode.removeTap(onBus: 0)
         session.engine.stop()
-        session.input.finish()
+        session.sink.finish()
         do {
             try await session.analyzer.finalizeAndFinishThroughEndOfInput()
         } catch {
